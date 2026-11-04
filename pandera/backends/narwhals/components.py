@@ -4,7 +4,7 @@ import copy
 import re
 import warnings
 from collections.abc import Iterable
-from typing import cast
+from typing import Any, cast
 
 import narwhals.stable.v1 as nw
 
@@ -292,6 +292,21 @@ class ColumnBackend(NarwhalsSchemaBackend):
             )
         return results
 
+    def _category_values_are_declared(
+        self, check_obj, column: str, categories: Iterable[Any]
+    ) -> bool:
+        """Whether a String-backed column only holds declared categories.
+
+        The polars engine keeps ``Category(categories=[...])`` as an opt-in
+        check against the column values. The narwhals dtype comparison only
+        sees ``Categorical`` vs ``String`` and cannot carry the declared
+        values, so inspect the (bounded) distinct values here instead.
+        """
+        declared = set(categories)
+        unique = _materialize(check_obj.select(nw.col(column)).unique())
+        values = unique.get_column(column).to_list()
+        return all(value is None or value in declared for value in values)
+
     @validate_scope(scope=ValidationScope.SCHEMA)
     def check_dtype(self, check_obj, schema) -> list[CoreCheckResult]:
         """Check that column dtype matches schema.dtype.
@@ -437,11 +452,26 @@ class ColumnBackend(NarwhalsSchemaBackend):
             # WRONG_DATATYPE for cross-engine schemas. TODO: root fix is in schema
             # construction — pandera.polars/pandera.ibis should produce Narwhals
             # engine dtypes when the Narwhals backend is active.
-            try:
-                schema_nw_dtype = narwhals_engine.Engine.dtype(schema.dtype)
-                passed = bool(schema_nw_dtype.check(col_pandera_dtype))
-            except TypeError:
-                passed = bool(schema.dtype.check(col_pandera_dtype))
+            from pandera import dtypes as _dtypes
+
+            declared_categories = getattr(schema.dtype, "categories", None)
+            if (
+                isinstance(schema.dtype, _dtypes.Category)
+                and declared_categories is not None
+                and str(nw_dtype) == "String"
+            ):
+                # String-backed categories are checked against their values,
+                # not by asking the dtype comparison to equate Category and
+                # String (which stays distinct for bare dtype comparisons).
+                passed = self._category_values_are_declared(
+                    check_obj, column, declared_categories
+                )
+            else:
+                try:
+                    schema_nw_dtype = narwhals_engine.Engine.dtype(schema.dtype)
+                    passed = bool(schema_nw_dtype.check(col_pandera_dtype))
+                except TypeError:
+                    passed = bool(schema.dtype.check(col_pandera_dtype))
 
             results.append(
                 CoreCheckResult(
