@@ -126,11 +126,15 @@ def test_strict_filter_drops_extra_columns(backend, DataFrameSchema, Column):
 
 
 @pytest.mark.parametrize(
-    "strict, expected_columns",
-    [(False, ["a", "b", "x"]), ("filter", ["a", "b"])],
+    "input_columns, strict, expected_columns",
+    [
+        (["x", "b", "a"], False, ["a", "b", "x"]),
+        (["x", "b", "a"], "filter", ["a", "b"]),
+        (["a", "b", "x"], False, ["a", "b", "x"]),
+    ],
 )
 def test_reorder_columns(
-    backend, DataFrameSchema, Column, strict, expected_columns
+    backend, DataFrameSchema, Column, input_columns, strict, expected_columns
 ):
     """reorder_columns=True returns columns in schema order."""
     schema = DataFrameSchema(
@@ -139,8 +143,9 @@ def test_reorder_columns(
         ordered=True,
         reorder_columns=True,
     )
+    data = {"x": [0], "b": [1], "a": [2]}
     result = schema.validate(
-        backend.make_frame({"x": [0], "b": [1], "a": [2]})
+        backend.make_frame({col: data[col] for col in input_columns})
     )
     pd.testing.assert_frame_equal(
         backend.collect(result),

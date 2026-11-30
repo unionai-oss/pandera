@@ -758,6 +758,7 @@ def test_ordered(ldf_basic, ldf_schema_basic):
     "strict, input_columns, expected_columns",
     [
         (False, ["x", "b", "y", "a"], ["a", "b", "x", "y"]),
+        (False, ["a", "b", "x"], ["a", "b", "x"]),
         (True, ["b", "a"], ["a", "b"]),
         ("filter", ["x", "b", "y", "a"], ["a", "b"]),
     ],

@@ -161,6 +161,9 @@ def test_reorder_columns():
     t = ibis.memtable(pd.DataFrame({"x": [0], "b": [1], "a": [2]}))
     assert list(schema.validate(t).columns) == ["a", "b", "x"]
 
+    t = ibis.memtable(pd.DataFrame({"a": [0], "b": [1], "x": [2]}))
+    assert list(schema.validate(t).columns) == ["a", "b", "x"]
+
 
 def test_required_columns():
     """Test required columns."""

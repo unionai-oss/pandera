@@ -223,6 +223,11 @@ def test_pyspark_reorder_columns(spark_session, request):
     assert errors == {}
     assert out_df.columns == ["a", "b", "x"]
 
+    df = spark.createDataFrame([(0, 1, 2)], "a int, b int, x int")
+    out_df, errors = validate_collecting_errors(schema, df)
+    assert errors == {}
+    assert out_df.columns == ["a", "b", "x"]
+
 
 def test_pyspark_nullable(spark_session, request):
     """
