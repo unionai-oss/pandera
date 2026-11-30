@@ -30,6 +30,7 @@ from pandera.pandas import (
     Index,
     Int,
     MultiIndex,
+    ParsedColumn,
     Parser,
     SeriesSchema,
     String,
@@ -804,6 +805,116 @@ def test_on_missing_columns_invalid_value_raises_init_error() -> None:
         errors.SchemaInitError, match="on_missing_columns must be"
     ):
         DataFrameSchema({"a": Column(int)}, on_missing_columns="raise")
+
+
+@pytest.mark.parametrize(
+    "schema_nullable, column_nullable, expected",
+    [
+        (None, None, False),
+        (None, True, True),
+        (True, None, True),
+        (True, False, False),
+        (False, True, True),
+    ],
+)
+def test_dataframe_schema_nullable_default(
+    schema_nullable, column_nullable, expected
+) -> None:
+    """A column's own nullable setting takes precedence over the schema's."""
+    schema = DataFrameSchema(
+        {"a": Column(float, nullable=column_nullable)},
+        nullable=schema_nullable,
+    )
+    df = pd.DataFrame({"a": [1.0, np.nan]})
+
+    if expected:
+        schema.validate(df)
+    else:
+        with pytest.raises(errors.SchemaError, match="non-nullable"):
+            schema.validate(df)
+
+    # not mutated by validation
+    assert schema.columns["a"].properties["nullable"] is column_nullable
+    assert schema.columns["a"].nullable is bool(column_nullable)
+
+
+def test_dataframe_schema_nullable_default_add_missing_columns() -> None:
+    """Missing columns can be filled with nulls under the schema default."""
+    schema = DataFrameSchema(
+        {"a": Column(int), "b": Column(float)},
+        add_missing_columns=True,
+        nullable=True,
+    )
+    validated = schema.validate(pd.DataFrame({"a": [1, 2]}))
+    assert validated["b"].isna().all()
+
+    schema = schema.update_column("b", nullable=False)
+    with pytest.raises(errors.SchemaError, match="requires a default value"):
+        schema.validate(pd.DataFrame({"a": [1, 2]}))
+
+
+def test_dataframe_schema_nullable_default_kept_on_update() -> None:
+    """Columns rebuilt by schema transformations keep an unset nullable."""
+    schema = DataFrameSchema({"a": Column(float)}, nullable=True)
+    df = pd.DataFrame({"a": [1.0, np.nan]})
+
+    assert schema.columns["a"].properties["nullable"] is None
+    schema.update_column("a", title="A").validate(df)
+    schema.update_columns({"a": {"title": "A"}}).validate(df)
+    schema.add_columns({"b": Column(float)}).validate(df.assign(b=np.nan))
+
+
+def test_dataframe_schema_nullable_default_not_applied_to_index() -> None:
+    """The schema-wide nullable default only applies to columns."""
+    schema = DataFrameSchema(
+        {"a": Column(float)}, index=Index(float), nullable=True
+    )
+    df = pd.DataFrame({"a": [1.0, np.nan]}, index=[0.0, np.nan])
+    with pytest.raises(errors.SchemaError, match="non-nullable"):
+        schema.validate(df)
+
+
+def test_column_unset_nullable_equals_false() -> None:
+    """An unset nullable compares equal to ``nullable=False``."""
+    assert Column(int) == Column(int, nullable=False)
+    assert Column(int) != Column(int, nullable=True)
+    assert not Column(int).nullable
+
+
+def test_dataframe_schema_nullable_invalid_value() -> None:
+    with pytest.raises(errors.SchemaInitError, match="nullable must be"):
+        DataFrameSchema(
+            {"a": Column(float)},
+            nullable="yes",  # type: ignore[arg-type]
+        )
+
+
+def test_parsed_column_context_uses_schema_nullable() -> None:
+    schema = DataFrameSchema(
+        {
+            "a": Column(float),
+            "b": ParsedColumn(float, source="a", parser=lambda s: s),
+        },
+        nullable=True,
+    )
+    assert schema.columns["b"].build_parse_context("b", schema).nullable
+
+
+def test_unpickle_legacy_nullable_state() -> None:
+    """Schemas pickled before the ``nullable`` option still load."""
+    schema = DataFrameSchema({"a": Column(float, nullable=True)})
+    column_state = dict(schema.columns["a"].__dict__)
+    column_state["nullable"] = column_state.pop("_nullable")
+    column = Column.__new__(Column)
+    column.__setstate__(column_state)
+    schema_state = dict(schema.__dict__, columns={"a": column})
+    del schema_state["nullable"]
+    legacy = DataFrameSchema.__new__(DataFrameSchema)
+    legacy.__setstate__(schema_state)
+
+    assert legacy == schema
+    assert repr(legacy) == repr(schema)
+    legacy.validate(pd.DataFrame({"a": [1.0, np.nan]}))
 
 
 def test_series_schema() -> None:

@@ -7,6 +7,7 @@ import pandas as pd
 
 from pandera import dtypes
 from pandera.engines import pandas_engine
+from pandera.io._minimal import serialized_nullable
 from pandera.schema_statistics.common import (
     parse_check_statistics,  # noqa: F401  (re-exported for compatibility)
     parse_checks,
@@ -102,7 +103,7 @@ def get_dataframe_schema_statistics(dataframe_schema):
         "columns": {
             col_name: {
                 "dtype": column.dtype,
-                "nullable": column.nullable,
+                "nullable": serialized_nullable(column, dataframe_schema)[0],
                 "coerce": column.coerce,
                 "required": column.required,
                 "regex": column.regex,

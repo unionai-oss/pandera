@@ -20,6 +20,7 @@ DF_SCHEMA_DEFAULTS: dict[str, Any] = {
     "title": None,
     "description": None,
     "drop_invalid_rows": False,
+    "nullable": None,
 }
 
 # Column / shared component (pandas Column; polars/ibis/pyspark overlap)
@@ -82,6 +83,16 @@ def _prune_check_list(
     for i, ser in enumerate(serialized):
         if i < len(checks) and isinstance(checks[i], Check):
             prune_serialized_check_entry(ser, checks[i])
+
+
+def serialized_nullable(column: Any, schema: Any) -> tuple[Any, Any]:
+    """A column's serialized ``nullable`` and the value that can be omitted.
+
+    Unset (``None``) stays distinct from ``False`` once the schema sets one.
+    """
+    if getattr(schema, "nullable", None) is None:
+        return column.nullable, False
+    return column._nullable, None
 
 
 def prune_component_dict(ser: dict[str, Any], component: Any) -> None:
@@ -161,6 +172,9 @@ def apply_minimal_dataframe_container(
             if name not in col_objs:
                 continue
             prune_component_dict(ser, col_objs[name])
+            nullable, default = serialized_nullable(col_objs[name], schema)
+            if nullable != default:
+                ser["nullable"] = nullable
 
     idx_ser = out.get("index")
     idx_parts = _index_components(schema)

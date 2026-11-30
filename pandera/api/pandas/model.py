@@ -180,10 +180,14 @@ class DataFrameModel(_DataFrameModel[pd.DataFrame, DataFrameSchema]):
                         f"'check_name' is not supported for {field_name}."
                     )
 
+                # Field > FieldType[T | None] > Config.nullable
+                default_nullable = annotation.nullable or bool(
+                    cls.__config__ and cls.__config__.nullable
+                )
                 nullable = (
                     field.nullable
                     if field.nullable_explicit
-                    else annotation.nullable
+                    else default_nullable
                 )
                 dtype = _get_nullable_coercion_dtype(
                     dtype,
@@ -195,7 +199,7 @@ class DataFrameModel(_DataFrameModel[pd.DataFrame, DataFrameSchema]):
                 column_kwargs = (
                     field.column_properties(
                         dtype,
-                        nullable=annotation.nullable,
+                        nullable=default_nullable,
                         required=not annotation.is_optional_field,
                         checks=field_checks,
                         parsers=field_parsers,

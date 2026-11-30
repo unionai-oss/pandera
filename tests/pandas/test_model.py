@@ -2740,3 +2740,95 @@ def test_field_on_missing_invalid_value_raises_init_error():
 
     with pytest.raises(SchemaInitError, match="on_missing must be"):
         Schema.validate(pd.DataFrame({"a": [1, 2]}))
+
+
+@pytest.mark.parametrize("config_nullable", [None, True, False])
+def test_config_nullable_precedence(config_nullable):
+    """Field(nullable=...) > FieldType[T | None] > Config.nullable > False."""
+
+    class Schema(pa.DataFrameModel):
+        plain: Series[float]
+        optional: Series[float] | None
+        nullable_values: FieldType[float | None]
+        explicit_false: Series[float] = pa.Field(nullable=False)
+        explicit_true: Series[float] = pa.Field(nullable=True)
+
+        class Config:
+            nullable = config_nullable
+
+    schema = Schema.to_schema()
+    assert schema.nullable is config_nullable
+    assert {name: col.nullable for name, col in schema.columns.items()} == {
+        "plain": bool(config_nullable),
+        # an outer ``| None`` is about presence, not null values
+        "optional": bool(config_nullable),
+        "nullable_values": True,
+        "explicit_false": False,
+        "explicit_true": True,
+    }
+    assert not schema.columns["optional"].required
+
+
+def test_config_nullable_validation():
+    """Config.nullable=True accepts nulls unless a field opts out."""
+
+    class Schema(pa.DataFrameModel):
+        a: Series[float]
+        b: Series[float] = pa.Field(nullable=False)
+
+        class Config:
+            nullable = True
+
+    Schema.validate(pd.DataFrame({"a": [1.0, np.nan], "b": [1.0, 2.0]}))
+    with pytest.raises(SchemaError, match="non-nullable series 'b'"):
+        Schema.validate(pd.DataFrame({"a": [1.0, 2.0], "b": [1.0, np.nan]}))
+
+
+def test_config_nullable_inheritance():
+    """Config.nullable is inherited and can be overridden by subclasses."""
+
+    class Base(pa.DataFrameModel):
+        a: Series[float]
+
+        class Config:
+            nullable = True
+
+    class Child(Base):
+        b: Series[float]
+
+    class Strict(Base):
+        class Config:
+            nullable = False
+
+    assert Child.to_schema().columns["a"].nullable
+    assert Child.to_schema().columns["b"].nullable
+    assert not Strict.to_schema().columns["a"].nullable
+
+
+def test_config_nullable_coerce_uses_nullable_dtype():
+    """Config.nullable behaves like Field(nullable=True) when coercing."""
+
+    class Schema(pa.DataFrameModel):
+        a: Series[int]
+
+        class Config:
+            coerce = True
+            nullable = True
+
+    validated = Schema.validate(pd.DataFrame({"a": [1, None]}))
+    assert str(validated["a"].dtype) == "Int64"
+
+
+def test_config_nullable_not_applied_to_index():
+    """Config.nullable only applies to columns."""
+
+    class Schema(pa.DataFrameModel):
+        idx: Index[float]
+        a: Series[float]
+
+        class Config:
+            nullable = True
+
+    schema = Schema.to_schema()
+    assert schema.columns["a"].nullable
+    assert not schema.index.nullable

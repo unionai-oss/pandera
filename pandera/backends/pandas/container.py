@@ -491,6 +491,7 @@ class DataFrameSchemaBackend(PandasSchemaBackend):
             for col in check_obj.columns:
                 columns[col] = Column(schema.dtype, name=str(col))
 
+        schema_nullable = getattr(schema, "nullable", None)
         schema_components = []
         for col_name, col in columns.items():
             if (
@@ -503,6 +504,11 @@ class DataFrameSchemaBackend(PandasSchemaBackend):
             ) and col_name not in column_info.absent_column_names:
                 if col.name != col_name:
                     col.name = col_name
+                nullable = col._resolve_nullable(schema_nullable)
+                if nullable != col.nullable:
+                    # don't mutate the user's column
+                    col = copy.copy(col)
+                    col.nullable = nullable
                 schema_components.append(col)
 
         if schema.index is not None:
@@ -532,9 +538,11 @@ class DataFrameSchemaBackend(PandasSchemaBackend):
         # Absent columns are required to have a default
         # value or be nullable
         absent_column_errors = []
+        schema_nullable = getattr(schema, "nullable", None)
         for col_name in column_info.absent_column_names:
             col_schema = schema.columns[col_name]
-            if pd.isna(col_schema.default) and not col_schema.nullable:
+            nullable = col_schema._resolve_nullable(schema_nullable)
+            if pd.isna(col_schema.default) and not nullable:
                 error = SchemaError(
                     schema=schema,
                     data=check_obj,

@@ -64,6 +64,7 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
         description: str | None = None,
         metadata: dict | None = None,
         drop_invalid_rows: bool = False,
+        nullable: bool | None = None,
     ) -> None:
         """Library-agnostic base class for DataFrameSchema definitions.
 
@@ -108,6 +109,8 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
         :param description: An arbitrary textual description of the schema.
         :param metadata: An optional key-value data.
         :param drop_invalid_rows: if True, drop invalid rows on validation.
+        :param nullable: Default ``nullable`` for columns that don't set it.
+            Pandas only; not applied to the index.
 
         :raises SchemaInitError: if impossible to build schema from parameters
 
@@ -187,6 +190,7 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
         self.add_missing_columns = add_missing_columns
         self.on_missing_columns = on_missing_columns
         self.drop_invalid_rows = drop_invalid_rows
+        self.nullable = nullable
 
         self.metadata = metadata
 
@@ -202,6 +206,10 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
                 "on_missing_columns must be one of "
                 f"{(None, *ON_MISSING_ACTIONS)}, got "
                 f"{self.on_missing_columns!r}."
+            )
+        if self.nullable not in (None, True, False):
+            raise errors.SchemaInitError(
+                f"nullable must be None, True or False, got {self.nullable!r}."
             )
 
     def infer_columns(self, column_names: list) -> list:
@@ -372,7 +380,8 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
             f"title={self.title}, "
             f"description={self.description}, "
             f"metadata={self.metadata}, "
-            f"drop_invalid_rows={self.drop_invalid_rows}"
+            f"drop_invalid_rows={self.drop_invalid_rows}, "
+            f"nullable={self.nullable}"
             ")>"
         )
 
@@ -433,7 +442,8 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
             f"{indent}unique_column_names={self.unique_column_names},\n"
             f"{indent}metadata={self.metadata}, \n"
             f"{indent}add_missing_columns={self.add_missing_columns},\n"
-            f"{indent}on_missing_columns={self.on_missing_columns}\n"
+            f"{indent}on_missing_columns={self.on_missing_columns},\n"
+            f"{indent}nullable={self.nullable}\n"
             ")>"
         )
 
@@ -442,6 +452,11 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
             return NotImplemented
 
         return self.__dict__ == other.__dict__
+
+    def __setstate__(self, state):
+        # pickles from before the ``nullable`` option
+        state.setdefault("nullable", None)
+        super().__setstate__(state)
 
     if PYDANTIC_V2:
 
@@ -514,7 +529,8 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
             unique_column_names=False,
             metadata=None,
             add_missing_columns=False,
-            on_missing_columns=None
+            on_missing_columns=None,
+            nullable=None
         )>
 
         .. seealso:: :func:`remove_columns`
@@ -569,7 +585,8 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
             unique_column_names=False,
             metadata=None,
             add_missing_columns=False,
-            on_missing_columns=None
+            on_missing_columns=None,
+            nullable=None
         )>
 
         .. seealso:: :func:`add_columns`
@@ -635,7 +652,8 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
             unique_column_names=False,
             metadata=None,
             add_missing_columns=False,
-            on_missing_columns=None
+            on_missing_columns=None,
+            nullable=None
         )>
 
         .. seealso:: :func:`rename_columns`
@@ -705,7 +723,8 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
             unique_column_names=False,
             metadata=None,
             add_missing_columns=False,
-            on_missing_columns=None
+            on_missing_columns=None,
+            nullable=None
         )>
 
         """
@@ -791,7 +810,8 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
             unique_column_names=False,
             metadata=None,
             add_missing_columns=False,
-            on_missing_columns=None
+            on_missing_columns=None,
+            nullable=None
         )>
 
         .. seealso:: :func:`update_column`
@@ -992,7 +1012,8 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
             unique_column_names=False,
             metadata=None,
             add_missing_columns=False,
-            on_missing_columns=None
+            on_missing_columns=None,
+            nullable=None
         )>
 
         .. note:: If an index is present in the schema, it will also be
@@ -1060,7 +1081,8 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
             unique_column_names=False,
             metadata=None,
             add_missing_columns=False,
-            on_missing_columns=None
+            on_missing_columns=None,
+            nullable=None
         )>
 
         If you have an existing index in your schema, and you would like to
@@ -1100,7 +1122,8 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
             unique_column_names=False,
             metadata=None,
             add_missing_columns=False,
-            on_missing_columns=None
+            on_missing_columns=None,
+            nullable=None
         )>
 
         .. seealso:: :func:`reset_index`
@@ -1207,7 +1230,8 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
             unique_column_names=False,
             metadata=None,
             add_missing_columns=False,
-            on_missing_columns=None
+            on_missing_columns=None,
+            nullable=None
         )>
 
         This reclassifies an index (or indices) as a column (or columns).
@@ -1241,7 +1265,8 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
             unique_column_names=False,
             metadata=None,
             add_missing_columns=False,
-            on_missing_columns=None
+            on_missing_columns=None,
+            nullable=None
         )>
 
         .. seealso:: :func:`set_index`

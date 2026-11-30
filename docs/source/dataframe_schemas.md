@@ -113,6 +113,34 @@ null_schema.validate(df)
 To learn more about how the nullable check interacts with data type checks,
 see {ref}`here <how-nullable-works>`.
 
+(schema-wide-nullable)=
+
+### Setting a schema-wide nullable default
+
+Set `nullable=True` on the `DataFrameSchema` to make every column that doesn't
+set `nullable` accept nulls. A column's own `nullable` takes precedence, and
+the index is not affected:
+
+```{code-cell} python
+df = pd.DataFrame({"column1": [5, 1, np.nan], "column2": [1.0, np.nan, 3.0]})
+
+schema = pa.DataFrameSchema(
+    {
+        "column1": pa.Column(float),
+        "column2": pa.Column(float, nullable=False),
+    },
+    nullable=True,
+)
+
+try:
+    schema.validate(df)
+except pa.errors.SchemaError as exc:
+    print(exc)
+```
+
+With {ref}`class-based schemas <dataframe-models>`, set `nullable = True`
+in the model's `Config`.
+
 (coerced)=
 
 ### Coercing Types on Columns
