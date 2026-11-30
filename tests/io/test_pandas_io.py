@@ -1202,6 +1202,42 @@ def test_yaml_roundtrip_without_default_is_unchanged():
     SKIP_YAML_TESTS,
     reason="pyyaml >= 5.1.0 required",
 )
+@pytest.mark.parametrize("minimal", [True, False])
+def test_reorder_columns_roundtrip(minimal):
+    """reorder_columns survives YAML and JSON round trips."""
+    schema = pandera.DataFrameSchema(
+        {"a": pandera.Column(int)}, reorder_columns=True
+    )
+    serialized = yaml.safe_load(str(schema.to_yaml(minimal=minimal)))
+    assert serialized["reorder_columns"] is True
+    assert io.from_yaml(schema.to_yaml(minimal=minimal)) == schema
+    assert io.from_json(schema.to_json(minimal=minimal)) == schema
+
+    default = pandera.DataFrameSchema({"a": pandera.Column(int)})
+    serialized = yaml.safe_load(str(default.to_yaml(minimal=minimal)))
+    assert "reorder_columns" not in serialized
+
+
+@pytest.mark.parametrize("minimal", [True, False])
+def test_reorder_columns_to_script(minimal):
+    """reorder_columns is written to schema and model scripts."""
+    schema = pandera.DataFrameSchema(
+        {"a": pandera.Column(int)}, reorder_columns=True
+    )
+    local_dict: dict = {}
+    # pylint: disable=exec-used
+    exec(schema.to_script(minimal=minimal), globals(), local_dict)
+    assert local_dict["schema"] == schema
+
+    ns: dict = {"__builtins__": __builtins__}
+    exec(io.to_script(schema, script_type="model", minimal=minimal), ns)
+    assert ns["GeneratedModel"].to_schema().reorder_columns is True
+
+
+@pytest.mark.skipif(
+    SKIP_YAML_TESTS,
+    reason="pyyaml >= 5.1.0 required",
+)
 @pytest.mark.parametrize("fmt", ["yaml", "json"])
 def test_roundtrip_parametrized_pyarrow_dtypes(fmt):
     """Parametrized pyarrow dtypes are serialized as string aliases such as

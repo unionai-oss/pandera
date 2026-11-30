@@ -806,6 +806,111 @@ def test_on_missing_columns_invalid_value_raises_init_error() -> None:
         DataFrameSchema({"a": Column(int)}, on_missing_columns="raise")
 
 
+@pytest.mark.parametrize(
+    "kwargs, input_columns, expected_columns",
+    [
+        ({}, ["x", "b", "y", "a"], ["a", "b", "x", "y"]),
+        ({"strict": True}, ["b", "a"], ["a", "b"]),
+        ({"strict": "filter"}, ["x", "b", "y", "a"], ["a", "b"]),
+        ({"coerce": True}, ["b", "a"], ["a", "b"]),
+    ],
+)
+def test_reorder_columns(kwargs, input_columns, expected_columns) -> None:
+    """Columns follow the schema order, with their data and the index."""
+    schema = DataFrameSchema(
+        {"a": Column(int), "b": Column(int)},
+        index=Index(str, name="idx"),
+        reorder_columns=True,
+        **kwargs,
+    )
+    df = pd.DataFrame(
+        [range(len(input_columns))],
+        columns=input_columns,
+        index=pd.Index(["r1"], name="idx"),
+    )
+    expected = df[expected_columns]
+    if kwargs.get("coerce"):
+        df = df.astype(str)
+    pd.testing.assert_frame_equal(schema.validate(df), expected)
+
+
+def test_reorder_columns_duplicate_column_names() -> None:
+    """Duplicate labels move together, in input order."""
+    schema = DataFrameSchema(
+        {"a": Column(int), "b": Column(int)}, reorder_columns=True
+    )
+    df = pd.DataFrame([[1, 2, 3, 4]], columns=["b", "x", "a", "b"])
+    result = schema.validate(df)
+    assert list(result.columns) == ["a", "b", "b", "x"]
+    assert result.iloc[0].tolist() == [3, 1, 4, 2]
+
+
+def test_reorder_columns_regex() -> None:
+    """Regex matches take the regex column's position, in input order."""
+    schema = DataFrameSchema(
+        {
+            "a": Column(int),
+            "num_[0-9]": Column(int, regex=True),
+            "b": Column(int),
+        },
+        reorder_columns=True,
+    )
+    df = pd.DataFrame([[0] * 5], columns=["b", "num_2", "x", "num_1", "a"])
+    assert list(schema.validate(df).columns) == [
+        "a",
+        "num_2",
+        "num_1",
+        "b",
+        "x",
+    ]
+
+
+def test_reorder_columns_add_missing_and_optional_columns() -> None:
+    """Added columns land in schema order; absent optional ones are skipped."""
+    schema = DataFrameSchema(
+        {
+            "a": Column(int),
+            "b": Column(int, default=0),
+            "c": Column(int, required=False),
+            "d": Column(int),
+        },
+        add_missing_columns=True,
+        reorder_columns=True,
+    )
+    df = pd.DataFrame({"x": [1], "d": [1], "a": [1]})
+    assert list(schema.validate(df).columns) == ["a", "b", "d", "x"]
+
+
+def test_reorder_columns_with_ordered() -> None:
+    """ordered=True passes, since the columns are reordered first."""
+    schema = DataFrameSchema(
+        {"a": Column(int), "b": Column(int)},
+        ordered=True,
+        reorder_columns=True,
+    )
+    # only the extra column moves
+    df = pd.DataFrame({"a": [1], "x": [1], "b": [1]})
+    assert list(schema.validate(df).columns) == ["a", "b", "x"]
+
+    df = pd.DataFrame({"b": [1], "a": [1]})
+    assert list(schema.validate(df).columns) == ["a", "b"]
+
+
+def test_reorder_columns_inplace() -> None:
+    """The reordered frame is returned; the input keeps its column order."""
+    schema = DataFrameSchema(
+        {"a": Column(int), "b": Column(int)}, reorder_columns=True
+    )
+    df = pd.DataFrame({"b": [1], "a": [2]})
+    result = schema.validate(df, inplace=True)
+    assert list(result.columns) == ["a", "b"]
+    assert list(df.columns) == ["b", "a"]
+
+    # already ordered: same object back
+    ordered_df = pd.DataFrame({"a": [1], "b": [2]})
+    assert schema.validate(ordered_df, inplace=True) is ordered_df
+
+
 def test_series_schema() -> None:
     """Tests that a SeriesSchema Check behaves as expected for integers and
     strings. Tests error cases for types, duplicates, name errors, and issues

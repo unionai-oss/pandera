@@ -64,6 +64,7 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
         description: str | None = None,
         metadata: dict | None = None,
         drop_invalid_rows: bool = False,
+        reorder_columns: bool = False,
     ) -> None:
         """Library-agnostic base class for DataFrameSchema definitions.
 
@@ -108,6 +109,8 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
         :param description: An arbitrary textual description of the schema.
         :param metadata: An optional key-value data.
         :param drop_invalid_rows: if True, drop invalid rows on validation.
+        :param reorder_columns: if True, return columns in schema order,
+            followed by columns not in the schema.
 
         :raises SchemaInitError: if impossible to build schema from parameters
 
@@ -187,6 +190,7 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
         self.add_missing_columns = add_missing_columns
         self.on_missing_columns = on_missing_columns
         self.drop_invalid_rows = drop_invalid_rows
+        self.reorder_columns = reorder_columns
 
         self.metadata = metadata
 

@@ -753,6 +753,58 @@ def test_ordered(ldf_basic, ldf_schema_basic):
         invalid_order.pipe(ldf_schema_basic.validate).collect()
 
 
+@pytest.mark.parametrize("lazy_frame", [True, False])
+@pytest.mark.parametrize(
+    "strict, input_columns, expected_columns",
+    [
+        (False, ["x", "b", "y", "a"], ["a", "b", "x", "y"]),
+        (True, ["b", "a"], ["a", "b"]),
+        ("filter", ["x", "b", "y", "a"], ["a", "b"]),
+    ],
+)
+def test_reorder_columns(strict, input_columns, expected_columns, lazy_frame):
+    """Columns follow the schema order, with their data."""
+    schema = DataFrameSchema(
+        {"a": Column(pl.Int64), "b": Column(pl.Int64)},
+        strict=strict,
+        reorder_columns=True,
+    )
+    df = pl.DataFrame({col: [i] for i, col in enumerate(input_columns)})
+    result = schema.validate(df.lazy() if lazy_frame else df)
+    assert isinstance(result, pl.LazyFrame if lazy_frame else pl.DataFrame)
+    assert_frame_equal(result.lazy().collect(), df.select(expected_columns))
+
+
+def test_reorder_columns_regex_and_optional_columns():
+    """Regex matches keep the regex position; absent optional ones skip."""
+    schema = DataFrameSchema(
+        {
+            "a": Column(pl.Int64),
+            "c": Column(pl.Int64, required=False),
+            "^num_[0-9]$": Column(pl.Int64, regex=True),
+            "b": Column(pl.Int64),
+        },
+        reorder_columns=True,
+    )
+    df = pl.DataFrame({col: [0] for col in ["b", "num_2", "x", "num_1", "a"]})
+    assert schema.validate(df).columns == ["a", "num_2", "num_1", "b", "x"]
+
+
+def test_reorder_columns_with_ordered():
+    """ordered=True passes, since the columns are reordered first."""
+    schema = DataFrameSchema(
+        {"a": Column(pl.Int64), "b": Column(pl.Int64)},
+        ordered=True,
+        reorder_columns=True,
+    )
+    # only the extra column moves
+    df = pl.DataFrame({"a": [1], "x": [1], "b": [1]})
+    assert schema.validate(df).columns == ["a", "b", "x"]
+
+    df = pl.DataFrame({"b": [1], "a": [1]})
+    assert schema.validate(df).columns == ["a", "b"]
+
+
 @pytest.mark.xfail(
     condition=CONFIG.use_narwhals_backend,
     reason="sample= parameter not supported in Narwhals backend",

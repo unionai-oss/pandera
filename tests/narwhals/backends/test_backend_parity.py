@@ -125,6 +125,30 @@ def test_strict_filter_drops_extra_columns(backend, DataFrameSchema, Column):
     assert "a" in result.columns
 
 
+@pytest.mark.parametrize(
+    "strict, expected_columns",
+    [(False, ["a", "b", "x"]), ("filter", ["a", "b"])],
+)
+def test_reorder_columns(
+    backend, DataFrameSchema, Column, strict, expected_columns
+):
+    """reorder_columns=True returns columns in schema order."""
+    schema = DataFrameSchema(
+        {"a": Column(int), "b": Column(int)},
+        strict=strict,
+        ordered=True,
+        reorder_columns=True,
+    )
+    result = schema.validate(
+        backend.make_frame({"x": [0], "b": [1], "a": [2]})
+    )
+    pd.testing.assert_frame_equal(
+        backend.collect(result),
+        pd.DataFrame({"a": [2], "b": [1], "x": [0]})[expected_columns],
+        check_dtype=False,
+    )
+
+
 def test_failure_cases_is_native_type(backend, DataFrameSchema, Column):
     if backend.name == "ibis":
         pytest.xfail(

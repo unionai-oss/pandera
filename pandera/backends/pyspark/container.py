@@ -75,6 +75,7 @@ class DataFrameSchemaBackend(PysparkSchemaBackend):
         core_parsers: list[tuple[Callable[..., Any], tuple[Any, ...]]] = [
             (self.strict_filter_columns, (schema, column_info)),
             (self.coerce_dtype, (schema,)),
+            (self.reorder_columns, (schema,)),
         ]
 
         for parser, args in core_parsers:
@@ -336,7 +337,10 @@ class DataFrameSchemaBackend(PysparkSchemaBackend):
         """Filters columns that aren't specified in the schema."""
         # dataframe strictness check makes sure all columns in the dataframe
         # are specified in the dataframe schema
-        if not (schema.strict or schema.ordered):
+        check_order = schema.ordered and not getattr(
+            schema, "reorder_columns", False
+        )
+        if not (schema.strict or check_order):
             return check_obj
 
         filter_out_columns = []
@@ -357,7 +361,7 @@ class DataFrameSchemaBackend(PysparkSchemaBackend):
                 )
             if schema.strict == "filter" and not is_schema_col:
                 filter_out_columns.append(column)
-            if schema.ordered and is_schema_col:
+            if check_order and is_schema_col:
                 try:
                     next_ordered_col = next(sorted_column_names)
                 except StopIteration:
@@ -378,6 +382,25 @@ class DataFrameSchemaBackend(PysparkSchemaBackend):
             check_obj.pandera.add_schema(schema)  # type: ignore
 
         return check_obj
+
+    def reorder_columns(self, check_obj: DataFrame, schema) -> DataFrame:
+        """Reorder columns to match the schema, keeping extra columns last."""
+        if not getattr(schema, "reorder_columns", False):
+            return check_obj
+
+        column_info = self.collect_column_info(check_obj, schema, lazy=False)
+        frame_columns = list(check_obj.columns)
+        new_order = [
+            *column_info.sorted_column_names,
+            *(
+                col
+                for col in frame_columns
+                if col not in column_info.expanded_column_names
+            ),
+        ]
+        if new_order == frame_columns:
+            return check_obj
+        return check_obj.select(new_order)
 
     def coerce_dtype(
         self,

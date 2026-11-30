@@ -2740,3 +2740,22 @@ def test_field_on_missing_invalid_value_raises_init_error():
 
     with pytest.raises(SchemaInitError, match="on_missing must be"):
         Schema.validate(pd.DataFrame({"a": [1, 2]}))
+
+
+def test_config_reorder_columns():
+    """Config.reorder_columns returns columns in field order."""
+
+    class Schema(pa.DataFrameModel):
+        idx: Index[int]
+        a: Series[int]
+        b: Series[int]
+        c: Series[int] | None
+
+        class Config:
+            reorder_columns = True
+
+    assert Schema.to_schema().reorder_columns is True
+    df = pd.DataFrame(
+        {"x": [0], "b": [1], "a": [2]}, index=pd.Index([7], name="idx")
+    )
+    assert_frame_equal(Schema.validate(df), df[["a", "b", "x"]])
