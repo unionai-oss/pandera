@@ -744,6 +744,29 @@ def test_regex_coerce(
     ldf_for_regex_match.pipe(ldf_schema_with_regex_name.validate).collect()
 
 
+@pytest.mark.xfail(
+    condition=CONFIG.use_narwhals_backend,
+    reason="narwhals backend does not coerce regex columns",
+    strict=True,
+)
+@pytest.mark.parametrize("schema_coerce", [False, True])
+def test_coerce_optional_regex_columns(schema_coerce):
+    schema = DataFrameSchema(
+        {
+            r"^measurement_\d+$": Column(
+                int, regex=True, required=False, coerce=not schema_coerce
+            ),
+        },
+        coerce=schema_coerce,
+    )
+    frame = pl.DataFrame({"id": [1], "measurement_1": ["2"]})
+    expected = pl.DataFrame({"id": [1], "measurement_1": [2]})
+    assert_frame_equal(schema.validate(frame), expected)
+
+    without_match = frame.select("id")
+    assert_frame_equal(schema.validate(without_match), without_match)
+
+
 def test_ordered(ldf_basic, ldf_schema_basic):
     ldf_schema_basic.ordered = True
     ldf_basic.pipe(ldf_schema_basic.validate).collect()
