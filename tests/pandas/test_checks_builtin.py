@@ -1374,6 +1374,30 @@ class TestTimeOrderedChecks:
             schema.validate(data)
         assert exc.value.failure_cases["index"].tolist() == [2]
 
+    @staticmethod
+    def test_max_gap_rejects_threshold_beyond_float_range():
+        """A non-integer threshold too large for a float is a usage error."""
+        with pytest.raises(ValueError, match="gap is too large"):
+            Check.max_gap(fractions.Fraction(10**400, 3))
+
+    @staticmethod
+    def test_max_gap_infinite_threshold_on_integer_data():
+        """An infinite threshold never fails integer data."""
+        data = pd.Series([-(2**63), 2**63 - 1], dtype="int64")
+        result = Check.max_gap(float("inf"))(data)
+        assert result.check_output.tolist() == [True, True]
+
+    @staticmethod
+    def test_dataframe_level_checks_apply_per_column():
+        """A dataframe-level check is evaluated for each column."""
+        schema = DataFrameSchema(
+            {"a": Column(int), "b": Column(int)},
+            checks=[Check.is_sorted(), Check.max_gap(2)],
+        )
+        schema.validate(pd.DataFrame({"a": [1, 2, 3], "b": [0, 2, 4]}))
+        with pytest.raises(SchemaError):
+            schema.validate(pd.DataFrame({"a": [1, 2, 3], "b": [0, 5, 4]}))
+
     def test_checks_on_datetime_index(self):
         """Both checks can be attached to a DatetimeIndex."""
         schema = DataFrameSchema(
