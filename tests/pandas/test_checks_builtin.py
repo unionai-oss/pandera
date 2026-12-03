@@ -1,6 +1,7 @@
 """Tests for builtin checks in pandera.api.checks.Check"""
 
 import datetime
+import fractions
 import pickle
 from collections.abc import Iterable
 
@@ -1340,6 +1341,14 @@ class TestTimeOrderedChecks:
             # integer thresholds beyond the float64 range
             ([-(2**63), 2**63 - 1], "int64", 10**400, [True, True]),
             ([0.0, 1e308, np.inf], "float64", 10**400, [True, True, False]),
+            # other real thresholds are stored and evaluated as floats
+            (
+                [1, 2, 4],
+                "int64",
+                fractions.Fraction(3, 2),
+                [True, True, False],
+            ),
+            ([0.0, 0.5, 2.0], "float64", np.float32(0.5), [True, True, False]),
         ],
     )
     def test_max_gap_large_integer_thresholds(

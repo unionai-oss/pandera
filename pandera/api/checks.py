@@ -46,11 +46,17 @@ def _validate_gap(gap: Any) -> Any:
             raise ValueError(f"gap must not be negative, got {gap!r}")
         return int_gap
     if is_number:
-        if math.isnan(gap):
+        # other real numbers (NumPy floats, fractions) become Python floats,
+        # which yaml and json can store
+        try:
+            float_gap = float(gap)
+        except OverflowError as exc:
+            raise ValueError(f"gap is too large, got {gap!r}") from exc
+        if math.isnan(float_gap):
             raise ValueError("gap must not be NaN")
-        if gap < 0:
+        if float_gap < 0:
             raise ValueError(f"gap must not be negative, got {gap!r}")
-        return gap.item() if hasattr(gap, "item") else gap
+        return float_gap
     try:
         import pandas as pd
     except ImportError:  # pragma: no cover
