@@ -1,6 +1,8 @@
 """Data validation check definition."""
 
 import datetime
+import math
+import numbers
 import re
 from collections.abc import Callable, Hashable, Iterable
 from typing import (
@@ -14,6 +16,48 @@ from pandera import errors
 from pandera.api.base.checks import BaseCheck, CheckResult
 
 T = TypeVar("T")
+
+
+def _validate_gap(gap: Any) -> Any:
+    """Reject missing, NaN, negative, or unparseable ``max_gap`` thresholds.
+
+    Returns the value to store in the check's statistics: timedeltas become
+    strings and NumPy scalars become Python scalars, so that schemas with the
+    check can be written to and read back from yaml and json.
+    """
+    if gap is None:
+        raise ValueError("gap must not be None")
+    if isinstance(gap, datetime.timedelta):
+        if gap < datetime.timedelta(0):
+            raise ValueError(f"gap must not be negative, got {gap!r}")
+        return str(gap)
+    # np.timedelta64 is a NumPy integer subclass, so test for it first
+    is_np_timedelta = type(gap).__name__ == "timedelta64"
+    if (
+        isinstance(gap, numbers.Real)
+        and not isinstance(gap, bool)
+        and not is_np_timedelta
+    ):
+        if math.isnan(gap):
+            raise ValueError("gap must not be NaN")
+        if gap < 0:
+            raise ValueError(f"gap must not be negative, got {gap!r}")
+        return gap.item() if hasattr(gap, "item") else gap
+    try:
+        import pandas as pd
+    except ImportError:  # pragma: no cover
+        return gap
+    try:
+        parsed = pd.Timedelta(gap)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"gap must be a number or a timedelta, got {gap!r}"
+        ) from exc
+    if pd.isna(parsed):
+        raise ValueError(f"gap must not be missing, got {gap!r}")
+    if parsed < pd.Timedelta(0):
+        raise ValueError(f"gap must not be negative, got {gap!r}")
+    return gap if isinstance(gap, str) else str(parsed)
 
 
 class Check(BaseCheck):
@@ -808,18 +852,7 @@ class Check(BaseCheck):
         :param gap: the largest allowed difference between consecutive values.
         :param kwargs: key-word arguments passed into the `Check` initializer.
         """
-        if gap is None:
-            raise ValueError("gap must not be None")
-        negative = (
-            gap < datetime.timedelta(0)
-            if isinstance(gap, datetime.timedelta)
-            else isinstance(gap, (int, float)) and gap < 0
-        )
-        if negative:
-            raise ValueError(f"gap must not be negative, got {gap!r}")
-        # timedelta objects are stored as strings so that schemas with this
-        # check can be written to and read back from yaml and json
-        gap_stat = str(gap) if isinstance(gap, datetime.timedelta) else gap
+        gap_stat = _validate_gap(gap)
         return cls.from_builtin_check_name(
             "max_gap",
             kwargs,

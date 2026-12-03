@@ -4,6 +4,7 @@ import datetime
 import pickle
 from collections.abc import Iterable
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -1279,13 +1280,60 @@ class TestTimeOrderedChecks:
             (None, "gap must not be None"),
             (-1, "gap must not be negative"),
             (pd.Timedelta("-5min"), "gap must not be negative"),
+            ("-15min", "gap must not be negative"),
+            (np.int64(-1), "gap must not be negative"),
+            (np.float64(-0.5), "gap must not be negative"),
+            (np.timedelta64(-5, "m"), "gap must not be negative"),
+            (float("nan"), "gap must not be NaN"),
+            ("NaT", "gap must not be missing"),
+            ("fifteen minutes", "gap must be a number or a timedelta"),
         ],
     )
     def test_max_gap_rejects_invalid_gap(gap, match):
-        """A missing or negative gap is a usage error, not a check that
-        passes or fails every value."""
+        """A missing, NaN, negative, or unparseable gap is a usage error,
+        not a check that passes or fails every value."""
         with pytest.raises(ValueError, match=match):
             Check.max_gap(gap)
+
+    @staticmethod
+    @pytest.mark.parametrize("dtype", ["int64", "Int64"])
+    def test_is_sorted_keeps_integer_precision(dtype):
+        """Large integers are compared exactly, not as floats."""
+        data = pd.Series([2**53, 2**53 + 1], dtype=dtype)
+        assert Check.is_sorted(strict=True)(data).check_passed
+        assert not Check.is_sorted()(data.iloc[::-1]).check_passed
+
+    @staticmethod
+    @pytest.mark.parametrize(
+        "values, dtype, gap, expected",
+        [
+            # beyond float64 precision: the difference is 1, not 0
+            ([2**53, 2**53 + 1], "int64", 0, [True, False]),
+            ([2**53, 2**53 + 1], "int64", 1, [True, True]),
+            ([2**64 - 2, 2**64 - 1], "uint64", 0, [True, False]),
+            # differences that overflow fixed-width subtraction
+            ([0, 2**64 - 1], "uint64", 2**63, [True, False]),
+            ([-(2**63), 2**63 - 1], "int64", 1, [True, False]),
+            ([-(2**63), 2**63 - 1], "int64", 2**64 - 1, [True, True]),
+            ([-128, 127], "int8", 254, [True, False]),
+            ([-128, 127], "int8", 255, [True, True]),
+            # a fractional gap on integer data
+            ([1, 2, 4], "int64", 1.9, [True, True, False]),
+        ],
+    )
+    def test_max_gap_integer_arithmetic_is_exact(values, dtype, gap, expected):
+        """Integer gaps are computed without float conversion or overflow."""
+        result = Check.max_gap(gap)(pd.Series(values, dtype=dtype))
+        assert result.check_output.tolist() == expected
+
+    @staticmethod
+    def test_max_gap_nullable_integer_overflow_and_failure_row():
+        """The value after an overflowing gap fails, and nulls are skipped."""
+        data = pd.Series([-(2**63), None, 2**63 - 1], dtype="Int64")
+        schema = SeriesSchema("Int64", checks=Check.max_gap(1), nullable=True)
+        with pytest.raises(SchemaError) as exc:
+            schema.validate(data)
+        assert exc.value.failure_cases["index"].tolist() == [2]
 
     def test_checks_on_datetime_index(self):
         """Both checks can be attached to a DatetimeIndex."""
@@ -1315,6 +1363,7 @@ class TestTimeOrderedChecks:
             (Check.max_gap("15min"), False),
             (Check.max_gap(pd.Timedelta("1h")), True),
             (Check.max_gap(datetime.timedelta(minutes=15)), False),
+            (Check.max_gap(np.timedelta64(15, "m")), False),
         ],
     )
     def test_checks_survive_serialization(check, passes, fmt):

@@ -1,11 +1,14 @@
 """Built-in checks for pandas."""
 
+import math
+import numbers
 import operator
 import re
 import sys
 from collections.abc import Iterable
 from typing import Any, Optional, TypeVar, Union, cast
 
+import numpy as np
 import pandas as pd
 
 import pandera.strategies.pandas_constraints as cn
@@ -326,15 +329,55 @@ def _compare_with_previous(series: pd.Series, compare) -> pd.Series:
     """Compare each non-null value with the previous non-null value.
 
     The first non-null value and all null values pass, so nulls are left to
-    the ``nullable`` setting of the column.
+    the ``nullable`` setting of the column. Values are paired by position
+    without shifting, so no missing value is introduced and the data keep
+    their dtype: large integers are never converted to floats.
     """
     result = pd.Series(True, index=series.index)
     mask = series.notna().to_numpy()
     values = series[mask]
-    previous = values.shift(1)
-    passed = compare(values, previous) | previous.isna()
-    result[mask] = passed.to_numpy()
+    if len(values) > 1:
+        current = values.iloc[1:].reset_index(drop=True)
+        previous = values.iloc[:-1].reset_index(drop=True)
+        passed = np.asarray(compare(current, previous), dtype=bool)
+        result.iloc[np.flatnonzero(mask)[1:]] = passed
     return result
+
+
+def _integer_gap_within(
+    current: pd.Series, previous: pd.Series, gap: Any
+) -> np.ndarray:
+    """Exact ``current - previous <= gap`` for integer data.
+
+    Works for any 8- to 64-bit, signed or unsigned, NumPy or nullable integer
+    data, without converting to float and without overflow. When
+    ``current >= previous`` the true difference lies in ``[0, 2**64 - 1]``,
+    so subtracting in unsigned 64-bit arithmetic gives it exactly; when
+    ``current < previous`` the difference is negative and the gap is not
+    exceeded.
+    """
+    if not math.isfinite(gap) or gap >= 2**64 - 1:
+        return np.ones(len(current), dtype=bool)
+    dtype = (
+        "int64" if pd.api.types.is_signed_integer_dtype(current) else "uint64"
+    )
+    cur = current.to_numpy(dtype=dtype)
+    prev = previous.to_numpy(dtype=dtype)
+    ahead = cur >= prev
+    diff = cur.view("uint64") - prev.view("uint64")
+    # differences are integers, so diff <= gap exactly when diff <= floor(gap)
+    return ~ahead | (diff <= np.uint64(math.floor(gap)))
+
+
+def _gap_within(current: pd.Series, previous: pd.Series, gap: Any):
+    if (
+        pd.api.types.is_integer_dtype(current)
+        and isinstance(gap, numbers.Real)
+        and not isinstance(gap, bool)
+        and float(gap) >= 0
+    ):
+        return _integer_gap_within(current, previous, gap)
+    return (current - previous) <= gap
 
 
 def _by_column(data: PandasData, fn) -> PandasData:
@@ -377,12 +420,12 @@ def max_gap(data: PandasData, gap: Any) -> PandasData:
 
     :param gap: the largest allowed difference between consecutive values.
     """
-    if isinstance(gap, str):
+    if isinstance(gap, (str, np.timedelta64)):
         gap = pd.Timedelta(gap)
     return _by_column(
         data,
         lambda s: _compare_with_previous(
-            s, lambda values, previous: (values - previous) <= gap
+            s, lambda current, previous: _gap_within(current, previous, gap)
         ),
     )
 
