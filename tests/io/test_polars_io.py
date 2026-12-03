@@ -156,3 +156,21 @@ def test_polars_unsortable_set_statistic_survives_serialization(fmt):
 
     (check,) = loaded.columns["a"].checks
     assert check.statistics == {"values": frozenset({1, "x"})}
+
+
+@pytest.mark.parametrize("minimal", [True, False])
+def test_polars_reorder_columns_roundtrip(minimal):
+    """reorder_columns survives YAML and JSON round trips."""
+    from pandera.io import polars_io
+
+    schema = pa.DataFrameSchema({"a": pa.Column(int)}, reorder_columns=True)
+    payload = polars_io.serialize_schema(schema, minimal=minimal)
+    assert payload["reorder_columns"] is True
+    loaded = polars_io.from_yaml(polars_io.to_yaml(schema, minimal=minimal))
+    assert loaded == schema
+    loaded = polars_io.from_json(polars_io.to_json(schema, minimal=minimal))
+    assert loaded == schema
+
+    default = pa.DataFrameSchema({"a": pa.Column(int)})
+    payload = polars_io.serialize_schema(default, minimal=minimal)
+    assert "reorder_columns" not in payload

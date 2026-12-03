@@ -210,6 +210,25 @@ def test_pyspark_regex_column(spark_session, request):
     assert errors2 == {}
 
 
+def test_pyspark_reorder_columns(spark_session, request):
+    """reorder_columns returns columns in schema order."""
+    spark = request.getfixturevalue(spark_session)
+    schema = DataFrameSchema(
+        {"a": Column(T.IntegerType()), "b": Column(T.IntegerType())},
+        ordered=True,
+        reorder_columns=True,
+    )
+    df = spark.createDataFrame([(0, 1, 2)], "x int, b int, a int")
+    out_df, errors = validate_collecting_errors(schema, df)
+    assert errors == {}
+    assert out_df.columns == ["a", "b", "x"]
+
+    df = spark.createDataFrame([(0, 1, 2)], "a int, b int, x int")
+    out_df, errors = validate_collecting_errors(schema, df)
+    assert errors == {}
+    assert out_df.columns == ["a", "b", "x"]
+
+
 def test_pyspark_nullable(spark_session, request):
     """
     Test the nullable functionality of pyspark
