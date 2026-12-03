@@ -9,7 +9,7 @@ import polars as pl
 from pandera.api.base.error_handler import ErrorHandler
 from pandera.api.polars.types import CheckResult, PolarsFrame
 from pandera.backends.base import BaseSchemaBackend, CoreCheckResult
-from pandera.constants import CHECK_OUTPUT_KEY
+from pandera.constants import CHECK_OUTPUT_KEY, ROW_INDEX_KEY
 from pandera.errors import (
     FailureCaseMetadata,
     SchemaError,
@@ -39,6 +39,12 @@ class PolarsSchemaBackend(BaseSchemaBackend):
         sample: int | None = None,
         random_state: int | None = None,
     ) -> PolarsFrame:
+        if head is None and tail is None and sample is None:
+            return check_obj
+
+        # de-duplicate overlapping rows by position, since distinct rows can
+        # have equal values
+        check_obj = check_obj.with_row_index(ROW_INDEX_KEY)
         obj_subsample = []
         if head is not None:
             obj_subsample.append(check_obj.head(head))
@@ -52,9 +58,9 @@ class PolarsSchemaBackend(BaseSchemaBackend):
                 )
             obj_subsample.append(check_obj.sample(sample, seed=random_state))
         return (
-            check_obj
-            if not obj_subsample
-            else pl.concat(obj_subsample).unique()
+            pl.concat(obj_subsample)
+            .unique(subset=ROW_INDEX_KEY, maintain_order=True)
+            .drop(ROW_INDEX_KEY)
         )
 
     def run_check(
