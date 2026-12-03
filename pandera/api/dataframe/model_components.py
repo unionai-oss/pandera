@@ -17,6 +17,7 @@ from pandera.api.base.model_components import (
     to_parserlist,
 )
 from pandera.api.checks import Check
+from pandera.api.synthesis.semantic import SemanticType
 from pandera.errors import SchemaInitError
 
 AnyCallable = Callable[..., Any]
@@ -74,6 +75,7 @@ class FieldInfo(BaseFieldInfo):
             regex=self.regex,
             required=required,
             name=name,
+            semantic=self.semantic,
             checks=checks,
             parsers=parsers,
             title=self.title,
@@ -99,6 +101,7 @@ class FieldInfo(BaseFieldInfo):
             unique=self.unique,
             coerce=self.coerce,
             name=name,
+            semantic=self.semantic,
             checks=checks,
             parsers=parsers,
             title=self.title,
@@ -122,7 +125,43 @@ class FieldInfo(BaseFieldInfo):
             "description": self.description,
             "metadata": self.metadata,
             "on_missing": self.on_missing,
+            "semantic": self.semantic,
         }
+
+
+class ParsedFieldInfo(FieldInfo):
+    """A :class:`FieldInfo` that also declares how its column is derived."""
+
+    __slots__ = ("parser", "source", "on_error")
+
+    # annotations only: ``__slots__`` provides the storage
+    parser: Any
+    source: Any
+    on_error: str
+
+    def column_properties(
+        self,
+        dtype: Any,
+        checks: CheckArg | None = None,
+        parsers: ParserArg | None = None,
+        nullable: bool = False,
+        required: bool = True,
+        name: str | None = None,
+    ) -> dict[str, Any]:
+        properties = super().column_properties(
+            dtype,
+            checks=checks,
+            parsers=parsers,
+            nullable=nullable,
+            required=required,
+            name=name,
+        )
+        properties.update(
+            parser=self.parser,
+            source=self.source,
+            on_error=self.on_error,
+        )
+        return properties
 
 
 def Field(
@@ -170,6 +209,7 @@ def Field(
     default: Any | None = None,
     metadata: dict[str, Any] | None = None,
     on_missing: str | None = None,
+    semantic: "SemanticType | str | None" = None,
     **kwargs: Any,
 ) -> Any:
     """Column or index field specification of a DataFrameModel.
@@ -236,6 +276,10 @@ def Field(
         ``"warn"`` a :class:`~pandera.errors.SchemaWarning` is emitted. This
         overrides the schema-wide ``on_missing_columns`` config option. Only
         supported by the pandas backend for now.
+    :param semantic: optional semantic tag (e.g. ``"email"``, ``"name"``)
+        driving realistic data synthesis with a ``synthesis_backend``. Pure
+        metadata: it has no validation semantics and does not affect
+        ``validate()``.
     :param kwargs: Specify custom checks that have been registered with the
         :class:`~pandera.extensions.register_check_method` decorator.
     """
@@ -285,7 +329,55 @@ def Field(
         dtype_kwargs=dtype_kwargs,
         metadata=metadata,
         on_missing=on_missing,
+        semantic=semantic,
     )
+
+
+def ParsedField(
+    *,
+    parser: Any,
+    source: Union[str, Iterable[str], None] = None,
+    on_error: str = "raise",
+    **field_kwargs: Any,
+) -> Any:
+    """Declare a column derived from other columns of the same dataframe.
+
+    ``ParsedField`` is :func:`Field` plus the provenance of the column's
+    values, so a model states where a column comes from instead of leaving it
+    to a schema-level ``parsers`` list:
+
+    .. code-block:: python
+
+        class Tickets(pa.DataFrameModel):
+            body: str
+            n_words: int = pa.ParsedField(
+                source="body",
+                parser=lambda s: s.str.split().str.len(),
+                ge=1,
+            )
+
+    :param parser: a callable producing the column's values, or an object
+        implementing the :class:`~pandera.api.parsers.ColumnParser` protocol.
+        A callable receives the source column as a ``Series`` when a single
+        source is declared, and the selected source columns as a
+        ``DataFrame`` otherwise.
+    :param source: the column(s) this column is derived from. Defaults to the
+        model's ``Config.parser_source``.
+    :param on_error: what to do when the parser fails.
+    :param field_kwargs: everything :func:`Field` accepts.
+    """
+    base = Field(**field_kwargs)
+    # Copy the FieldInfo's state rather than re-listing its arguments, so
+    # ParsedField keeps accepting everything Field does as Field evolves.
+    info = ParsedFieldInfo.__new__(ParsedFieldInfo)
+    for klass in type(base).__mro__:
+        for slot in getattr(klass, "__slots__", ()):
+            if hasattr(base, slot):
+                object.__setattr__(info, slot, getattr(base, slot))
+    object.__setattr__(info, "parser", parser)
+    object.__setattr__(info, "source", source)
+    object.__setattr__(info, "on_error", on_error)
+    return info
 
 
 def _check_dispatch():

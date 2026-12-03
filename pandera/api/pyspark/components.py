@@ -5,6 +5,7 @@ from typing import Any, Optional, Union
 
 from pandera.api.base.types import CheckList, ParserList
 from pandera.api.dataframe.components import ComponentSchema
+from pandera.api.synthesis.semantic import SemanticType
 from pandera.backends.pyspark.register import register_pyspark_backends
 from pandera.dtypes import DataType
 from pandera.engines import pyspark_engine
@@ -32,6 +33,7 @@ class Column(ComponentSchema[PySparkDataFrameTypes]):
         title: str | None = None,
         description: str | None = None,
         metadata: dict | None = None,
+        semantic: "SemanticType | str | None" = None,
     ) -> None:
         """Create column validator object.
 
@@ -84,6 +86,7 @@ class Column(ComponentSchema[PySparkDataFrameTypes]):
             nullable=nullable,
             coerce=coerce,
             name=name,
+            semantic=semantic,
             title=title,
             description=description,
             metadata=metadata,
@@ -174,7 +177,6 @@ class Column(ComponentSchema[PySparkDataFrameTypes]):
             ``SchemaError`` as soon as one occurs.
         :param inplace: if True, applies coercion to the object of validation,
             otherwise creates a copy of the data.
-        :param error_handler: pyspark error handler object to provide the error in a dictionary format.
         :returns: validated DataFrame.
         """
         return self.get_backend(check_obj).validate(
@@ -191,7 +193,8 @@ class Column(ComponentSchema[PySparkDataFrameTypes]):
     def get_regex_columns(self, check_obj: Any) -> Iterable:
         """Get matching column names based on regex column name pattern.
 
-        :param columns: columns to regex pattern match
+        :param check_obj: dataframe whose column names are matched against
+            the regex pattern
         :returns: matching columns
         """
         return self.get_backend(

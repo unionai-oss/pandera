@@ -1,5 +1,6 @@
 """Unit tests for io module"""
 
+import datetime as dt
 import platform
 import tempfile
 from io import StringIO
@@ -1201,6 +1202,46 @@ def test_yaml_roundtrip_without_default_is_unchanged():
     SKIP_YAML_TESTS,
     reason="pyyaml >= 5.1.0 required",
 )
+@pytest.mark.parametrize("fmt", ["yaml", "json"])
+def test_roundtrip_parametrized_pyarrow_dtypes(fmt):
+    """Parametrized pyarrow dtypes are serialized as string aliases such as
+    "timestamp[us][pyarrow]" and must load back into the same schema."""
+    pyarrow = pytest.importorskip("pyarrow")
+    arrow_dtypes = {
+        "timestamp": pd.ArrowDtype(pyarrow.timestamp("us")),
+        "timestamp_tz": pd.ArrowDtype(pyarrow.timestamp("ns", tz="UTC")),
+        "duration": pd.ArrowDtype(pyarrow.duration("ms")),
+        "time": pd.ArrowDtype(pyarrow.time64("us")),
+    }
+    schema = pandera.DataFrameSchema(
+        {name: pandera.Column(dtype) for name, dtype in arrow_dtypes.items()}
+    )
+    values = {
+        "timestamp": dt.datetime(2026, 1, 1, 12),
+        "timestamp_tz": dt.datetime(2026, 1, 1, 12, tzinfo=dt.timezone.utc),
+        "duration": dt.timedelta(seconds=1.5),
+        "time": dt.time(1, 0),
+    }
+    df = pd.DataFrame(
+        {
+            name: pd.Series([value], dtype=arrow_dtypes[name])
+            for name, value in values.items()
+        }
+    )
+
+    if fmt == "yaml":
+        restored = pandera.DataFrameSchema.from_yaml(schema.to_yaml())
+    else:
+        restored = pandera.DataFrameSchema.from_json(schema.to_json())
+
+    assert restored == schema
+    restored.validate(df)
+
+
+@pytest.mark.skipif(
+    SKIP_YAML_TESTS,
+    reason="pyyaml >= 5.1.0 required",
+)
 def test_yaml_roundtrip_preserves_column_report_duplicates():
     """A column ``report_duplicates`` must survive a YAML round trip.
 
@@ -1652,6 +1693,55 @@ def test_io_json_with_multiindex_column_labels():
     assert isinstance(json.loads(serialized)["columns"], list)
     assert restored == schema
     pd.testing.assert_frame_equal(restored.validate(validated), validated)
+
+
+@pytest.mark.parametrize("fmt", ["json", "yaml"])
+@pytest.mark.parametrize("minimal", [True, False])
+@pytest.mark.parametrize(
+    "name",
+    [
+        ("group", "value"),
+        (("group", "sensor"), "value"),
+        ("group", ("sensor", "value")),
+        ((("group", "sensor"), "value"), "reading"),
+    ],
+)
+def test_io_roundtrip_preserves_nested_tuple_column_labels(fmt, minimal, name):
+    schema = pandera.DataFrameSchema({name: pandera.Column(int)})
+    dataframe = pd.DataFrame({name: [1, 2]})
+    schema.validate(dataframe)
+
+    serialized = getattr(schema, f"to_{fmt}")(minimal=minimal)
+    restored = getattr(pandera.DataFrameSchema, f"from_{fmt}")(serialized)
+
+    assert restored == schema
+    pd.testing.assert_frame_equal(restored.validate(dataframe), dataframe)
+
+
+@pytest.mark.parametrize("fmt", ["json", "yaml"])
+@pytest.mark.parametrize("multiindex", [False, True])
+def test_io_roundtrip_preserves_tuple_index_names(fmt, multiindex):
+    name = ("group", "value")
+    if multiindex:
+        index = pandera.MultiIndex(
+            [pandera.Index(int, name=name), pandera.Index(int, name="other")]
+        )
+        data_index = pd.MultiIndex.from_tuples(
+            [(1, 1), (2, 2)], names=[name, "other"]
+        )
+    else:
+        index = pandera.Index(int, name=name)
+        data_index = pd.Index([1, 2], name=name)
+    schema = pandera.DataFrameSchema({"a": pandera.Column(int)}, index=index)
+    dataframe = pd.DataFrame({"a": [1, 2]}, index=data_index)
+    schema.validate(dataframe)
+
+    restored = getattr(pandera.DataFrameSchema, f"from_{fmt}")(
+        getattr(schema, f"to_{fmt}")()
+    )
+
+    assert restored == schema
+    pd.testing.assert_frame_equal(restored.validate(dataframe), dataframe)
 
 
 def test_check_custom_error_json_serialization_roundtrip():
@@ -2325,6 +2415,65 @@ def test_io_roundtrip_preserves_multiindex_options(fmt, minimal):
     for key, value in _MULTIINDEX_OPTIONS.items():
         assert getattr(restored.index, key) == value, key
     assert restored == schema
+
+
+@pytest.mark.parametrize(
+    "fmt",
+    [
+        "json",
+        "script",
+        pytest.param(
+            "yaml",
+            marks=pytest.mark.skipif(
+                SKIP_YAML_TESTS, reason="pyyaml >= 5.1.0 required"
+            ),
+        ),
+    ],
+)
+@pytest.mark.parametrize("minimal", [True, False])
+@pytest.mark.parametrize(
+    "options",
+    [
+        {},
+        {"strict": True},
+        {
+            "coerce": True,
+            "name": "row_index",
+            "ordered": False,
+            "unique": ["id"],
+        },
+    ],
+)
+def test_io_roundtrip_preserves_single_level_multiindex(fmt, minimal, options):
+    """A one-level MultiIndex remains distinct from an ordinary Index."""
+    schema = pandera.DataFrameSchema(
+        {"a": pandera.Column(int)},
+        index=pandera.MultiIndex([pandera.Index(int, name="id")], **options),
+    )
+    frame = pd.DataFrame(
+        {"a": [1, 2]},
+        index=pd.MultiIndex.from_arrays([[3, 4]], names=["id"]),
+    )
+    schema.validate(frame)
+
+    restored = _roundtrip(schema, fmt, minimal)
+
+    assert isinstance(restored.index, pandera.MultiIndex)
+    assert restored == schema
+    pd.testing.assert_frame_equal(restored.validate(frame), frame)
+
+
+def test_io_legacy_single_index_without_multiindex_options():
+    """A one-element legacy index list still represents an ordinary Index."""
+    restored = io.deserialize_schema(
+        {
+            "columns": {"a": {"dtype": "int64"}},
+            "index": [{"dtype": "int64", "name": "id"}],
+        }
+    )
+    assert isinstance(restored.index, pandera.Index)
+    frame = pd.DataFrame({"a": [1]}, index=pd.Index([3], name="id"))
+    pd.testing.assert_frame_equal(restored.validate(frame), frame)
 
 
 @pytest.mark.parametrize("fmt", ["yaml", "json", "script"])
