@@ -1282,6 +1282,7 @@ class TestTimeOrderedChecks:
             (pd.Timedelta("-5min"), "gap must not be negative"),
             ("-15min", "gap must not be negative"),
             (np.int64(-1), "gap must not be negative"),
+            (-(10**400), "gap must not be negative"),
             (np.float64(-0.5), "gap must not be negative"),
             (np.timedelta64(-5, "m"), "gap must not be negative"),
             (float("nan"), "gap must not be NaN"),
@@ -1324,6 +1325,35 @@ class TestTimeOrderedChecks:
     def test_max_gap_integer_arithmetic_is_exact(values, dtype, gap, expected):
         """Integer gaps are computed without float conversion or overflow."""
         result = Check.max_gap(gap)(pd.Series(values, dtype=dtype))
+        assert result.check_output.tolist() == expected
+
+    @staticmethod
+    @pytest.mark.parametrize("fmt", [None, "yaml", "json"])
+    @pytest.mark.parametrize(
+        "values, dtype, gap, expected",
+        [
+            # integer thresholds beyond float64 precision stay exact
+            ([0, 2**53 + 1], "int64", np.uint64(2**53 + 1), [True, True]),
+            ([0, 2**53 + 2], "int64", np.uint64(2**53 + 1), [True, False]),
+            ([0, 2**53 + 1], "int64", np.int64(2**53 + 1), [True, True]),
+            ([0, 2**64 - 2], "uint64", np.uint64(2**64 - 3), [True, False]),
+            # integer thresholds beyond the float64 range
+            ([-(2**63), 2**63 - 1], "int64", 10**400, [True, True]),
+            ([0.0, 1e308, np.inf], "float64", 10**400, [True, True, False]),
+        ],
+    )
+    def test_max_gap_large_integer_thresholds(
+        values, dtype, gap, expected, fmt
+    ):
+        """Large integer thresholds are compared exactly, with the same
+        result before and after a yaml or json round trip."""
+        schema = DataFrameSchema({"x": Column(dtype, Check.max_gap(gap))})
+        if fmt == "yaml":
+            schema = DataFrameSchema.from_yaml(schema.to_yaml())
+        elif fmt == "json":
+            schema = DataFrameSchema.from_json(schema.to_json())
+        check = schema.columns["x"].checks[0]
+        result = check(pd.Series(values, dtype=dtype))
         assert result.check_output.tolist() == expected
 
     @staticmethod

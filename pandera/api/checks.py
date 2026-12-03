@@ -33,11 +33,19 @@ def _validate_gap(gap: Any) -> Any:
         return str(gap)
     # np.timedelta64 is a NumPy integer subclass, so test for it first
     is_np_timedelta = type(gap).__name__ == "timedelta64"
-    if (
+    is_number = (
         isinstance(gap, numbers.Real)
         and not isinstance(gap, bool)
         and not is_np_timedelta
-    ):
+    )
+    if is_number and isinstance(gap, numbers.Integral):
+        # compare as an exact Python int: converting to float would round
+        # large NumPy integers and overflow on very large Python integers
+        int_gap = int(gap)
+        if int_gap < 0:
+            raise ValueError(f"gap must not be negative, got {gap!r}")
+        return int_gap
+    if is_number:
         if math.isnan(gap):
             raise ValueError("gap must not be NaN")
         if gap < 0:
@@ -853,12 +861,15 @@ class Check(BaseCheck):
         :param kwargs: key-word arguments passed into the `Check` initializer.
         """
         gap_stat = _validate_gap(gap)
+        # numbers are evaluated in the normalized form that the statistics
+        # store, so a check behaves the same before and after a round trip
+        runtime_gap = gap_stat if isinstance(gap_stat, (int, float)) else gap
         return cls.from_builtin_check_name(
             "max_gap",
             kwargs,
             error=f"max_gap({gap_stat})",
             statistics={"gap": gap_stat},
-            gap=gap,
+            gap=runtime_gap,
         )
 
     @classmethod

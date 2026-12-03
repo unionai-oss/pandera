@@ -356,7 +356,15 @@ def _integer_gap_within(
     ``current < previous`` the difference is negative and the gap is not
     exceeded.
     """
-    if not math.isfinite(gap) or gap >= 2**64 - 1:
+    # differences are integers, so diff <= gap exactly when
+    # diff <= floor(gap); int() keeps integer thresholds exact
+    if isinstance(gap, numbers.Integral):
+        limit = int(gap)
+    elif math.isfinite(gap):
+        limit = math.floor(gap)
+    else:
+        return np.ones(len(current), dtype=bool)
+    if limit >= 2**64 - 1:
         return np.ones(len(current), dtype=bool)
     dtype = (
         "int64" if pd.api.types.is_signed_integer_dtype(current) else "uint64"
@@ -365,18 +373,28 @@ def _integer_gap_within(
     prev = previous.to_numpy(dtype=dtype)
     ahead = cur >= prev
     diff = cur.view("uint64") - prev.view("uint64")
-    # differences are integers, so diff <= gap exactly when diff <= floor(gap)
-    return ~ahead | (diff <= np.uint64(math.floor(gap)))
+    return ~ahead | (diff <= np.uint64(limit))
 
 
 def _gap_within(current: pd.Series, previous: pd.Series, gap: Any):
+    is_number = isinstance(gap, numbers.Real) and not isinstance(gap, bool)
+    if is_number and pd.api.types.is_integer_dtype(current):
+        non_negative = (
+            int(gap) >= 0
+            if isinstance(gap, numbers.Integral)
+            else float(gap) >= 0
+        )
+        if non_negative:
+            return _integer_gap_within(current, previous, gap)
     if (
-        pd.api.types.is_integer_dtype(current)
-        and isinstance(gap, numbers.Real)
-        and not isinstance(gap, bool)
-        and float(gap) >= 0
+        is_number
+        and isinstance(gap, numbers.Integral)
+        and pd.api.types.is_float_dtype(current)
+        and int(gap) > sys.float_info.max
     ):
-        return _integer_gap_within(current, previous, gap)
+        # pandas cannot compare float data with an integer this large; only
+        # an infinite (or undefined) difference can exceed it
+        return (current - previous) < np.inf
     return (current - previous) <= gap
 
 
