@@ -21,7 +21,7 @@ from hypothesis import strategies as st
 from pandas import DatetimeTZDtype, to_datetime
 
 import pandera.pandas as pa
-from pandera.engines import pandas_engine
+from pandera.engines import numpy_engine, pandas_engine
 from pandera.engines.pandas_engine import PANDAS_3_0_0_PLUS
 from pandera.engines.utils import pandas_version
 from pandera.system import FLOAT_128_AVAILABLE
@@ -1368,3 +1368,9 @@ def test_coerce_valid_bool_conversions_still_work(values, schema_level):
         True,
         False,
     ]
+
+
+def test_coerce_numpy_string_array_to_bool_raises():
+    """A numpy array with a string dtype is rejected, not cast to True."""
+    with pytest.raises(TypeError, match="strings cannot be coerced"):
+        numpy_engine.Bool().coerce(np.array(["False", "0"]))
