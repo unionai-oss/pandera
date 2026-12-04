@@ -2,6 +2,7 @@
 
 from typing import Optional, cast
 
+import numpy as np
 import pandas as pd
 
 from pandera.api.base.error_handler import ErrorHandler, get_error_category
@@ -60,6 +61,35 @@ class ArraySchemaBackend(PandasSchemaBackend):
         else:
             # For other types, don't try automatic conversion
             return False
+
+    @staticmethod
+    def _fillna_default(series, default_value):
+        """Fill missing values with ``default_value``.
+
+        Older pandas versions silently upcast to ``object`` when the default
+        doesn't fit the series' dtype (e.g. a string or bool default on an
+        all-NaN ``float64`` column, or an int default on a ``str`` column).
+        pandas 3.1 deprecates this (it emits ``Pandas4Warning``) and pandas 4
+        will raise, so upcast explicitly in those cases.
+        """
+        dtype = series.dtype
+        is_bool = pd.api.types.is_bool(default_value)
+        fits = True
+        if not series.isna().any():
+            pass  # nothing to fill, so keep the dtype
+        elif isinstance(dtype, pd.StringDtype):
+            fits = isinstance(default_value, str)
+        elif isinstance(dtype, np.dtype) and dtype.kind == "b":
+            fits = is_bool
+        elif isinstance(dtype, np.dtype) and dtype.kind == "f":
+            fits = not is_bool and (
+                pd.api.types.is_float(default_value)
+                or pd.api.types.is_integer(default_value)
+            )
+
+        if not fits:
+            series = series.astype(object)
+        return series.fillna(default_value)
 
     @staticmethod
     def _try_convert_dtype_after_fillna(series, schema_dtype, default_value):
@@ -527,15 +557,15 @@ class ArraySchemaBackend(PandasSchemaBackend):
         if is_field(check_obj) and not isinstance(
             check_obj.dtype, pd.SparseDtype
         ):
-            check_obj = check_obj.fillna(schema.default)
+            check_obj = self._fillna_default(check_obj, schema.default)
             check_obj = self._try_convert_dtype_after_fillna(
                 check_obj, schema.dtype, schema.default
             )
         elif not is_field(check_obj) and not isinstance(
             check_obj[schema.name].dtype, pd.SparseDtype
         ):
-            check_obj[schema.name] = check_obj[schema.name].fillna(
-                schema.default
+            check_obj[schema.name] = self._fillna_default(
+                check_obj[schema.name], schema.default
             )
             check_obj[schema.name] = self._try_convert_dtype_after_fillna(
                 check_obj[schema.name], schema.dtype, schema.default

@@ -3026,6 +3026,32 @@ def test_series_default_with_incorrect_dtype_raises_error():
 
 
 @pytest.mark.parametrize(
+    "dtype,default",
+    [(str, "a default"), (bool, True), (bool, False)],
+)
+def test_default_that_does_not_fit_nan_column_dtype(dtype, default):
+    """A default that doesn't fit an all-NaN float64 column fills it without
+    relying on pandas' implicit fillna upcast, which pandas 3.1 deprecates."""
+    schema = DataFrameSchema({"column1": Column(dtype, default=default)})
+    df = pd.DataFrame({"column1": [np.nan]})
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+        validated = schema.validate(df)
+    assert validated.iloc[0]["column1"] == default
+
+
+def test_series_default_with_incorrect_dtype_no_fillna_warning():
+    """An int default on a str series still raises SchemaError, without a
+    pandas fillna deprecation warning on the way."""
+    series_schema = SeriesSchema(str, default=1)
+    series = pd.Series(["the first", None])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+        with pytest.raises(errors.SchemaError):
+            series_schema.validate(series)
+
+
+@pytest.mark.parametrize(
     "dataframe_schema,dataframe,expected_dataframe",
     [
         (
