@@ -12,6 +12,7 @@ pyarrow >= 13
 pyarrow-hotfix
 pydantic
 scipy
+faker >= 25
 pandas-stubs
 scipy-stubs
 pyspark[connect] >= 3.2.0
@@ -61,6 +62,13 @@ furo
 sphinxcontrib-typer >= 0.8.0
 cairosvg
 sphinx-docsearch
+mkdocs-material
+mkdocstrings[python]
+mkdocs-gen-files
+mkdocs-redirects
+pymdown-extensions
+mdx-truly-sane-lists
+duckdb
 grpcio
 ray
 typeguard
