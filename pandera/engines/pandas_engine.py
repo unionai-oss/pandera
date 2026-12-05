@@ -262,7 +262,21 @@ class Engine(
 
                 np_or_pd_dtype = data_type
             elif is_pyarrow_dtype(data_type):
-                np_or_pd_dtype = data_type.pyarrow_dtype
+                try:
+                    resolved = engine.Engine.dtype(
+                        cls, data_type.pyarrow_dtype
+                    )
+                except TypeError:
+                    pass
+                else:
+                    # Arrow's class hierarchy can dispatch a logical dtype to
+                    # a different type, such as decimal256 to fixed-size binary.
+                    if (
+                        isinstance(resolved.type, pd.ArrowDtype)
+                        and resolved.type == data_type
+                    ):
+                        return resolved
+                return _GenericArrowDataType(data_type)
             elif is_extension_dtype(data_type) and isinstance(data_type, type):
                 try:
                     np_or_pd_dtype = data_type()
@@ -284,7 +298,7 @@ class Engine(
                     # A string alias such as "timestamp[us][pyarrow]" parses
                     # to a pd.ArrowDtype. Resolve it like the dtype object:
                     # registered equivalents first, then the pyarrow type for
-                    # parametrized dtypes such as timestamps and durations.
+                    # parametrized dtypes, with the exact Arrow dtype as a fallback.
                     return cls.dtype(np_or_pd_dtype)
                 if isinstance(np_or_pd_dtype, np.dtype):
                     # cast alias to platform-agnostic dtype
@@ -1838,6 +1852,12 @@ if PYARROW_INSTALLED:
                 value,
                 type=(self.type.pyarrow_dtype if self.type else None),
             )
+
+    @immutable(init=True)
+    class _GenericArrowDataType(ArrowDataType):
+        """Box a pandas Arrow dtype while preserving all its parameters."""
+
+        type: pd.ArrowDtype = dataclasses.field()
 
     @Engine.register_dtype(
         equivalents=[

@@ -1241,6 +1241,8 @@ def test_direct_pyarrow_engine_import_registers_pyarrow_dtypes():
             pyarrow_engine.Engine.dtype(pyarrow.binary(3)),
             pyarrow_engine.ArrowBinary,
         )
+        decimal = pd.ArrowDtype(pyarrow.decimal256(45, 2))
+        assert pyarrow_engine.Engine.dtype(decimal).type == decimal
         assert isinstance(
             pyarrow_engine.Engine.dtype(pd.ArrowDtype(pyarrow.string())),
             pyarrow_engine.ArrowString,
