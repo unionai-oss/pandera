@@ -235,6 +235,11 @@ def _xarray_annotation_base() -> type | None:
     return XarrayAnnotationBase
 
 
+# ``pandera.typing.tensordict`` has no third-party imports today, so this
+# import does not fail in practice. The helper mirrors the xarray one so both
+# lookups stay the same shape if that module gains an optional dependency.
+# ``pandera.typing.tensordict`` has no third-party imports, so this import does not
+# fail today; the helper mirrors ``_xarray_annotation_base`` for symmetry.
 @functools.cache
 def _tensordict_annotation_base() -> type | None:
     """Return the TensorDict annotation base class, or None if unavailable."""
