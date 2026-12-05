@@ -1,11 +1,14 @@
 """Built-in checks for pandas."""
 
+import math
+import numbers
 import operator
 import re
 import sys
 from collections.abc import Iterable
 from typing import Any, Optional, TypeVar, Union, cast
 
+import numpy as np
 import pandas as pd
 
 import pandera.strategies.pandas_constraints as cn
@@ -320,6 +323,129 @@ def str_length(
     elif min_value is None:
         return str_len <= max_value
     return (str_len <= max_value) & (str_len >= min_value)
+
+
+def _compare_with_previous(series: pd.Series, compare) -> pd.Series:
+    """Compare each non-null value with the previous non-null value.
+
+    The first non-null value and all null values pass, so nulls are left to
+    the ``nullable`` setting of the column. Values are paired by position
+    without shifting, so no missing value is introduced and the data keep
+    their dtype: large integers are never converted to floats.
+    """
+    result = pd.Series(True, index=series.index)
+    mask = series.notna().to_numpy()
+    values = series[mask]
+    if len(values) > 1:
+        current = values.iloc[1:].reset_index(drop=True)
+        previous = values.iloc[:-1].reset_index(drop=True)
+        passed = np.asarray(compare(current, previous), dtype=bool)
+        result.iloc[np.flatnonzero(mask)[1:]] = passed
+    return result
+
+
+def _integer_gap_within(
+    current: pd.Series, previous: pd.Series, gap: Any
+) -> np.ndarray:
+    """Exact ``current - previous <= gap`` for integer data.
+
+    Works for any 8- to 64-bit, signed or unsigned, NumPy or nullable integer
+    data, without converting to float and without overflow. When
+    ``current >= previous`` the true difference lies in ``[0, 2**64 - 1]``,
+    so subtracting in unsigned 64-bit arithmetic gives it exactly; when
+    ``current < previous`` the difference is negative and the gap is not
+    exceeded.
+    """
+    # differences are integers, so diff <= gap exactly when
+    # diff <= floor(gap); int() keeps integer thresholds exact
+    if isinstance(gap, numbers.Integral):
+        limit = int(gap)
+    elif math.isfinite(gap):
+        limit = math.floor(gap)
+    else:
+        return np.ones(len(current), dtype=bool)
+    if limit >= 2**64 - 1:
+        return np.ones(len(current), dtype=bool)
+    dtype = (
+        "int64" if pd.api.types.is_signed_integer_dtype(current) else "uint64"
+    )
+    cur = current.to_numpy(dtype=dtype)
+    prev = previous.to_numpy(dtype=dtype)
+    ahead = cur >= prev
+    diff = cur.view("uint64") - prev.view("uint64")
+    return ~ahead | (diff <= np.uint64(limit))
+
+
+def _gap_within(current: pd.Series, previous: pd.Series, gap: Any):
+    is_number = isinstance(gap, numbers.Real) and not isinstance(gap, bool)
+    if is_number and pd.api.types.is_integer_dtype(current):
+        non_negative = (
+            int(gap) >= 0
+            if isinstance(gap, numbers.Integral)
+            else float(gap) >= 0
+        )
+        if non_negative:
+            return _integer_gap_within(current, previous, gap)
+    if (
+        is_number
+        and isinstance(gap, numbers.Integral)
+        and pd.api.types.is_float_dtype(current)
+        and int(gap) > sys.float_info.max
+    ):
+        # pandas cannot compare float data with an integer this large; only
+        # an infinite (or undefined) difference can exceed it
+        return (current - previous) < np.inf
+    return (current - previous) <= gap
+
+
+def _by_column(data: PandasData, fn) -> PandasData:
+    if isinstance(data, pd.DataFrame):
+        return data.apply(fn)
+    return fn(data)
+
+
+@register_builtin_check(
+    error="is_sorted(ascending={ascending}, strict={strict})",
+)
+def is_sorted(
+    data: PandasData, ascending: bool = True, strict: bool = False
+) -> PandasData:
+    """Ensure values are in sorted order, comparing each value with the
+    previous non-null value.
+
+    :param ascending: whether values should increase (the default) or
+        decrease.
+    :param strict: if True, consecutive values must not be equal.
+    """
+    if ascending:
+        compare = operator.gt if strict else operator.ge
+    else:
+        compare = operator.lt if strict else operator.le
+    return _by_column(data, lambda s: _compare_with_previous(s, compare))
+
+
+@register_builtin_check(
+    error="max_gap({gap})",
+)
+def max_gap(data: PandasData, gap: Any) -> PandasData:
+    """Ensure the difference between each value and the previous non-null
+    value does not exceed ``gap``.
+
+    For datetime data, ``gap`` can be a :class:`pandas.Timedelta` or a string
+    such as ``"15min"``. A failing value is the first value after the gap.
+    This check assumes the data are in order; combine it with
+    :func:`is_sorted` to enforce that.
+
+    :param gap: the largest allowed difference between consecutive values.
+    """
+    if isinstance(gap, (str, np.timedelta64)):
+        gap = pd.Timedelta(gap)
+    return _by_column(
+        data,
+        lambda s: _compare_with_previous(
+            s, lambda current, previous: _gap_within(current, previous, gap)
+        ),
+    )
 
 
 @register_builtin_check(
