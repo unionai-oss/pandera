@@ -27,16 +27,23 @@ import contextlib
 import hashlib
 import html
 import io
+import json
+import os
 import re
+import subprocess
 import sys
+import tempfile
 import textwrap
 import traceback
 import types
+import warnings
 from pathlib import Path
 from typing import Any
 
 from mkdocs.config import config_options
 from mkdocs.plugins import BasePlugin
+
+from pandera._docs.runnable import RunnableTracker, pyodide_available
 
 _FENCE_RE = re.compile(
     r"^(?P<indent>[ \t]*)(?P<fence>`{3,}|~{3,})(?P<info>[^\n]*)\n"
@@ -104,6 +111,8 @@ class ExecCodePlugin(BasePlugin):
 
     def __init__(self) -> None:
         self._namespaces: dict[str, dict[str, Any]] = {}
+        # src_path -> runnable cells, for scripts/check_runnable_docs.mjs.
+        self._manifest: dict[str, dict[str, Any]] = {}
 
     def on_page_markdown(self, markdown: str, page, config, files) -> str:
         src_path = page.file.src_path
@@ -111,7 +120,29 @@ class ExecCodePlugin(BasePlugin):
         cells = _source_cells(
             Path(config["config_file_path"]).parent, src_path
         )
-        if not cells:
+        fences = list(_FENCE_RE.finditer(markdown))
+        if not cells and page.meta.get("execute"):
+            # MkDocs-native pages (no Sphinx source) opt in with
+            # `execute: true` front matter: every python fence is a cell.
+            cells = [
+                (textwrap.dedent(m.group("body")).strip(), False)
+                for m in fences
+                if _is_python_fence(m.group("info"))
+            ]
+
+        # Browser execution (Pyodide): `runnable: false` in the front matter
+        # opts a page out; `runnable: {skip: [n, ...]}` opts out individual
+        # python fences (1-based, in page order). See
+        # pandera/_docs/runnable.py.
+        meta_runnable = page.meta.get("runnable", True)
+        tracker = None
+        if meta_runnable is not False:
+            opts = meta_runnable if isinstance(meta_runnable, dict) else {}
+            tracker = RunnableTracker(skip=set(opts.get("skip", [])))
+            tracker.packages.update(opts.get("packages", []))
+
+        has_python = any(_is_python_fence(m.group("info")) for m in fences)
+        if not cells and (tracker is None or not has_python):
             return markdown
 
         namespace = self._namespaces.get(src_path)
@@ -120,38 +151,102 @@ class ExecCodePlugin(BasePlugin):
                 src_path
             )
 
+        # Pass 1: execute the {code-cell}s and render their output.
+        # fence_info: (fence index, body, is_cell, build ok, raised, output)
+        fence_info: list[tuple[int, str, bool, bool, bool, str]] = []
         idx = 0
-        result = []
-        last = 0
-        for m in _FENCE_RE.finditer(markdown):
-            result.append(markdown[last : m.start()])
-            if idx >= len(cells):
-                result.append(m.group(0))
-                last = m.end()
+        for i, m in enumerate(fences):
+            if not _is_python_fence(m.group("info")):
                 continue
-            cell_body, raises = cells[idx]
-            if (
-                _is_python_fence(m.group("info"))
-                and textwrap.dedent(m.group("body")).strip() == cell_body
-            ):
-                code, output_html = self._run_cell(
-                    cell_body, namespace, src_path, expects_exception=raises
+            body = textwrap.dedent(m.group("body")).strip()
+            if idx < len(cells) and body == cells[idx][0]:
+                _, output_html, ok, raised = self._run_cell(
+                    body, namespace, src_path, expects_exception=cells[idx][1]
                 )
                 idx += 1
-                # Keep the original fence byte-for-byte; append any output after it.
-                if output_html:
-                    indent = m.group("indent")
-                    result.append(m.group(0))
-                    result.append("\n" + textwrap.indent(output_html, indent))
-                    last = m.end()
+                fence_info.append((i, body, True, ok, raised, output_html))
+            else:
+                fence_info.append((i, body, False, False, False, ""))
+
+        # Pass 2: decide which fences readers can run in the browser.
+        runnable_at: dict[int, bool] = {}
+        manifest_cells: list[dict[str, Any]] = []
+        if tracker is not None:
+            simulated = None
+            if any(not is_cell for _, _, is_cell, *_ in fence_info):
+                # Illustrative fences (not executed for the static page) are
+                # tried by replaying the page in a subprocess, the way the
+                # browser session would run it.
+                simulated = _simulate_page(
+                    [
+                        (body, pyodide_available(body))
+                        for _, body, *_ in fence_info
+                    ],
+                    timeout=self.config["timeout"],
+                )
+            for n, (i, body, is_cell, ok, raised, _) in enumerate(fence_info):
+                sim_ok = simulated[n] if simulated is not None else True
+                if is_cell:
+                    runnable = tracker.add(body, ok and sim_ok)
                 else:
-                    result.append(m.group(0))
-                    last = m.end()
-                continue
-            result.append(m.group(0))
+                    runnable = tracker.add_optional(body, lambda: sim_ok)
+                runnable_at[i] = runnable
+                if runnable:
+                    manifest_cells.append(
+                        {
+                            "number": tracker.count,
+                            "code": body,
+                            "raises": raised,
+                        }
+                    )
+
+        # Pass 3: write outputs and runnable markers after each fence.
+        outputs = {i: out for i, _, _, _, _, out in fence_info}
+        raised_at = {i: raised for i, _, _, _, raised, _ in fence_info}
+        result = []
+        last = 0
+        for i, m in enumerate(fences):
+            result.append(markdown[last : m.end()])
             last = m.end()
+            output_html = outputs.get(i, "")
+            if runnable_at.get(i):
+                marker = '<div class="doc-exec-runnable" hidden'
+                if raised_at.get(i):
+                    # Raises on purpose (the static output is a traceback).
+                    marker += ' data-raises="true"'
+                if not output_html and _is_output_fence(
+                    markdown, m, fences, i
+                ):
+                    # The hand-written output block right below is this
+                    # cell's static output.
+                    marker += ' data-output="next"'
+                output_html = marker + "></div>\n" + output_html
+            if output_html:
+                # Keep the original fence byte-for-byte; append output after.
+                indent = m.group("indent")
+                # The blank line keeps the HTML out of any paragraph.
+                result.append(
+                    "\n\n" + textwrap.indent(output_html, indent) + "\n"
+                )
         result.append(markdown[last:])
+
+        if tracker is not None and tracker.runnable_count:
+            page.meta["runnable"] = {"packages": sorted(tracker.packages)}
+            self._manifest[src_path] = {
+                "url": page.url,
+                "packages": sorted(tracker.packages),
+                "cells": manifest_cells,
+            }
+        else:
+            self._manifest.pop(src_path, None)
         return "".join(result)
+
+    def on_post_build(self, config) -> None:
+        # Opt-in manifest of runnable cells, used by
+        # scripts/check_runnable_docs.mjs to verify them in Pyodide.
+        target = os.environ.get("PANDERA_DOCS_RUNNABLE_MANIFEST")
+        if target:
+            Path(target).write_text(json.dumps(self._manifest, indent=2))
 
     def _run_cell(
         self, code, namespace, src_path, expects_exception: bool = False
@@ -177,7 +272,7 @@ class ExecCodePlugin(BasePlugin):
                 '<pre class="doc-exec-error">'
                 f"<b>Exception</b>\n{rendered}</pre>"
             )
-            return code, output
+            return code, output, expects_exception, True
 
         parts: list[str] = []
         stdout = stream.getvalue().rstrip("\n")
@@ -189,8 +284,74 @@ class ExecCodePlugin(BasePlugin):
             parts.append(_render_text(last_value))
 
         if not parts:
-            return code, ""
-        return code, "\n".join(parts)
+            return code, "", True, False
+        return code, "\n".join(parts), True, False
+
+
+_OUTPUT_INFO = {"", "text", "console", "output", "none"}
+
+
+def _is_output_fence(markdown: str, m, fences, i: int) -> bool:
+    """Is the fence after ``fences[i]`` a plain output block right below it?"""
+    if i + 1 >= len(fences):
+        return False
+    nxt = fences[i + 1]
+    info = nxt.group("info").strip().lower()
+    return (
+        info in _OUTPUT_INFO
+        and nxt.group("indent") == m.group("indent")
+        and not markdown[m.end() : nxt.start()].strip()
+    )
+
+
+def _simulate_page(fences: list[tuple[str, bool]], timeout: int) -> list[bool]:
+    """Replay a page's python fences in a subprocess; report which ran.
+
+    ``fences`` is ``[(code, available), ...]`` in page order; unavailable
+    fences (imports Pyodide can't provide) are skipped, as they are in the
+    browser. All others run in order in one namespace -- like the reader's
+    browser session -- in a temporary directory, in a separate process so
+    their side effects (global config, backend registration, files) can't
+    leak into the static build.
+    """
+    failed = [False] * len(fences)
+    with tempfile.TemporaryDirectory(prefix="pandera-docs-") as tmp:
+        try:
+            proc = subprocess.run(
+                [sys.executable, "-m", "pandera._docs.mkdocs_exec"],
+                input=json.dumps(fences),
+                capture_output=True,
+                text=True,
+                cwd=tmp,
+                timeout=timeout,
+            )
+            return json.loads(proc.stdout.strip().splitlines()[-1])
+        except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+            return failed
+
+
+def _simulate_main() -> None:
+    """Subprocess entry point for :func:`_simulate_page`."""
+    fences = json.loads(sys.stdin.read())
+    ns = _fresh_module_namespace("simulated-page")
+    results = []
+    with (
+        contextlib.redirect_stdout(io.StringIO()),
+        contextlib.redirect_stderr(io.StringIO()),
+        warnings.catch_warnings(),
+    ):
+        warnings.simplefilter("ignore")
+        for code, available in fences:
+            if not available:
+                results.append(False)
+                continue
+            try:
+                _execute(code, ns)
+            except (Exception, SystemExit):
+                results.append(False)
+            else:
+                results.append(True)
+    print(json.dumps(results))
 
 
 def _fresh_module_namespace(src_path: str) -> dict[str, Any]:
@@ -219,9 +380,16 @@ def _fresh_module_namespace(src_path: str) -> dict[str, Any]:
     return ns
 
 
-def display(obj: Any) -> Any:
-    """Tiny stand-in for IPython's ``display``: mark last-value rendering later."""
-    return obj
+def display(*objs: Any) -> None:
+    """Tiny stand-in for IPython's ``display``: print a text rendering."""
+    for obj in objs:
+        text = None
+        if hasattr(obj, "to_string") and not isinstance(obj, type):
+            try:
+                text = obj.to_string()
+            except Exception:
+                text = None
+        print(repr(obj) if text is None else text)
 
 
 def _execute(code: str, namespace: dict[str, Any]) -> Any:
@@ -255,3 +423,7 @@ def _render_text(value: Any) -> str:
         except Exception:
             pass
     return f'<pre class="doc-exec-result">{html.escape(repr(value))}</pre>'
+
+
+if __name__ == "__main__":
+    _simulate_main()
