@@ -692,6 +692,7 @@ class DataFrameSchemaBackend(PolarsSchemaBackend):
                 for col_schema in schema.columns.values():
                     if (
                         not col_schema.required
+                        and not col_schema.regex
                         and col_schema.name not in lf_columns
                     ):
                         continue
