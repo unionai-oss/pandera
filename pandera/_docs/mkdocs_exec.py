@@ -169,6 +169,7 @@ class ExecCodePlugin(BasePlugin):
                 fence_info.append((i, body, False, False, False, ""))
 
         # Pass 2: decide which fences readers can run in the browser.
+        raised_at = {i: raised for i, _, _, _, raised, _ in fence_info}
         runnable_at: dict[int, bool] = {}
         manifest_cells: list[dict[str, Any]] = []
         if tracker is not None:
@@ -177,19 +178,36 @@ class ExecCodePlugin(BasePlugin):
                 # Illustrative fences (not executed for the static page) are
                 # tried by replaying the page in a subprocess, the way the
                 # browser session would run it.
+                # Skipped fences don't run in the browser, so they don't run
+                # in the replay either.
                 simulated = _simulate_page(
                     [
-                        (body, pyodide_available(body))
-                        for _, body, *_ in fence_info
+                        (
+                            body,
+                            n not in tracker.skip and pyodide_available(body),
+                        )
+                        for n, (_, body, *_) in enumerate(fence_info, 1)
                     ],
                     timeout=self.config["timeout"],
                 )
             for n, (i, body, is_cell, ok, raised, _) in enumerate(fence_info):
-                sim_ok = simulated[n] if simulated is not None else True
                 if is_cell:
-                    runnable = tracker.add(body, ok and sim_ok)
+                    # The replay must end the way the build did: raising
+                    # only if the cell raised (on purpose) at build time.
+                    expected = "raised" if raised else "ok"
+                    status = simulated[n] if simulated else expected
+                    runnable = tracker.add(body, ok and status == expected)
                 else:
-                    runnable = tracker.add_optional(body, lambda: sim_ok)
+                    status = simulated[n] if simulated else _SKIPPED
+                    if status == "raised" and _shows_error(
+                        markdown, fences, i
+                    ):
+                        # An example that raises on purpose: the output
+                        # block right below it shows the error.
+                        raised = raised_at[i] = True
+                    runnable = tracker.add_optional(
+                        body, lambda: status == "ok" or raised
+                    )
                 runnable_at[i] = runnable
                 if runnable:
                     manifest_cells.append(
@@ -202,7 +220,6 @@ class ExecCodePlugin(BasePlugin):
 
         # Pass 3: write outputs and runnable markers after each fence.
         outputs = {i: out for i, _, _, _, _, out in fence_info}
-        raised_at = {i: raised for i, _, _, _, raised, _ in fence_info}
         result = []
         last = 0
         for i, m in enumerate(fences):
@@ -304,8 +321,19 @@ def _is_output_fence(markdown: str, m, fences, i: int) -> bool:
     )
 
 
-def _simulate_page(fences: list[tuple[str, bool]], timeout: int) -> list[bool]:
-    """Replay a page's python fences in a subprocess; report which ran.
+_SKIPPED = "skipped"
+_ERROR_OUTPUT_RE = re.compile(r"Traceback|\b[A-Z]\w*(Error|Exception)\b")
+
+
+def _shows_error(markdown: str, fences, i: int) -> bool:
+    """Is the fence after ``fences[i]`` an output block showing an error?"""
+    return _is_output_fence(markdown, fences[i], fences, i) and bool(
+        _ERROR_OUTPUT_RE.search(fences[i + 1].group("body"))
+    )
+
+
+def _simulate_page(fences: list[tuple[str, bool]], timeout: int) -> list[str]:
+    """Replay a page's python fences in a subprocess; report how each ended.
 
     ``fences`` is ``[(code, available), ...]`` in page order; unavailable
     fences (imports Pyodide can't provide) are skipped, as they are in the
@@ -313,8 +341,10 @@ def _simulate_page(fences: list[tuple[str, bool]], timeout: int) -> list[bool]:
     browser session -- in a temporary directory, in a separate process so
     their side effects (global config, backend registration, files) can't
     leak into the static build.
+
+    Returns one status per fence: ``"ok"``, ``"raised"`` or ``"skipped"``.
     """
-    failed = [False] * len(fences)
+    failed = [_SKIPPED] * len(fences)
     with tempfile.TemporaryDirectory(prefix="pandera-docs-") as tmp:
         try:
             proc = subprocess.run(
@@ -343,14 +373,14 @@ def _simulate_main() -> None:
         warnings.simplefilter("ignore")
         for code, available in fences:
             if not available:
-                results.append(False)
+                results.append(_SKIPPED)
                 continue
             try:
                 _execute(code, ns)
             except (Exception, SystemExit):
-                results.append(False)
+                results.append("raised")
             else:
-                results.append(True)
+                results.append("ok")
     print(json.dumps(results))
 
 

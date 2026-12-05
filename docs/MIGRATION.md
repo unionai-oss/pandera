@@ -121,7 +121,11 @@ Which blocks are runnable is decided automatically at build time
   replaying the page in a subprocess (so their side effects, like
   `set_config(...)`, can't leak into the build). If one runs cleanly it
   becomes runnable, and a plain output block right below it is treated as
-  its static output.
+  its static output. One that raises is runnable only if that output block
+  shows the error (a traceback or `SomethingError`), i.e. it raises on
+  purpose. Skipped fences don't run in the replay, just as in the browser.
+- Keep illustrative snippets self-contained so they can run: define the
+  data they use and prefer real values over `...` placeholders.
 - The packages each page installs in Pyodide come from the same analysis,
   including implicit dependencies (`_USAGE`, e.g. `.example()` needs
   hypothesis). Pandera itself is installed from a wheel built from the
