@@ -2232,6 +2232,35 @@ def test_to_script_model_roundtrip():
     assert restored.strict is True
 
 
+@pytest.mark.parametrize(
+    "columns",
+    [
+        {"2024 sales": int, "region": str},
+        {"0": int, "a": str},
+        {"": int, "a": str},
+        {"---": int, "a": str},
+        {" sales": int, "a": str},
+        {"_id": int, "a": str},
+        {"Config": int, "a": str},
+        {"a\u00b2": int, "a": str},
+    ],
+)
+def test_to_script_model_non_field_column_labels(columns):
+    """Labels starting with digits/underscores or reserved names survive model script roundtrip."""
+    schema = pandera.DataFrameSchema(
+        {name: pandera.Column(dtype) for name, dtype in columns.items()},
+        strict=True,
+    )
+    script = io.to_script(schema, script_type="model", minimal=True)
+    ns: dict = {"__builtins__": __builtins__}
+    exec(script, ns)
+    restored = ns["GeneratedModel"].to_schema()
+    assert {
+        name: str(col.dtype) for name, col in restored.columns.items()
+    } == {name: str(col.dtype) for name, col in schema.columns.items()}
+    assert restored.strict is True
+
+
 def test_to_yaml_lambda_check():
     """Test writing DataFrameSchema to a yaml with lambda check."""
     schema = pandera.DataFrameSchema(
