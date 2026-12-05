@@ -3072,6 +3072,22 @@ def test_fillna_default_upcasts_without_warning(
     assert filled.iloc[1] == default
 
 
+def test_fillna_default_falls_back_on_type_error(monkeypatch):
+    """Once pandas raises instead of upcasting, the default still gets
+    filled on an object copy of the series."""
+    fillna = pd.Series.fillna
+
+    def strict_fillna(self, value, *args, **kwargs):
+        if self.dtype != object:
+            raise TypeError("incompatible fill value")
+        return fillna(self, value, *args, **kwargs)
+
+    monkeypatch.setattr(pd.Series, "fillna", strict_fillna)
+    filled = ArraySchemaBackend._fillna_default(pd.Series([1.0, np.nan]), "x")
+    assert filled.dtype == object
+    assert filled.tolist() == [1.0, "x"]
+
+
 @pytest.mark.parametrize(
     "dataframe_schema,dataframe,expected_dataframe",
     [
