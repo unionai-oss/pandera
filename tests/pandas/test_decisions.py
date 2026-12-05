@@ -521,6 +521,26 @@ def test_multi_column_source_becomes_a_mapping_state():
     assert spy.states == [{"subject": "hi", "body": "there"}]
 
 
+def test_multi_column_source_keeps_integer_values():
+    class Model(pa.DataFrameModel):
+        quantity: int
+        price: float
+        urgent: bool = pa.ParsedField(
+            description="q",
+            parser=decisions.Noul(),
+            source=["quantity", "price"],
+        )
+
+    spy = _Spy()
+    with decisions.provider(spy):
+        Model.validate(pd.DataFrame({"quantity": [3, 4], "price": [2.5, 1.0]}))
+    assert spy.states == [
+        {"quantity": 3, "price": 2.5},
+        {"quantity": 4, "price": 1.0},
+    ]
+    assert [type(state["quantity"]) for state in spy.states] == [int, int]
+
+
 def test_single_column_source_sends_the_value_itself():
     Model = _triage_model(
         urgent=(
