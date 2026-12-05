@@ -1381,6 +1381,20 @@ class TestTimeOrderedChecks:
             Check.max_gap(fractions.Fraction(10**400, 3))
 
     @staticmethod
+    @pytest.mark.parametrize(
+        "gap",
+        [
+            fractions.Fraction(-1, 10**400),
+            fractions.Fraction(-(10**400), 3),
+        ],
+    )
+    def test_max_gap_rejects_negative_fraction_beyond_float_range(gap):
+        """A negative fraction is rejected even when it would round to -0.0
+        or overflow as a float."""
+        with pytest.raises(ValueError, match="gap must not be negative"):
+            Check.max_gap(gap)
+
+    @staticmethod
     def test_max_gap_infinite_threshold_on_integer_data():
         """An infinite threshold never fails integer data."""
         data = pd.Series([-(2**63), 2**63 - 1], dtype="int64")

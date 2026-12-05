@@ -46,6 +46,10 @@ def _validate_gap(gap: Any) -> Any:
             raise ValueError(f"gap must not be negative, got {gap!r}")
         return int_gap
     if is_number:
+        # check the sign before converting: a tiny negative fraction such as
+        # Fraction(-1, 10**400) would otherwise round to -0.0 and pass
+        if gap < 0:
+            raise ValueError(f"gap must not be negative, got {gap!r}")
         # other real numbers (NumPy floats, fractions) become Python floats,
         # which yaml and json can store
         try:
