@@ -3052,6 +3052,27 @@ def test_series_default_with_incorrect_dtype_no_fillna_warning():
 
 
 @pytest.mark.parametrize(
+    "series,default,expected_dtype",
+    [
+        (pd.Series([1.0, np.nan]), 2, "float64"),
+        (pd.Series([1.0, np.nan]), "x", "object"),
+        (pd.Series(pd.to_datetime(["2020-01-01", None])), 5, "object"),
+        (pd.Series(["a", None], dtype="string"), 1, "object"),
+    ],
+)
+def test_fillna_default_upcasts_without_warning(
+    series, default, expected_dtype
+):
+    """Defaults that fit keep the dtype; any that don't are filled on an
+    explicit object upcast instead of fillna's deprecated implicit one."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+        filled = ArraySchemaBackend._fillna_default(series, default)
+    assert filled.dtype == expected_dtype
+    assert filled.iloc[1] == default
+
+
+@pytest.mark.parametrize(
     "dataframe_schema,dataframe,expected_dataframe",
     [
         (

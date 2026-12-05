@@ -1,8 +1,8 @@
 """Pandera array backends."""
 
+import warnings
 from typing import Optional, cast
 
-import numpy as np
 import pandas as pd
 
 from pandera.api.base.error_handler import ErrorHandler, get_error_category
@@ -27,6 +27,13 @@ from pandera.errors import (
     SchemaErrors,
 )
 from pandera.validation_depth import validate_scope, validation_type
+
+# pandas >= 3.1 warns when fillna has to upcast to fit the fill value; pandas 4
+# is expected to raise a TypeError instead.
+_PANDAS4_WARNING = getattr(pd.errors, "Pandas4Warning", None)
+_FILLNA_UPCAST_ERRORS: tuple[type[Exception], ...] = (TypeError,) + (
+    (_PANDAS4_WARNING,) if _PANDAS4_WARNING is not None else ()
+)
 
 
 class ArraySchemaBackend(PandasSchemaBackend):
@@ -67,29 +74,19 @@ class ArraySchemaBackend(PandasSchemaBackend):
         """Fill missing values with ``default_value``.
 
         Older pandas versions silently upcast to ``object`` when the default
-        doesn't fit the series' dtype (e.g. a string or bool default on an
-        all-NaN ``float64`` column, or an int default on a ``str`` column).
+        doesn't fit the series' dtype (e.g. a string default on a ``float64``
+        column, or an int default on a ``datetime64`` or ``str`` column).
         pandas 3.1 deprecates this (it emits ``Pandas4Warning``) and pandas 4
-        will raise, so upcast explicitly in those cases.
+        will raise, so in that case upcast to ``object`` explicitly and fill.
         """
-        dtype = series.dtype
-        is_bool = pd.api.types.is_bool(default_value)
-        fits = True
-        if not series.isna().any():
-            pass  # nothing to fill, so keep the dtype
-        elif isinstance(dtype, pd.StringDtype):
-            fits = isinstance(default_value, str)
-        elif isinstance(dtype, np.dtype) and dtype.kind == "b":
-            fits = is_bool
-        elif isinstance(dtype, np.dtype) and dtype.kind == "f":
-            fits = not is_bool and (
-                pd.api.types.is_float(default_value)
-                or pd.api.types.is_integer(default_value)
-            )
-
-        if not fits:
-            series = series.astype(object)
-        return series.fillna(default_value)
+        with warnings.catch_warnings():
+            if _PANDAS4_WARNING is not None:
+                warnings.simplefilter("error", _PANDAS4_WARNING)
+            try:
+                return series.fillna(default_value)
+            except _FILLNA_UPCAST_ERRORS:
+                pass
+        return series.astype(object).fillna(default_value)
 
     @staticmethod
     def _try_convert_dtype_after_fillna(series, schema_dtype, default_value):
