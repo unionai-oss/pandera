@@ -97,6 +97,57 @@ the ``exec-codes`` plugin in ``mkdocs.yml``).
   edge environment. Set it to ``true`` once the full cell suite has been verified
   against the exact build environment.
 
+- Pages without a Sphinx source (e.g. `mkdocs/try_pandera.md`) opt in with
+  `execute: true` front matter: every python fence on the page is a cell.
+
+## Runnable code cells (Pyodide)
+
+Code blocks that can run in the browser get **Run** / **Edit** buttons and
+execute in the reader's browser with [Pyodide](https://pyodide.org). All
+runnable cells on a page share one Python session, started on first Run in a
+Web Worker. Running a cell first runs any earlier cells that haven't run yet.
+Everything else keeps its pre-rendered build-time output.
+
+Which blocks are runnable is decided automatically at build time
+(`pandera/_docs/runnable.py`):
+
+- A `{code-cell}` is runnable if it ran cleanly at build time and everything
+  it imports is available in Pyodide (`_MODULES` / `_PANDERA_PARTS`). Cells
+  that depend on names defined by a non-runnable cell (e.g. a `spark`
+  session) are excluded too. PySpark, PyTorch/tensordict, Dask, Modin,
+  DataFusion, Fugue and Frictionless have no Pyodide builds, so those
+  examples stay static.
+- Illustrative fences that the static page doesn't execute are tried by
+  replaying the page in a subprocess (so their side effects, like
+  `set_config(...)`, can't leak into the build). If one runs cleanly it
+  becomes runnable, and a plain output block right below it is treated as
+  its static output.
+- The packages each page installs in Pyodide come from the same analysis,
+  including implicit dependencies (`_USAGE`, e.g. `.example()` needs
+  hypothesis). Pandera itself is installed from a wheel built from the
+  checkout by `mkdocs/hooks/pyodide_runtime.py`, so readers run the code the
+  docs were built from. The Pyodide version is `extra.pyodide.version` in
+  `mkdocs.yml`.
+- Opt out with front matter: `runnable: false` for a page, or
+  `runnable: {skip: [n, ...]}` for individual python fences (1-based, in page
+  order).
+
+The front end is `mkdocs/js/pyodide_runner.js` (UI) and
+`mkdocs/js/pyodide_worker.js` (the Pyodide worker), loaded only on pages with
+runnable cells (`mkdocs/overrides/main.html`).
+
+To verify every runnable cell actually runs in Pyodide (needs Node.js):
+
+```bash
+PANDERA_DOCS_RUNNABLE_MANIFEST=/tmp/runnable.json \
+  .venv-mkdocs/bin/mkdocs build -d /tmp/site
+npm install --prefix .cache/pyodide-node pyodide@314.0.8
+node scripts/check_runnable_docs.mjs /tmp/runnable.json /tmp/site/pyodide/pandera-*.whl
+```
+
+When adding docs that use a new optional dependency, add it to
+`pandera/_docs/runnable.py` and re-run the check.
+
 To run the docs (including cell execution) locally:
 
 ```bash
