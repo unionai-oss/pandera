@@ -27,7 +27,7 @@ class Column(ArraySchema[pd.DataFrame]):
         dtype: PandasDtypeInputTypes | None = None,
         checks: CheckList | None = None,
         parsers: ParserList | None = None,
-        nullable: bool = False,
+        nullable: bool | None = None,
         unique: bool = False,
         report_duplicates: UniqueSettings = "all",
         coerce: bool = False,
@@ -50,7 +50,8 @@ class Column(ArraySchema[pd.DataFrame]):
             http://pandas.pydata.org/pandas-docs/stable/basics.html#dtypes
         :param checks: checks to verify validity of the column
         :param parsers: parsers to verify validity of the column
-        :param nullable: Whether or not column can contain null values.
+        :param nullable: Whether the column can contain nulls. ``None``
+            defers to the schema's ``nullable``.
         :param unique: whether column values should be unique
         :param report_duplicates: how to report unique errors
             - `exclude_first`: report all duplicates except first occurrence
@@ -159,7 +160,7 @@ class Column(ArraySchema[pd.DataFrame]):
             "dtype": self.dtype,
             "parsers": self.parsers,
             "checks": self.checks,
-            "nullable": self.nullable,
+            "nullable": self._nullable,
             "unique": self.unique,
             "report_duplicates": self.report_duplicates,
             "coerce": self.coerce,
@@ -201,10 +202,11 @@ class Column(ArraySchema[pd.DataFrame]):
             return NotImplemented
 
         def _compare_dict(obj):
+            # an unset ``nullable`` compares equal to ``nullable=False``
             return {
                 k: v if k not in ["_checks", "_parsers"] else set(v)
                 for k, v in obj.__dict__.items()
-            }
+            } | {"_nullable": obj.nullable}
 
         return _compare_dict(self) == _compare_dict(other)
 
@@ -622,7 +624,7 @@ class ParsedColumn(Column):
             target=name,
             dtype=self.dtype,
             description=self.description,
-            nullable=self.nullable,
+            nullable=self._resolve_nullable(getattr(schema, "nullable", None)),
             checks=tuple(self.checks or ()),
             source=source,
             schema=schema,

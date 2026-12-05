@@ -29,7 +29,7 @@ class ComponentSchema(Generic[TDataObject], BaseSchema):
         dtype: Any | None = None,
         checks: CheckList | None = None,
         parsers: ParserList | None = None,
-        nullable: bool = False,
+        nullable: bool | None = False,
         unique: bool = False,
         report_duplicates: UniqueSettings = "all",
         coerce: bool = False,
@@ -103,6 +103,27 @@ class ComponentSchema(Generic[TDataObject], BaseSchema):
         self._validate_attributes()
 
     def _validate_attributes(self): ...
+
+    @property
+    def nullable(self) -> bool:
+        """Whether or not the column can contain null values."""
+        return self._resolve_nullable(None)
+
+    @nullable.setter
+    def nullable(self, value: bool | None) -> None:
+        self._nullable = value
+
+    def _resolve_nullable(self, schema_nullable: bool | None) -> bool:
+        """Return ``nullable``, or ``schema_nullable`` if it isn't set."""
+        if self._nullable is None:
+            return bool(schema_nullable)
+        return self._nullable
+
+    def __setstate__(self, state):
+        # pickles from before ``nullable`` became a property
+        if "nullable" in state:
+            state["_nullable"] = state.pop("nullable")
+        super().__setstate__(state)
 
     @property
     def _allow_groupby(self):

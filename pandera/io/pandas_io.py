@@ -289,6 +289,11 @@ def serialize_schema(
         "title": dataframe_schema.title,
         "description": dataframe_schema.description,
         "drop_invalid_rows": dataframe_schema.drop_invalid_rows,
+        **(
+            {}
+            if dataframe_schema.nullable is None
+            else {"nullable": dataframe_schema.nullable}
+        ),
     }
     if lib != "pandas":
         out["dataframe_library"] = lib
@@ -534,6 +539,7 @@ def deserialize_schema(serialized_schema):
         description=serialized_schema.get("description", None),
         metadata=metadata,
         drop_invalid_rows=serialized_schema.get("drop_invalid_rows", False),
+        nullable=serialized_schema.get("nullable"),
     )
 
 
