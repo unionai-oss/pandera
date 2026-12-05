@@ -812,6 +812,49 @@ def test_sample_dataframe_schema(df_basic, ldf_basic, ldf_schema_basic):
     assert validated_data.equals(df_basic)
 
 
+@pytest.mark.parametrize(
+    "subsample",
+    [
+        {"head": 3},
+        {"tail": 3},
+        {"head": 2, "tail": 2},
+        pytest.param(
+            {"sample": 3},
+            marks=pytest.mark.xfail(
+                condition=CONFIG.use_narwhals_backend,
+                reason="sample= parameter not supported in Narwhals backend",
+                raises=NotImplementedError,
+                strict=True,
+            ),
+        ),
+    ],
+)
+def test_subsample_keeps_rows_with_equal_values(subsample):
+    """Distinct rows with equal values are all validated."""
+    schema = DataFrameSchema({"col": Column(int, unique=True)})
+    with pytest.raises(pa.errors.SchemaError, match="not unique"):
+        schema.validate(pl.DataFrame({"col": [1, 1, 2]}), **subsample)
+
+
+def test_subsample_overlapping_rows():
+    """Rows in both head and tail are validated once, in their own order."""
+    schema = DataFrameSchema(
+        {
+            "col": Column(
+                int,
+                C(
+                    lambda data: data.lazyframe.select(
+                        pl.col(data.key).diff().fill_null(1) == 1
+                    )
+                ),
+                unique=True,
+            )
+        }
+    )
+    df = pl.DataFrame({"col": range(100)})
+    assert schema.validate(df, head=60, tail=60).equals(df)
+
+
 @pytest.mark.parametrize("arg", ["exclude_first", "exclude_last"])
 def test_report_duplicates(arg):
     with pytest.warns(
