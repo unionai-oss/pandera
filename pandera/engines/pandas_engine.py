@@ -1605,15 +1605,19 @@ class PythonGenericType(DataType):
     generic_type: Any = dataclasses.field(default=None, init=False)
     special_type: Any = dataclasses.field(default=None, init=False)
     coercion_model: builtins.type[BaseModel] = dataclasses.field(  # type: ignore
-        default=None, init=False
+        default=None, init=False, compare=False
     )
     _pandas_type = object
 
+    @staticmethod
+    def _is_null(element: Any) -> bool:
+        return bool(pd.api.types.is_scalar(element) and pd.isna(element))
+
     def _check_type(self, element: Any) -> bool:
-        # if the element is None or pd.NA, this function should return True:
-        # the schema should only fail if nullable=False is specified at the
-        # schema/schema component level.
-        if element is None or element is pd.NA:
+        # if the element is a scalar null value (None, pd.NA, np.nan, pd.NaT),
+        # this function should return True: the schema should only fail if
+        # nullable=False is specified at the schema/schema component level.
+        if self._is_null(element):
             return True
 
         try:
@@ -1644,9 +1648,11 @@ class PythonGenericType(DataType):
             return False
 
     def _coerce_element(self, element: Any) -> Any:
+        if self._is_null(element):
+            return pd.NA
         try:
             if PYDANTIC_V2:
-                coerced_element = self.coercion_model(element).model_dump()  # type: ignore[attr-defined, call-arg]
+                coerced_element = self.coercion_model(element).root  # type: ignore[attr-defined, call-arg]
             else:
                 coerced_element = self.coercion_model(
                     __root__=element  # type: ignore[call-arg]
@@ -1673,7 +1679,9 @@ class PythonGenericType(DataType):
         if data_container is None:
             return True
         elif self.generic_type is None and self.special_type is None:
-            return data_container.map(type) == self.type  # type: ignore[operator]
+            return data_container.map(
+                lambda x: self._is_null(x) or type(x) is self.type
+            )  # type: ignore[operator, return-value]
         else:
             return data_container.map(self._check_type)  # type: ignore[operator, return-value]
 
@@ -1681,6 +1689,9 @@ class PythonGenericType(DataType):
         """Coerce data container to the specified data type."""
 
         from pandera.backends.pandas import error_formatters
+
+        if len(data_container) == 0:
+            return data_container.astype(self._pandas_type)
 
         orig_isna = data_container.isna()
         coerced_data: PandasObject = data_container.map(self._coerce_element)  # type: ignore[operator]
@@ -1696,7 +1707,7 @@ class PythonGenericType(DataType):
                 ),
             )
 
-        return coerced_data
+        return coerced_data.astype(self._pandas_type)
 
     def __str__(self) -> str:
         return str(self.generic_type or self.type)
@@ -1723,12 +1734,12 @@ class PythonDict(PythonGenericType):
         if generic_type is not None:
             object.__setattr__(self, "generic_type", generic_type)
 
-            # Use pydantic to coerce data
-            object.__setattr__(
-                self,
-                "coercion_model",
-                _create_coercion_model(generic_type),
-            )
+        # Use pydantic to coerce data
+        object.__setattr__(
+            self,
+            "coercion_model",
+            _create_coercion_model(generic_type or self.type),
+        )
 
 
 @Engine.register_dtype(equivalents=[list, "list"])
@@ -1742,12 +1753,12 @@ class PythonList(PythonGenericType):
         if generic_type is not None:
             object.__setattr__(self, "generic_type", generic_type)
 
-            # Use pydantic to coerce data
-            object.__setattr__(
-                self,
-                "coercion_model",
-                _create_coercion_model(generic_type),
-            )
+        # Use pydantic to coerce data
+        object.__setattr__(
+            self,
+            "coercion_model",
+            _create_coercion_model(generic_type or self.type),
+        )
 
 
 @Engine.register_dtype(equivalents=[tuple, "tuple"])
@@ -1755,18 +1766,18 @@ class PythonList(PythonGenericType):
 class PythonTuple(PythonGenericType):
     """A datatype to support python generics."""
 
-    type: type[list] = list
+    type: type[tuple] = tuple
 
     def __init__(self, generic_type: builtins.type | None = None) -> None:
         if generic_type is not None:
             object.__setattr__(self, "generic_type", generic_type)
 
-            # Use pydantic to coerce data
-            object.__setattr__(
-                self,
-                "coercion_model",
-                _create_coercion_model(generic_type),
-            )
+        # Use pydantic to coerce data
+        object.__setattr__(
+            self,
+            "coercion_model",
+            _create_coercion_model(generic_type or self.type),
+        )
 
 
 @Engine.register_dtype(equivalents=[TypedDict, "TypedDict"])
