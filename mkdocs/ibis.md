@@ -1,3 +1,10 @@
+---
+# The narwhals opt-in snippet would switch the backend for every cell run
+# after it, so it stays static (python fences are numbered in page order).
+runnable:
+  skip: [1]
+---
+
 # Data Validation with Ibis
 
 *new in 0.25.0*
@@ -37,7 +44,7 @@ pip install 'pandera[ibis]' 'ibis-framework[duckdb]'
     ```python
     import pandera.ibis as pa
 
-    pa.set_config(use_narwhals_backend=True)
+    pa.config.set_config(use_narwhals_backend=True)
     ```
 
     You can call [`set_config`](./reference/generated/pandera.set_config.html) before or after importing

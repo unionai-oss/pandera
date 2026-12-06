@@ -73,9 +73,6 @@ _PANDERA_PARTS: dict[str, tuple[str, ...] | None] = {
     "narwhals": ("narwhals",),
     "strategies": ("hypothesis",),
     "io": ("pyyaml",),
-    # Parsers call `run_sync`, which needs threads whenever an event loop is
-    # already running -- as it always is in Pyodide.
-    "decisions": None,
     "pyspark": None,
     "tensordict": None,
     "torch": None,
