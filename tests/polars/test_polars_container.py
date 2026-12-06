@@ -836,15 +836,30 @@ def test_subsample_keeps_rows_with_equal_values(subsample):
         schema.validate(pl.DataFrame({"col": [1, 1, 2]}), **subsample)
 
 
-def test_subsample_overlapping_rows():
-    """Rows in both head and tail are validated once, in their own order."""
+@pytest.mark.parametrize(
+    "subsample",
+    [
+        {"head": 60, "tail": 60},
+        pytest.param(
+            {"head": 60, "sample": 60, "random_state": 0},
+            marks=pytest.mark.xfail(
+                condition=CONFIG.use_narwhals_backend,
+                reason="sample= parameter not supported in Narwhals backend",
+                raises=NotImplementedError,
+                strict=True,
+            ),
+        ),
+    ],
+)
+def test_subsample_overlapping_rows(subsample):
+    """Rows picked twice are validated once, in their original order."""
     schema = DataFrameSchema(
         {
             "col": Column(
                 int,
                 C(
                     lambda data: data.lazyframe.select(
-                        pl.col(data.key).diff().fill_null(1) == 1
+                        pl.col(data.key).diff().fill_null(1) > 0
                     )
                 ),
                 unique=True,
@@ -852,7 +867,7 @@ def test_subsample_overlapping_rows():
         }
     )
     df = pl.DataFrame({"col": range(100)})
-    assert schema.validate(df, head=60, tail=60).equals(df)
+    assert schema.validate(df, **subsample).equals(df)
 
 
 @pytest.mark.parametrize("arg", ["exclude_first", "exclude_last"])

@@ -39,11 +39,14 @@ class PolarsSchemaBackend(BaseSchemaBackend):
         sample: int | None = None,
         random_state: int | None = None,
     ) -> PolarsFrame:
-        if head is None and tail is None and sample is None:
-            return check_obj
+        if sample is None:
+            if tail is None:
+                return check_obj if head is None else check_obj.head(head)
+            if head is None:
+                return check_obj.tail(tail)
 
         # de-duplicate overlapping rows by position, since distinct rows can
-        # have equal values
+        # have equal values, and keep the original order
         check_obj = check_obj.with_row_index(ROW_INDEX_KEY)
         obj_subsample = []
         if head is not None:
@@ -59,7 +62,8 @@ class PolarsSchemaBackend(BaseSchemaBackend):
             obj_subsample.append(check_obj.sample(sample, seed=random_state))
         return (
             pl.concat(obj_subsample)
-            .unique(subset=ROW_INDEX_KEY, maintain_order=True)
+            .unique(subset=ROW_INDEX_KEY)
+            .sort(ROW_INDEX_KEY)
             .drop(ROW_INDEX_KEY)
         )
 
