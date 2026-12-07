@@ -555,6 +555,10 @@ class DataFrameSchemaBackend(NarwhalsSchemaBackend):
         if not _native_is_pandas_like(native_obj):
             return []
 
+        index_component = index_component._with_schema_nullable(
+            schema.nullable
+        )
+
         results: list[CoreCheckResult] = []
         try:
             # inplace=True: the index is read-only for validation purposes here;
@@ -892,6 +896,7 @@ class DataFrameSchemaBackend(NarwhalsSchemaBackend):
                 # disable coercion at the schema component level since the
                 # dataframe-level schema already coerced it.
                 col.coerce = False  # type: ignore
+                col.nullable = col._resolve_nullable(schema.nullable)
                 schema_components.append(col)
 
         return schema_components
@@ -939,7 +944,8 @@ class DataFrameSchemaBackend(NarwhalsSchemaBackend):
         for col_name in column_info.absent_column_names:
             col_schema = schema.columns[col_name]
             has_default = self._has_default(col_schema)
-            if not has_default and not col_schema.nullable:
+            nullable = col_schema._resolve_nullable(schema.nullable)
+            if not has_default and not nullable:
                 absent_errors.append(
                     SchemaError(
                         schema=schema,

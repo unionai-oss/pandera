@@ -275,3 +275,23 @@ def test_nested_column_drop_invalid_rows(monkeypatch, request):
     )
     assert out["numbers"].to_list() == [3, 4, 5, 6]
     assert out["letters"].to_list() == ["a", "a", "a", "a"]
+
+
+# ---------------------------------------------------------------------------
+# Schema-wide nullable default
+# ---------------------------------------------------------------------------
+
+
+def test_schema_nullable_default():
+    """Unset columns inherit the schema's nullable; explicit ones win."""
+    schema = DataFrameSchema(
+        {"a": Column(pl.Float64), "b": Column(pl.Float64, nullable=False)},
+        nullable=True,
+    )
+    schema.validate(pl.DataFrame({"a": [1.0, None], "b": [1.0, 2.0]}))
+    with pytest.raises(SchemaError, match="non-nullable column 'b'"):
+        schema.validate(pl.DataFrame({"a": [1.0, 2.0], "b": [1.0, None]}))
+    with pytest.raises(SchemaError, match="non-nullable column 'a'"):
+        schema.update_column("a", nullable=False).validate(
+            pl.DataFrame({"a": [1.0, None], "b": [1.0, 2.0]})
+        )

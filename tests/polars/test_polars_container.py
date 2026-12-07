@@ -1232,3 +1232,109 @@ def test_collect_column_info_reads_frame_schema_once():
     assert list(info.sorted_column_names) == [
         f"col_{i}" for i in range(n_columns)
     ]
+
+
+@pytest.mark.parametrize(
+    "schema_nullable, column_nullable, expected",
+    [
+        (None, None, False),
+        (None, True, True),
+        (True, None, True),
+        (True, False, False),
+        (False, None, False),
+        (False, True, True),
+    ],
+)
+def test_dataframe_schema_nullable_default(
+    schema_nullable, column_nullable, expected
+):
+    """A column's own nullable setting takes precedence over the schema's."""
+    schema = DataFrameSchema(
+        {
+            "a": Column(pl.Float64, nullable=column_nullable),
+            "^num_.*$": Column(pl.Float64, nullable=column_nullable),
+        },
+        nullable=schema_nullable,
+    )
+    df = pl.DataFrame({"a": [1.0, None], "num_1": [None, 1.0]})
+
+    if expected:
+        schema.validate(df)
+        schema.validate(df.lazy()).collect()
+    else:
+        with pytest.raises(pa.errors.SchemaError, match="non-nullable"):
+            schema.validate(df)
+
+    # not mutated by validation
+    assert schema.columns["a"].properties["nullable"] is column_nullable
+    assert schema.columns["a"].nullable is bool(column_nullable)
+
+
+def test_dataframe_schema_nullable_default_dtype_only():
+    """Columns created from the schema-level dtype inherit the default."""
+    df = pl.DataFrame({"a": [1.0, None]})
+    DataFrameSchema(dtype=pl.Float64, nullable=True).validate(df)
+    with pytest.raises(pa.errors.SchemaError, match="non-nullable"):
+        DataFrameSchema(dtype=pl.Float64).validate(df)
+
+
+@pytest.mark.xfail(
+    condition=CONFIG.use_narwhals_backend,
+    reason="add_missing_columns parser not implemented in Narwhals backend",
+    strict=True,
+)
+def test_dataframe_schema_nullable_default_add_missing_columns():
+    """Missing columns can be filled with nulls under the schema default."""
+    schema = DataFrameSchema(
+        {"a": Column(pl.Int64), "b": Column(pl.Float64)},
+        add_missing_columns=True,
+        nullable=True,
+    )
+    validated = schema.validate(pl.DataFrame({"a": [1, 2]}))
+    assert validated["b"].null_count() == 2
+
+    schema = schema.update_column("b", nullable=False)
+    with pytest.raises(
+        (pa.errors.SchemaError, pa.errors.SchemaErrors),
+        match="requires a default value",
+    ):
+        schema.validate(pl.DataFrame({"a": [1, 2]}))
+
+
+def test_dataframe_schema_nullable_default_kept_on_update():
+    """Columns rebuilt by schema transformations keep an unset nullable."""
+    schema = DataFrameSchema({"a": Column(pl.Float64)}, nullable=True)
+    df = pl.DataFrame({"a": [1.0, None]})
+
+    assert schema.columns["a"].properties["nullable"] is None
+    schema.update_column("a", title="A").validate(df)
+    schema.update_columns({"a": {"title": "A"}}).validate(df)
+    schema.add_columns({"b": Column(pl.Float64)}).validate(
+        df.with_columns(b=pl.lit(None, dtype=pl.Float64))
+    )
+
+
+def test_dataframe_schema_nullable_default_eq():
+    """Schemas compare columns by their resolved nullable."""
+    assert Column(pl.Float64) == Column(pl.Float64, nullable=False)
+    assert DataFrameSchema(
+        {"a": Column(pl.Float64)}, nullable=True
+    ) != DataFrameSchema(
+        {"a": Column(pl.Float64, nullable=False)}, nullable=True
+    )
+    assert DataFrameSchema(
+        {"a": Column(pl.Float64)}, nullable=True
+    ) == DataFrameSchema(
+        {"a": Column(pl.Float64, nullable=True)}, nullable=True
+    )
+
+
+def test_parsed_column_context_uses_schema_nullable():
+    schema = DataFrameSchema(
+        {
+            "a": Column(pl.Float64),
+            "b": pa.ParsedColumn(pl.Float64, source="a", parser=lambda s: s),
+        },
+        nullable=True,
+    )
+    assert schema.columns["b"].build_parse_context("b", schema).nullable

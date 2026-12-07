@@ -17,6 +17,7 @@ class DataFrameSchema(_DataFrameSchema[pa.Table]):
 
     def _validate_attributes(self):
         super()._validate_attributes()
+        self._check_nullable_supported("pyarrow")
 
         if self.unique_column_names:
             warnings.warn(

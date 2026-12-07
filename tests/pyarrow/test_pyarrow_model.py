@@ -4,7 +4,7 @@ import pyarrow
 import pytest
 
 import pandera.pyarrow as pa
-from pandera.errors import SchemaError
+from pandera.errors import SchemaError, SchemaInitError
 from pandera.typing import FieldType
 from pandera.typing.pyarrow import Table
 
@@ -175,3 +175,16 @@ def test_check_types_decorator():
     invalid = pyarrow.table({"int_col": ["x"], "str_col": ["a"]})
     with pytest.raises(SchemaError):
         transform(invalid)
+
+
+def test_config_nullable_not_supported():
+    class Model(pa.DataFrameModel):
+        a: float
+
+        class Config:
+            nullable = True
+
+    with pytest.raises(
+        SchemaInitError, match="not supported by the pyarrow backend"
+    ):
+        Model.to_schema()

@@ -790,6 +790,20 @@ def test_check_nullable_dataframe_strategy(data_type, nullable, data):
         assert example.notna().all(axis=None)
 
 
+def test_dataframe_strategy_schema_nullable_default():
+    """Columns and index inherit the schema-wide nullable default."""
+    schema = pa.DataFrameSchema(
+        {"a": pa.Column(float), "b": pa.Column(float, nullable=False)},
+        index=pa.Index(float),
+        nullable=True,
+    )
+    example = hypothesis.find(
+        schema.strategy(size=5),
+        lambda df: df["a"].isna().any() and df.index.isna().any(),
+    )
+    assert example["b"].notna().all()
+
+
 @pytest.mark.parametrize(
     "schema, warning",
     [

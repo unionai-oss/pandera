@@ -318,12 +318,21 @@ class DataFrameSchema(_DataFrameSchema[pd.DataFrame]):
 
         self.register_default_backends(pd.DataFrame)
 
+        columns = {
+            name: col._with_schema_nullable(self.nullable)
+            for name, col in self.columns.items()
+        }
+        index = (
+            None
+            if self.index is None
+            else self.index._with_schema_nullable(self.nullable)
+        )
         return st.dataframe_strategy(
             self.dtype,
-            columns=self.columns,
+            columns=columns,
             checks=self.checks,
             unique=self.unique,
-            index=self.index,
+            index=index,
             size=size,
             n_regex_columns=n_regex_columns,
             synthesis_backend=synthesis_backend,

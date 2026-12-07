@@ -2819,16 +2819,52 @@ def test_config_nullable_coerce_uses_nullable_dtype():
     assert str(validated["a"].dtype) == "Int64"
 
 
-def test_config_nullable_not_applied_to_index():
-    """Config.nullable only applies to columns."""
+def test_config_nullable_schema_equals_dataframe_schema():
+    """A model with Config.nullable equals the equivalent DataFrameSchema."""
+
+    class Schema(pa.DataFrameModel):
+        a: Series[float]
+        b: Series[float] = pa.Field(nullable=False)
+
+        class Config:
+            nullable = True
+
+    expected = pa.DataFrameSchema(
+        {"a": pa.Column(float), "b": pa.Column(float, nullable=False)},
+        nullable=True,
+        name="Schema",
+    )
+    assert Schema.to_schema() == expected
+    assert Schema.to_schema() != expected.update_column("a", nullable=False)
+
+
+@pytest.mark.parametrize("config_nullable", [None, True, False])
+def test_config_nullable_applies_to_index(config_nullable):
+    """Config.nullable applies to index levels that don't set nullable."""
 
     class Schema(pa.DataFrameModel):
         idx: Index[float]
         a: Series[float]
 
         class Config:
-            nullable = True
+            nullable = config_nullable
 
-    schema = Schema.to_schema()
-    assert schema.columns["a"].nullable
-    assert not schema.index.nullable
+    class MultiSchema(pa.DataFrameModel):
+        i: Index[float]
+        j: Index[float] = pa.Field(nullable=False)
+        a: Series[float]
+
+        class Config:
+            nullable = config_nullable
+
+    assert Schema.to_schema().index.nullable is bool(config_nullable)
+    assert [
+        index.nullable for index in MultiSchema.to_schema().index.indexes
+    ] == [bool(config_nullable), False]
+
+    df = pd.DataFrame({"a": [1.0, 2.0]}, index=[0.0, np.nan])
+    if config_nullable:
+        Schema.validate(df)
+    else:
+        with pytest.raises(SchemaError, match="non-nullable"):
+            Schema.validate(df)

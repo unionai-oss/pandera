@@ -8,6 +8,7 @@ from typing import Any, Union
 from pandera import dtypes
 from pandera.api.checks import Check
 from pandera.engines import polars_engine
+from pandera.io._minimal import serialized_nullable
 from pandera.schema_statistics.common import string_length_check_statistics
 
 
@@ -74,7 +75,7 @@ def get_dataframe_schema_statistics(dataframe_schema) -> dict[str, Any]:
         "columns": {
             col_name: {
                 "dtype": column.dtype,
-                "nullable": column.nullable,
+                "nullable": serialized_nullable(column, dataframe_schema)[0],
                 "coerce": column.coerce,
                 "required": column.required,
                 "regex": column.regex,

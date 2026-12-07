@@ -187,10 +187,15 @@ def build_validation_plan(schema: Any) -> tuple[list[PlanRow], frozenset[str]]:
             )
         )
 
+    schema_nullable = getattr(schema, "nullable", None)
     index_targets: set[str] = set()
     for iname, ischema in _iter_index_schemas(schema):
         index_targets.add(iname)
-        rows.extend(_component_plan_rows(group_data, "idx", iname, ischema))
+        rows.extend(
+            _component_plan_rows(
+                group_data, "idx", iname, ischema, schema_nullable
+            )
+        )
 
     cols = getattr(schema, "columns", None) or {}
     for col_name, col_schema in cols.items():
@@ -206,11 +211,7 @@ def build_validation_plan(schema: Any) -> tuple[list[PlanRow], frozenset[str]]:
             )
         rows.extend(
             _component_plan_rows(
-                group_data,
-                "col",
-                ckey,
-                col_schema,
-                getattr(schema, "nullable", None),
+                group_data, "col", ckey, col_schema, schema_nullable
             )
         )
 

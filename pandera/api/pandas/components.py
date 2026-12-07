@@ -1,5 +1,6 @@
 """Core pandas schema component specifications."""
 
+import copy
 import warnings
 from collections.abc import Iterable
 from typing import Any, Optional, Union, cast
@@ -280,9 +281,6 @@ class Index(ArraySchema[pd.Index]):
         """Whether the schema or schema component allows groupby operations."""
         return False
 
-    def __eq__(self, other):
-        return self.__dict__ == other.__dict__
-
     ###########################
     # Schema Strategy Methods #
     ###########################
@@ -434,7 +432,7 @@ class MultiIndex(DataFrameSchema):
             columns[i if index.name is None else index.name] = Column(
                 dtype=index._dtype,
                 checks=index.checks,
-                nullable=index.nullable,
+                nullable=index._nullable,
                 unique=index.unique,
             )
         super().__init__(
@@ -465,6 +463,21 @@ class MultiIndex(DataFrameSchema):
     def coerce(self, value: bool) -> None:
         """Set coerce attribute."""
         self._coerce = value
+
+    def _with_schema_nullable(self, schema_nullable: bool | None):
+        """Return self, or a copy with ``schema_nullable`` applied."""
+        if not schema_nullable:
+            return self
+        multiindex = copy.copy(self)
+        multiindex.indexes = [
+            index._with_schema_nullable(schema_nullable)
+            for index in self.indexes
+        ]
+        multiindex.columns = {
+            name: column._with_schema_nullable(schema_nullable)
+            for name, column in self.columns.items()
+        }
+        return multiindex
 
     def __repr__(self):
         return (

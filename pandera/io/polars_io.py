@@ -164,6 +164,11 @@ def serialize_schema(
         "add_missing_columns": dataframe_schema.add_missing_columns,
         "title": dataframe_schema.title,
         "description": dataframe_schema.description,
+        **(
+            {}
+            if dataframe_schema.nullable is None
+            else {"nullable": dataframe_schema.nullable}
+        ),
     }
     if minimal:
         apply_minimal_dataframe_container(out, dataframe_schema)
@@ -370,6 +375,7 @@ def deserialize_schema(serialized_schema):
         ),
         title=serialized_schema.get("title", None),
         description=serialized_schema.get("description", None),
+        nullable=serialized_schema.get("nullable"),
     )
 
 

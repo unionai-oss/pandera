@@ -128,6 +128,7 @@ class DataFrameModel(_DataFrameModel[pd.DataFrame, DataFrameSchema]):
             annotation.origin in get_index_types()
             for annotation, _ in fields.values()
         )
+        config_nullable = bool(cls.__config__ and cls.__config__.nullable)
 
         columns: dict[str, Column] = {}
         indices: list[Index] = []
@@ -181,9 +182,7 @@ class DataFrameModel(_DataFrameModel[pd.DataFrame, DataFrameSchema]):
                     )
 
                 # Field > FieldType[T | None] > Config.nullable
-                default_nullable = annotation.nullable or bool(
-                    cls.__config__ and cls.__config__.nullable
-                )
+                default_nullable = annotation.nullable or config_nullable
                 nullable = (
                     field.nullable
                     if field.nullable_explicit
@@ -235,6 +234,7 @@ class DataFrameModel(_DataFrameModel[pd.DataFrame, DataFrameSchema]):
                         dtype,
                         checks=field_checks,
                         parsers=field_parsers,
+                        nullable=config_nullable,
                         name=field_name,
                     )
                     if field

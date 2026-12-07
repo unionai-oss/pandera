@@ -117,6 +117,15 @@ def prune_component_dict(ser: dict[str, Any], component: Any) -> None:
             ser.pop(key, None)
 
 
+def _prune_component_with_nullable(
+    ser: dict[str, Any], component: Any, schema: Any
+) -> None:
+    prune_component_dict(ser, component)
+    nullable, default = serialized_nullable(component, schema)
+    if nullable != default:
+        ser["nullable"] = nullable
+
+
 def _index_components(schema: Any) -> list[Any]:
     idx = getattr(schema, "index", None)
     if idx is None:
@@ -171,17 +180,14 @@ def apply_minimal_dataframe_container(
                 continue
             if name not in col_objs:
                 continue
-            prune_component_dict(ser, col_objs[name])
-            nullable, default = serialized_nullable(col_objs[name], schema)
-            if nullable != default:
-                ser["nullable"] = nullable
+            _prune_component_with_nullable(ser, col_objs[name], schema)
 
     idx_ser = out.get("index")
     idx_parts = _index_components(schema)
     if isinstance(idx_ser, list) and idx_parts:
         for i, ser in enumerate(idx_ser):
             if i < len(idx_parts) and isinstance(ser, dict):
-                prune_component_dict(ser, idx_parts[i])
+                _prune_component_with_nullable(ser, idx_parts[i], schema)
 
 
 # --- xarray DataArraySchema -------------------------------------------------

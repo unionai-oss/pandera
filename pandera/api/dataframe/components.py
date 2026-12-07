@@ -29,7 +29,7 @@ class ComponentSchema(Generic[TDataObject], BaseSchema):
         dtype: Any | None = None,
         checks: CheckList | None = None,
         parsers: ParserList | None = None,
-        nullable: bool | None = False,
+        nullable: bool | None = None,
         unique: bool = False,
         report_duplicates: UniqueSettings = "all",
         coerce: bool = False,
@@ -51,6 +51,7 @@ class ComponentSchema(Generic[TDataObject], BaseSchema):
             in the column. Otherwise, the input is assumed to be a the data
             object (Series, DataFrame).
         :param nullable: Whether or not column can contain null values.
+            ``None`` defers to the dataframe schema's ``nullable``.
         :param unique: Whether or not column can contain duplicate
             values.
         :param report_duplicates: how to report unique errors
@@ -118,6 +119,15 @@ class ComponentSchema(Generic[TDataObject], BaseSchema):
         if self._nullable is None:
             return bool(schema_nullable)
         return self._nullable
+
+    def _with_schema_nullable(self, schema_nullable: bool | None):
+        """Return self, or a copy with ``schema_nullable`` applied."""
+        nullable = self._resolve_nullable(schema_nullable)
+        if nullable == self.nullable:
+            return self
+        component = copy.copy(self)
+        component.nullable = nullable
+        return component
 
     def __setstate__(self, state):
         # pickles from before ``nullable`` became a property
@@ -196,7 +206,11 @@ class ComponentSchema(Generic[TDataObject], BaseSchema):
         )
 
     def __eq__(self, other):
-        return self.__dict__ == other.__dict__
+        def _compare_dict(obj):
+            # an unset ``nullable`` compares equal to ``nullable=False``
+            return obj.__dict__ | {"_nullable": getattr(obj, "nullable", None)}
+
+        return _compare_dict(self) == _compare_dict(other)
 
     if PYDANTIC_V2:
 

@@ -2,10 +2,20 @@
 
 import pytest
 
-from pandera.errors import SchemaDefinitionError
+from pandera.errors import SchemaDefinitionError, SchemaInitError
 
 pyspark = pytest.importorskip("pyspark")
 import pandera.pyspark as pa  # noqa: E402
+
+
+def test_pyspark_from_yaml_nullable_raises():
+    from pandera.io import pyspark_sql_io
+
+    yaml_str = pyspark_sql_io.to_yaml(
+        pa.DataFrameSchema({"a": pa.Column("long")})
+    )
+    with pytest.raises(SchemaInitError, match="nullable"):
+        pyspark_sql_io.from_yaml(yaml_str + "nullable: true\n")
 
 
 def test_pyspark_yaml_json_roundtrip():

@@ -537,3 +537,13 @@ def test_lazy_validation_errors():
         schema.validate(invalid_t, lazy=True)
     except pa.errors.SchemaErrors as exc:
         assert exc.failure_cases.shape[0] == 6
+
+
+@pytest.mark.parametrize("nullable", [True, False])
+def test_schema_nullable_not_supported(nullable):
+    """The schema-wide nullable default is rejected, not ignored."""
+    with pytest.raises(
+        pa.errors.SchemaInitError, match="not supported by the ibis backend"
+    ):
+        DataFrameSchema({"a": Column(dt.float64)}, nullable=nullable)
+    assert DataFrameSchema({"a": Column(dt.float64)}).nullable is None

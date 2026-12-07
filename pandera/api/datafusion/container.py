@@ -17,6 +17,7 @@ class DataFrameSchema(_DataFrameSchema[datafusion.DataFrame]):
 
     def _validate_attributes(self):
         super()._validate_attributes()
+        self._check_nullable_supported("DataFusion")
 
         if self.report_duplicates != "all":
             warnings.warn(

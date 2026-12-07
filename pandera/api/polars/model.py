@@ -59,6 +59,7 @@ class DataFrameModel(_DataFrameModel[pl.LazyFrame, DataFrameSchema]):
         parsers: dict[str, list[Parser]],
     ) -> dict[str, Column]:
         columns: dict[str, Column] = {}
+        config_nullable = bool(cls.__config__ and cls.__config__.nullable)
         for field_name, (annotation, field) in fields.items():
             field_checks = checks.get(field_name, [])
             field_parsers = parsers.get(field_name, [])
@@ -135,7 +136,7 @@ class DataFrameModel(_DataFrameModel[pl.LazyFrame, DataFrameSchema]):
                 column_kwargs = (
                     field.column_properties(
                         dtype,
-                        nullable=annotation.nullable,
+                        nullable=annotation.nullable or config_nullable,
                         required=not annotation.is_optional_field,
                         checks=field_checks,
                         parsers=field_parsers,

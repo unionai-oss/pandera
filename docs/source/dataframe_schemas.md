@@ -118,8 +118,7 @@ see {ref}`here <how-nullable-works>`.
 ### Setting a schema-wide nullable default
 
 Set `nullable=True` on the `DataFrameSchema` to make every column that doesn't
-set `nullable` accept nulls. A column's own `nullable` takes precedence, and
-the index is not affected:
+set `nullable` accept nulls. A column's own `nullable` takes precedence:
 
 ```{code-cell} python
 df = pd.DataFrame({"column1": [5, 1, np.nan], "column2": [1.0, np.nan, 3.0]})
@@ -138,8 +137,17 @@ except pa.errors.SchemaError as exc:
     print(exc)
 ```
 
+The default also applies to the index: an `Index`, or a `MultiIndex` level,
+that doesn't set `nullable` inherits it. A `SeriesSchema` has no schema-wide
+default, so set `nullable` on it directly.
+
 With {ref}`class-based schemas <dataframe-models>`, set `nullable = True`
-in the model's `Config`.
+in the model's `Config`, and use `pa.Field(nullable=...)` to override it for a
+single column or index.
+
+Polars schemas and models support this option too. The ibis, pyspark.sql,
+pyarrow and DataFusion APIs raise a `SchemaInitError` if it's set, so set
+`nullable` on each column instead.
 
 (coerced)=
 

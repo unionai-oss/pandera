@@ -504,15 +504,14 @@ class DataFrameSchemaBackend(PandasSchemaBackend):
             ) and col_name not in column_info.absent_column_names:
                 if col.name != col_name:
                     col.name = col_name
-                nullable = col._resolve_nullable(schema_nullable)
-                if nullable != col.nullable:
-                    # don't mutate the user's column
-                    col = copy.copy(col)
-                    col.nullable = nullable
-                schema_components.append(col)
+                schema_components.append(
+                    col._with_schema_nullable(schema_nullable)
+                )
 
         if schema.index is not None:
-            schema_components.append(schema.index)
+            schema_components.append(
+                schema.index._with_schema_nullable(schema_nullable)
+            )
         return schema_components
 
     ###########

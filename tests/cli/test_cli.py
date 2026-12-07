@@ -627,3 +627,20 @@ def test_validation_plan_resolves_nullable():
     assert [r.target for r in rows if r.requirement == "non-null values"] == [
         "b"
     ]
+
+
+@pytest.mark.parametrize(
+    "index_nullable, expected", [(None, []), (False, ["i"])]
+)
+def test_validation_plan_resolves_index_nullable(index_nullable, expected):
+    from pandera._cli.rich_report import build_validation_plan
+
+    schema = pa.DataFrameSchema(
+        {"a": pa.Column(float)},
+        index=pa.Index(int, name="i", nullable=index_nullable),
+        nullable=True,
+    )
+    rows, _ = build_validation_plan(schema)
+    assert [
+        r.target for r in rows if r.requirement == "non-null values"
+    ] == expected
