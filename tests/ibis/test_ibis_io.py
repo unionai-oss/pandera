@@ -60,6 +60,24 @@ def test_ibis_rejects_add_missing_columns_in_payload():
         ibis_io.deserialize_schema(bad)
 
 
+@pytest.mark.parametrize("minimal", [True, False])
+def test_ibis_reorder_columns_roundtrip(minimal):
+    """reorder_columns survives YAML and JSON round trips."""
+    from pandera.io import ibis_io
+
+    schema = pa.DataFrameSchema({"a": pa.Column(int)}, reorder_columns=True)
+    payload = ibis_io.serialize_schema(schema, minimal=minimal)
+    assert payload["reorder_columns"] is True
+    loaded = ibis_io.from_yaml(ibis_io.to_yaml(schema, minimal=minimal))
+    assert loaded == schema
+    loaded = ibis_io.from_json(ibis_io.to_json(schema, minimal=minimal))
+    assert loaded == schema
+
+    default = pa.DataFrameSchema({"a": pa.Column(int)})
+    payload = ibis_io.serialize_schema(default, minimal=minimal)
+    assert "reorder_columns" not in payload
+
+
 class TestIbisDataFrameModelIO:
     """Test to/from_yaml and to/from_json on ibis DataFrameModel."""
 

@@ -668,10 +668,7 @@ class DataFrameSchemaBackend(PandasSchemaBackend):
         """Filters columns that aren't specified in the schema."""
         # dataframe strictness check makes sure all columns in the dataframe
         # are specified in the dataframe schema
-        check_order = schema.ordered and not getattr(
-            schema, "reorder_columns", False
-        )
-        if not (schema.strict or check_order):
+        if not (schema.strict or schema.ordered):
             return check_obj
 
         filter_out_columns = []
@@ -696,7 +693,7 @@ class DataFrameSchemaBackend(PandasSchemaBackend):
                 )
             if schema.strict == "filter" and not is_schema_col:
                 filter_out_columns.append(column)
-            if check_order and is_schema_col:
+            if schema.ordered and is_schema_col:
                 try:
                     next_ordered_col = next(sorted_column_names)
                 except StopIteration:

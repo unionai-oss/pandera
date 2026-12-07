@@ -2759,3 +2759,17 @@ def test_config_reorder_columns():
         {"x": [0], "b": [1], "a": [2]}, index=pd.Index([7], name="idx")
     )
     assert_frame_equal(Schema.validate(df), df[["a", "b", "x"]])
+
+
+def test_config_reorder_columns_with_ordered_raises():
+    """Config can't combine ordered and reorder_columns."""
+
+    class Schema(pa.DataFrameModel):
+        a: Series[int]
+
+        class Config:
+            ordered = True
+            reorder_columns = True
+
+    with pytest.raises(SchemaInitError, match="reorder_columns"):
+        Schema.to_schema()

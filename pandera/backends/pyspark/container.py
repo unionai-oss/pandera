@@ -337,10 +337,7 @@ class DataFrameSchemaBackend(PysparkSchemaBackend):
         """Filters columns that aren't specified in the schema."""
         # dataframe strictness check makes sure all columns in the dataframe
         # are specified in the dataframe schema
-        check_order = schema.ordered and not getattr(
-            schema, "reorder_columns", False
-        )
-        if not (schema.strict or check_order):
+        if not (schema.strict or schema.ordered):
             return check_obj
 
         filter_out_columns = []
@@ -361,7 +358,7 @@ class DataFrameSchemaBackend(PysparkSchemaBackend):
                 )
             if schema.strict == "filter" and not is_schema_col:
                 filter_out_columns.append(column)
-            if check_order and is_schema_col:
+            if schema.ordered and is_schema_col:
                 try:
                     next_ordered_col = next(sorted_column_names)
                 except StopIteration:
@@ -400,7 +397,10 @@ class DataFrameSchemaBackend(PysparkSchemaBackend):
         ]
         if new_order == frame_columns:
             return check_obj
-        return check_obj.select(new_order)
+        pandera_schema = check_obj.pandera.schema
+        check_obj = check_obj.select(new_order)
+        check_obj.pandera.add_schema(pandera_schema)  # type: ignore
+        return check_obj
 
     def coerce_dtype(
         self,

@@ -61,7 +61,8 @@ class BaseConfig(BaseModelConfig):
     #: ``Field(on_missing=...)``.
     on_missing_columns: str | None = None
 
-    #: reorder columns to match the order of the schema fields
+    #: reorder columns to match the order of the schema fields. Can't be
+    #: combined with ``ordered=True``.
     reorder_columns: bool = False
 
     #: data format before validation. This option only applies to

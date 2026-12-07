@@ -810,6 +810,7 @@ def test_on_missing_columns_invalid_value_raises_init_error() -> None:
     "kwargs, input_columns, expected_columns",
     [
         ({}, ["x", "b", "y", "a"], ["a", "b", "x", "y"]),
+        ({}, ["a", "x", "b"], ["a", "b", "x"]),
         ({"strict": True}, ["b", "a"], ["a", "b"]),
         ({"strict": "filter"}, ["x", "b", "y", "a"], ["a", "b"]),
         ({"coerce": True}, ["b", "a"], ["a", "b"]),
@@ -881,19 +882,26 @@ def test_reorder_columns_add_missing_and_optional_columns() -> None:
     assert list(schema.validate(df).columns) == ["a", "b", "d", "x"]
 
 
-def test_reorder_columns_with_ordered() -> None:
-    """ordered=True passes, since the columns are reordered first."""
-    schema = DataFrameSchema(
-        {"a": Column(int), "b": Column(int)},
-        ordered=True,
-        reorder_columns=True,
-    )
-    # only the extra column moves
-    df = pd.DataFrame({"a": [1], "x": [1], "b": [1]})
-    assert list(schema.validate(df).columns) == ["a", "b", "x"]
+def test_reorder_columns_with_ordered_raises() -> None:
+    """ordered=True can't be combined with reorder_columns=True."""
+    with pytest.raises(errors.SchemaInitError, match="reorder_columns"):
+        DataFrameSchema(
+            {"a": Column(int), "b": Column(int)},
+            ordered=True,
+            reorder_columns=True,
+        )
 
-    df = pd.DataFrame({"b": [1], "a": [1]})
-    assert list(schema.validate(df).columns) == ["a", "b"]
+
+def test_reorder_columns_str_repr() -> None:
+    """reorder_columns is only shown when set."""
+    schema = DataFrameSchema({"a": Column(int)}, reorder_columns=True)
+    for x in [str(schema), repr(schema)]:
+        assert "reorder_columns=True" in x
+        assert x.endswith(")>")
+
+    default = DataFrameSchema({"a": Column(int)})
+    for x in [str(default), repr(default)]:
+        assert "reorder_columns" not in x
 
 
 def test_reorder_columns_inplace() -> None:

@@ -35,8 +35,7 @@ schema = DataFrameSchema(
     unique={unique},
     report_duplicates={report_duplicates},
     unique_column_names={unique_column_names},
-    add_missing_columns={add_missing_columns},
-    reorder_columns={reorder_columns},
+    add_missing_columns={add_missing_columns},{reorder_columns}
     title={title},
     description={description},
 )
@@ -502,7 +501,12 @@ def to_script(
         report_duplicates=f'"{dataframe_schema.report_duplicates}"',
         unique_column_names=dataframe_schema.unique_column_names,
         add_missing_columns=dataframe_schema.add_missing_columns,
-        reorder_columns=dataframe_schema.reorder_columns,
+        # omitted when False so existing scripts are unchanged
+        reorder_columns=(
+            "\n    reorder_columns=True,"
+            if dataframe_schema.reorder_columns
+            else ""
+        ),
         title=dataframe_schema.title,
         description=dataframe_schema.description,
     ).strip()

@@ -1233,6 +1233,9 @@ def test_reorder_columns_to_script(minimal):
     exec(io.to_script(schema, script_type="model", minimal=minimal), ns)
     assert ns["GeneratedModel"].to_schema().reorder_columns is True
 
+    default = pandera.DataFrameSchema({"a": pandera.Column(int)})
+    assert "reorder_columns" not in default.to_script(minimal=minimal)
+
 
 @pytest.mark.skipif(
     SKIP_YAML_TESTS,

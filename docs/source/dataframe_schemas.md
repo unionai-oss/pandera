@@ -507,8 +507,9 @@ strict/ordered issue at once.
 
 To return the validated dataframe with its columns in schema order, specify
 `reorder_columns=True`, or set `reorder_columns = True` in a
-{ref}`DataFrameModel <dataframe-models>` `Config`. With `ordered=True`,
-out-of-order input then passes validation, since its columns are put in order.
+{ref}`DataFrameModel <dataframe-models>` `Config`. It can't be combined with
+{ref}`ordered=True <ordered>`, which validates the input column order: setting
+both raises a `SchemaInitError`.
 
 ```{code-cell} python
 import pandas as pd
@@ -523,9 +524,12 @@ schema.validate(df)
 ```
 
 - Columns not in the schema are kept last, in their original order, unless
-  {ref}`strict="filter" <strict>` drops them. Columns matched by a
-  {ref}`regex column <column-name-regex>` take its position, and columns added
-  by {ref}`add_missing_columns <adding-missing-columns>` follow schema order.
+  {ref}`strict="filter" <strict>` drops them.
+- Columns matched by a {ref}`regex column <column-name-regex>` take its
+  position, in their input order. Columns added by
+  {ref}`add_missing_columns <adding-missing-columns>` follow schema order.
+- Only the returned dataframe is reordered: with `inplace=True`, the dataframe
+  you pass in keeps its column order.
 
 This option is supported by the pandas, polars, ibis and pyspark backends, and
 by the {ref}`Narwhals backend <narwhals-backend>`.

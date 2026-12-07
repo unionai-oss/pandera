@@ -803,6 +803,7 @@ def test_ordered(ldf_basic, ldf_schema_basic):
     [
         (False, ["x", "b", "y", "a"], ["a", "b", "x", "y"]),
         (False, ["a", "b", "x"], ["a", "b", "x"]),
+        (False, ["a", "x", "b"], ["a", "b", "x"]),
         (True, ["b", "a"], ["a", "b"]),
         ("filter", ["x", "b", "y", "a"], ["a", "b"]),
     ],
@@ -835,19 +836,14 @@ def test_reorder_columns_regex_and_optional_columns():
     assert schema.validate(df).columns == ["a", "num_2", "num_1", "b", "x"]
 
 
-def test_reorder_columns_with_ordered():
-    """ordered=True passes, since the columns are reordered first."""
-    schema = DataFrameSchema(
-        {"a": Column(pl.Int64), "b": Column(pl.Int64)},
-        ordered=True,
-        reorder_columns=True,
-    )
-    # only the extra column moves
-    df = pl.DataFrame({"a": [1], "x": [1], "b": [1]})
-    assert schema.validate(df).columns == ["a", "b", "x"]
-
-    df = pl.DataFrame({"b": [1], "a": [1]})
-    assert schema.validate(df).columns == ["a", "b"]
+def test_reorder_columns_with_ordered_raises():
+    """ordered=True can't be combined with reorder_columns=True."""
+    with pytest.raises(pa.errors.SchemaInitError, match="reorder_columns"):
+        DataFrameSchema(
+            {"a": Column(pl.Int64), "b": Column(pl.Int64)},
+            ordered=True,
+            reorder_columns=True,
+        )
 
 
 @pytest.mark.xfail(
