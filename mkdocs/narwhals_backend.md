@@ -132,7 +132,10 @@ Until one of those happens, importing `pandera.polars`, `pandera.ibis`,
 backend is active:
 
 ```python
+import polars as pl
 import pandera.polars as pa
+
+df = pl.DataFrame({"name": ["Ada", "Grace", "Linus"]})
 
 # CONFIG.use_narwhals_backend is read here — not at import time above
 pa.config.set_config(use_narwhals_backend=True)
@@ -170,7 +173,10 @@ automatically:
 5. A `UserWarning` is emitted to make the swap visible.
 
 ```python
+import polars as pl
 import pandera.polars as pa
+
+df = pl.DataFrame({"age": [36, 85, 54]})
 
 schema = pa.DataFrameSchema({"age": pa.Column(int)})
 schema.validate(df)  # uses native Polars backend (default)
