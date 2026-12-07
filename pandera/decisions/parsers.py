@@ -602,8 +602,8 @@ def _build_states(df: Any, source: tuple[str, ...] | None) -> list[Any]:
     """Build one state per row from the declared source columns.
 
     A single source column is passed as its value; several are passed as a
-    mapping. Accuracy degrades with irrelevant context, so the whole row is
-    never sent.
+    mapping. With no source declared on the field or in ``Config.parser_source``,
+    the whole row is passed as a mapping. Values keep their column's type.
     """
     if isinstance(df, pd.DataFrame):
         if source is None:

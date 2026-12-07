@@ -541,6 +541,19 @@ def test_multi_column_source_keeps_integer_values():
     assert [type(state["quantity"]) for state in spy.states] == [int, int]
 
 
+def test_no_source_sends_the_whole_row_with_column_types():
+    class Model(pa.DataFrameModel):
+        quantity: int
+        price: float
+        urgent: bool = pa.ParsedField(description="q", parser=decisions.Noul())
+
+    spy = _Spy()
+    with decisions.provider(spy):
+        Model.validate(pd.DataFrame({"quantity": [3], "price": [2.5]}))
+    assert spy.states == [{"quantity": 3, "price": 2.5}]
+    assert type(spy.states[0]["quantity"]) is int
+
+
 def test_single_column_source_sends_the_value_itself():
     Model = _triage_model(
         urgent=(
