@@ -100,6 +100,7 @@ def test_infer_dataframe_schema_with_index_only() -> None:
     """Infer a schema from a DataFrame that has an index and no columns."""
     df = pd.DataFrame(index=pd.Index([7], name="id"))
     schema = infer_schema(df)
+    assert isinstance(schema, pa.DataFrameSchema)
     assert schema.columns == {}
     assert schema.index.name == "id"
     assert schema.validate(df).equals(df)
