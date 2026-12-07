@@ -2690,6 +2690,43 @@ def test_schema_level_unique_non_string_column_labels():
         test_schema.validate(df_duplicated, lazy=True)
 
 
+def test_schema_level_unique_index_level():
+    """Index names in unique are checked jointly with the columns."""
+    test_schema = DataFrameSchema(
+        columns={"a": Column(str)},
+        index=Index(int, name="idx"),
+        unique=["idx", "a"],
+    )
+
+    df_unique = pd.DataFrame(
+        {"a": ["x", "x"]}, index=pd.Index([1, 2], name="idx")
+    )
+    assert isinstance(test_schema.validate(df_unique), pd.DataFrame)
+
+    df_duplicated = pd.DataFrame(
+        {"a": ["x", "x", "y"]}, index=pd.Index([1, 1, 1], name="idx")
+    )
+    with pytest.raises(errors.SchemaErrors) as exc:
+        test_schema.validate(df_duplicated, lazy=True)
+    failure_cases = exc.value.failure_cases
+    assert failure_cases["column"].tolist() == ["idx", "idx", "a", "a"]
+    assert failure_cases["failure_case"].tolist() == [1, 1, "x", "x"]
+
+
+def test_schema_level_unique_duplicate_index_labels():
+    """Duplicates on a frame with repeated index labels raise SchemaError."""
+    test_schema = DataFrameSchema(
+        columns={"a": Column(int), "b": Column(int)},
+        unique=["a", "b"],
+    )
+    df = pd.DataFrame({"a": [1, 1], "b": [2, 2]}, index=[0, 0])
+    with pytest.raises(errors.SchemaError) as exc:
+        test_schema.validate(df)
+    failure_cases = exc.value.failure_cases
+    assert failure_cases["column"].tolist() == ["a", "a", "b", "b"]
+    assert failure_cases["index"].tolist() == [0, 0, 0, 0]
+
+
 def test_column_set_unique():
     """
     Test that unique Column attribute can be set via property setter and

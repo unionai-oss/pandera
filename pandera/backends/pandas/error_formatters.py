@@ -146,19 +146,6 @@ def reshape_failure_cases(
         and "failure_case" in failure_cases.columns
     ):
         reshaped_failure_cases = failure_cases
-    elif is_table(failure_cases) and is_multiindex(failure_cases.index):
-        reshaped_failure_cases = (
-            failure_cases.rename_axis("column", axis=1)  # type: ignore[call-overload]
-            .assign(
-                index=lambda df: (
-                    df.index.to_frame().apply(tuple, axis=1).astype(str)
-                )
-            )
-            .set_index("index", drop=True)
-            .unstack()
-            .rename("failure_case")
-            .reset_index()
-        )
     elif is_field(failure_cases) and is_multiindex(failure_cases.index):
         reshaped_failure_cases = (
             failure_cases.rename("failure_case")  # type: ignore[call-overload]
@@ -171,8 +158,18 @@ def reshape_failure_cases(
             .reset_index(drop=True)
         )
     elif is_table(failure_cases):
-        reshaped_failure_cases = failure_cases.unstack().reset_index()
+        index = failure_cases.index
+        if is_multiindex(index):
+            index = pd.Index(index.to_frame().apply(tuple, axis=1).astype(str))
+        # unstack on row positions, since pandas refuses to unstack a frame
+        # with duplicate index labels, then map the positions back to labels
+        reshaped_failure_cases = (
+            failure_cases.reset_index(drop=True).unstack().reset_index()
+        )
         reshaped_failure_cases.columns = ["column", "index", "failure_case"]  # type: ignore[call-overload,assignment]  # noqa
+        reshaped_failure_cases["index"] = index.take(
+            reshaped_failure_cases["index"].to_numpy()
+        )
     elif is_field(failure_cases):
         reshaped_failure_cases = failure_cases.rename("failure_case")  # type: ignore[call-overload]
         reshaped_failure_cases.index.name = "index"
