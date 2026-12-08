@@ -971,7 +971,7 @@ def test_set_and_reset_index_keep_unset_nullable() -> None:
     )
     df = pd.DataFrame({"a": [1.0, np.nan], "b": [np.nan, 1.0], "c": [1, 2]})
 
-    single = schema.set_index("a")
+    single = schema.set_index(["a"])
     assert single.index._nullable is None
     assert single.reset_index().columns["a"]._nullable is None
     assert single.reset_index() == schema
