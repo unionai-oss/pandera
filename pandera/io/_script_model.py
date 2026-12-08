@@ -245,12 +245,30 @@ def to_dataframe_model_script(
     if not name.isidentifier():
         name = "GeneratedModel"
 
+    # column labels that aren't valid Python identifiers can't be class
+    # attribute names; emit a safe attribute name plus ``alias``. Labels that
+    # already are identifiers keep their name, so reserve those first and
+    # suffix any sanitized name that would collide with another column.
+    column_names = {
+        col_name: _attribute_name_and_alias(col_name)
+        for col_name in dataframe_schema.columns
+    }
+    used_names = {
+        attr_name
+        for attr_name, alias in column_names.values()
+        if alias is None
+    }
     col_lines: list[str] = []
     for col_name, column in dataframe_schema.columns.items():
         ann = _column_annotation(column.dtype, backend)
-        # column labels that aren't valid Python identifiers can't be class
-        # attribute names; emit a safe attribute name plus ``alias``.
-        attr_name, alias = _attribute_name_and_alias(col_name)
+        attr_name, alias = column_names[col_name]
+        if alias is not None:
+            base_name = attr_name
+            suffix = 1
+            while attr_name in used_names:
+                attr_name = f"{base_name}_{suffix}"
+                suffix += 1
+            used_names.add(attr_name)
         field_s = _format_field_from_column(
             column, minimal=minimal, alias=alias
         )
