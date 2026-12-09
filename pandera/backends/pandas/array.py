@@ -147,7 +147,9 @@ class ArraySchemaBackend(PandasSchemaBackend):
         )
 
         if lazy and error_handler.collected_errors:
-            if getattr(schema, "drop_invalid_rows", False):
+            if getattr(
+                schema, "drop_invalid_rows", False
+            ) and not self.has_errors_without_failure_cases(error_handler):
                 check_obj = self.drop_invalid_rows(check_obj, error_handler)
             else:
                 raise SchemaErrors(

@@ -17,7 +17,9 @@ if a data-level check fails, then that row which caused the failure will be remo
 when it is returned.
 
 `drop_invalid_rows` will prevent data-level schema errors being raised and will instead
-remove the rows which causes the failure.
+remove the rows which causes the failure. A coercion error that names no failing
+rows, for example when each value can be coerced on its own but the column as a
+whole can't, is still raised.
 
 This functionality is available on `DataFrameSchema`, `SeriesSchema`, `Column`,
 as well as `DataFrameModel` schemas.
