@@ -1343,6 +1343,28 @@ def test_sample_dataframe_schema() -> None:
         assert schema.validate(df, sample=100, random_state=seed).equals(df)
 
 
+@pytest.mark.parametrize(
+    "subset",
+    [{"head": 2}, {"tail": 3}, {"sample": 3, "random_state": 1}],
+)
+def test_subsample_validates_rows_sharing_index_labels(subset) -> None:
+    series = pd.Series([12, -3, 6], index=["a", "a", "b"], name="tenure")
+    column = Column(int, Check.ge(0))
+    with pytest.raises(errors.SchemaError):
+        DataFrameSchema({"tenure": column}).validate(
+            series.to_frame(), **subset
+        )
+    with pytest.raises(errors.SchemaError):
+        SeriesSchema(int, Check.ge(0)).validate(series, **subset)
+
+
+def test_overlapping_samples_preserve_row_positions_and_labels() -> None:
+    index = pd.MultiIndex.from_tuples([("a", 1), ("a", 1), ("b", 2)])
+    frame = pd.DataFrame({"tenure": [12, 12, 6]}, index=index)
+    schema = DataFrameSchema(checks=Check(lambda df: df.equals(frame)))
+    schema.validate(frame, head=2, tail=2, sample=3, random_state=1)
+
+
 def test_dataframe_schema_str_repr() -> None:
     """Test the __str__ and __repr__ methods which are used for cleanly
     printing/logging of a DataFrameSchema."""
