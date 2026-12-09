@@ -541,6 +541,115 @@ def test_check_io_unrecognized_obj_getter(out, error, msg) -> None:
         test_check_io_fn(pd.DataFrame({"column": [1, 2, 3]}))
 
 
+class CoercedModel(DataFrameModel):
+    """Model that coerces a positive integer column."""
+
+    col: Series[int] = Field(gt=0, coerce=True)
+
+    class Config:
+        """Reject columns that are not in the model."""
+
+        strict = True
+
+
+def test_check_decorators_with_dataframe_model() -> None:
+    """Test that check_input, check_output and check_io accept a
+    DataFrameModel class and validate with its schema."""
+
+    @check_input(CoercedModel)
+    def check_input_fn(df):
+        return df
+
+    @check_input(CoercedModel, "df")
+    def check_input_str_getter_fn(x, df):
+        return df
+
+    @check_output(CoercedModel)
+    def check_output_fn(df):
+        return df
+
+    @check_output(CoercedModel, "key")
+    def check_output_dict_getter_fn(df):
+        return {"key": df}
+
+    @check_io(df=CoercedModel, out=CoercedModel)
+    def check_io_fn(df):
+        return df
+
+    @check_io(out=(1, CoercedModel))
+    def check_io_tuple_out_fn(df):
+        return None, df
+
+    valid = pd.DataFrame({"col": ["1", "2"]})
+    outputs = [
+        check_input_fn(valid),
+        check_input_str_getter_fn(None, valid),
+        check_output_fn(valid),
+        check_output_dict_getter_fn(valid)["key"],
+        check_io_fn(valid),
+        check_io_tuple_out_fn(valid)[1],
+    ]
+    for out in outputs:
+        assert out["col"].dtype == "int64"
+
+    invalid = pd.DataFrame({"col": [1, -1]})
+    for fn in [
+        check_input_fn,
+        check_output_fn,
+        check_output_dict_getter_fn,
+        check_io_fn,
+        check_io_tuple_out_fn,
+    ]:
+        with pytest.raises(errors.SchemaError):
+            fn(invalid)
+    with pytest.raises(errors.SchemaError):
+        check_input_str_getter_fn(None, invalid)
+
+    # the model's Config options, e.g. ``strict``, are applied as well
+    with pytest.raises(
+        (errors.SchemaError, errors.SchemaErrors),
+        match="column 'extra' not in DataFrameSchema",
+    ):
+        check_input_fn(pd.DataFrame({"col": [1], "extra": [1]}))
+
+
+def test_check_decorators_with_dataframe_model_error_schema() -> None:
+    """Test that a validation error raised by a decorator that was given a
+    DataFrameModel class references the model's schema object."""
+
+    @check_output(CoercedModel)
+    def check_output_fn(df):
+        return df
+
+    with pytest.raises(
+        errors.SchemaError,
+        match=r"^error in check_output decorator of function "
+        r"'check_output_fn'",
+    ) as exc_info:
+        check_output_fn(pd.DataFrame({"col": [-1]}))
+
+    assert exc_info.value.schema == CoercedModel.to_schema()
+
+
+def test_check_output_coercion_error_with_dataframe_model() -> None:
+    """Test that check_output rejects a callable obj_getter when the model
+    uses coercion, as it does for a schema object."""
+
+    with pytest.raises(
+        ValueError,
+        match="Cannot use callable obj_getter when the schema uses coercion",
+    ):
+        check_output(CoercedModel, obj_getter=lambda x: x["key"])
+
+    with pytest.raises(
+        ValueError,
+        match="Cannot use callable obj_getter when the schema uses coercion",
+    ):
+        check_io(out=(lambda x: x["key"], CoercedModel))(lambda df: df)(
+            pd.DataFrame({"col": [1]})
+        )
+
+
 # required to be a global: see
 # https://pydantic-docs.helpmanual.io/usage/postponed_annotations/
 class OnlyZeroesSchema(DataFrameModel):
