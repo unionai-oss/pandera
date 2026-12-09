@@ -1,11 +1,14 @@
 """Unit tests for the geopandas integration."""
 
+from unittest import mock
+
 import geopandas as gpd
 import pandas as pd
 import pytest
 from shapely.geometry import Point, Polygon
 
 import pandera.geopandas as pg
+from pandera.backends.pandas.array import ArraySchemaBackend
 from pandera.engines.geopandas_engine import Geometry
 from pandera.typing import Series
 from pandera.typing.geopandas import GeoDataFrame, GeoSeries
@@ -461,3 +464,38 @@ def test_geopandas_module_exports():
 def test_public_api_names_resolve() -> None:
     """Every name in ``__all__`` resolves (e.g. ``set_config``)."""
     assert [name for name in pg.__all__ if not hasattr(pg, name)] == []
+
+
+def test_geometry_check_dtype_passes_without_failure_cases():
+    """A passing geometry dtype check builds no failure cases or message."""
+    gdf = gpd.GeoDataFrame({"geometry": [Point(0, 0), Point(1, 1)]})
+    with mock.patch(
+        "pandera.backends.pandas.array.reshape_failure_cases"
+    ) as reshape_failure_cases:
+        result = ArraySchemaBackend().check_dtype(
+            gdf["geometry"], pg.Column(Geometry, name="geometry")
+        )
+    assert result.passed
+    assert result.check == "dtype('geometry')"
+    assert result.failure_cases is None
+    assert result.message is None
+    reshape_failure_cases.assert_not_called()
+
+
+def test_geometry_check_dtype_failure_report():
+    """A failing geometry dtype check reports its failure cases."""
+    schema = pg.DataFrameSchema({"geometry": pg.Column(Geometry)})
+    with pytest.raises(pg.errors.SchemaError) as exc:
+        schema.validate(pd.DataFrame({"geometry": [1, 2]}))
+    assert exc.value.check == "dtype('geometry')"
+    assert str(exc.value) == (
+        "expected series 'geometry' to have type geometry:\n"
+        "failure cases:\n"
+        "   index  failure_case\n"
+        "0      0             1\n"
+        "1      1             2"
+    )
+    assert exc.value.failure_cases.to_dict("list") == {
+        "index": [0, 1],
+        "failure_case": [1, 2],
+    }

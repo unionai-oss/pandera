@@ -145,6 +145,7 @@ class PandasSchemaBackend(BaseSchemaBackend):
                 warnings.warn(
                     message,
                     SchemaWarning,
+                    stacklevel=2,
                 )
                 return CoreCheckResult(
                     passed=True,
@@ -193,6 +194,18 @@ class PandasSchemaBackend(BaseSchemaBackend):
             error_counts=error_counts,
         )
 
+    @staticmethod
+    def has_errors_without_failure_cases(error_handler: ErrorHandler) -> bool:
+        """Whether any collected error has no failure cases.
+
+        This happens when a column can't be coerced as a whole but each of
+        its values can on its own. No row is named as failing, so there is
+        nothing for ``drop_invalid_rows`` to drop.
+        """
+        return any(
+            err.failure_cases is None for err in error_handler.schema_errors
+        )
+
     def drop_invalid_rows(self, check_obj, error_handler: ErrorHandler):
         """Remove invalid elements in a check obj according to failures caught by the error handler."""
         for err in error_handler.schema_errors:
@@ -200,8 +213,15 @@ class PandasSchemaBackend(BaseSchemaBackend):
                 # if the failure cases are a string, it means the error is
                 # a schema-level error.
                 continue
-            # failure_cases may be a DataFrame (with "index" column) or a Series (use .index)
-            if isinstance(err.failure_cases, pd.Series):
+            # Reporting can truncate or omit failure cases from the full mask.
+            if isinstance(
+                err.failure_cases, (pd.Series, pd.DataFrame)
+            ) and isinstance(err.check_output, (pd.Series, pd.DataFrame)):
+                check_output = err.check_output
+                if isinstance(check_output, pd.DataFrame):
+                    check_output = check_output.all(axis="columns")
+                index_values = check_output.index[~check_output.astype(bool)]
+            elif isinstance(err.failure_cases, pd.Series):
                 # Series: use .index to get failing row indices
                 index_values = err.failure_cases.index
             elif isinstance(check_obj.index, pd.MultiIndex):

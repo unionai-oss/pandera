@@ -20,6 +20,9 @@ dependencies:
   # hypotheses extra
   - scipy
 
+  # strategy-faker extra
+  - faker >= 25
+
   # mypy extra
   - pandas-stubs
   - scipy-stubs
@@ -35,6 +38,10 @@ dependencies:
 
   # narwhals extra
   - narwhals >= 1.26.0
+
+  # torch extra
+  - torch
+  - tensordict
 
   # modin extra
   - modin
@@ -98,10 +105,24 @@ dependencies:
       # ibis extra
       - ibis-framework >= 9.0.0
 
+      # datafusion extra
+      - narwhals-datafusion >= 0.1.5
+
+      # decisions extra
+      - typesafe-sdk
+
       # docs
       - furo
       - sphinxcontrib-typer >= 0.8.0
+      - cairosvg
       - sphinx-docsearch
+      - mkdocs-material
+      - mkdocstrings[python]
+      - mkdocs-gen-files
+      - mkdocs-redirects
+      - pymdown-extensions
+      - mdx-truly-sane-lists
+      - duckdb
       - grpcio
       - ray
       - typeguard

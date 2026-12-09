@@ -1663,6 +1663,82 @@ def test_check_types_star_args() -> None:
         get_len_star_args__dataframe(in_1, in_2, in_4_error)
 
 
+@pytest.mark.parametrize("size", [0, 1, 2])
+@pytest.mark.parametrize("with_prefix", [False, True])
+@pytest.mark.parametrize("is_async", [False, True])
+def test_check_types_star_args_preserve_frames(size, with_prefix, is_async):
+    """Variadic frames are unpacked, validated and coerced individually."""
+
+    def collect(*frames: DataFrame[InSchema]):
+        return frames
+
+    def collect_with_prefix(prefix: str, *frames: DataFrame[InSchema]):
+        assert prefix == "prefix"
+        return frames
+
+    async def async_collect(*frames: DataFrame[InSchema]):
+        return collect(*frames)
+
+    async def async_collect_with_prefix(
+        prefix: str, *frames: DataFrame[InSchema]
+    ):
+        return collect_with_prefix(prefix, *frames)
+
+    functions = {
+        (False, False): collect,
+        (False, True): collect_with_prefix,
+        (True, False): async_collect,
+        (True, True): async_collect_with_prefix,
+    }
+    func = check_types(functions[is_async, with_prefix])
+    frames = [pd.DataFrame({"a": ["1"]}, index=["1"]) for _ in range(size)]
+    original = [frame.copy(deep=True) for frame in frames]
+    args = ["prefix", *frames] if with_prefix else frames
+    result = asyncio.run(func(*args)) if is_async else func(*args)
+
+    assert len(result) == size
+    for actual, frame, before in zip(result, frames, original):
+        pd.testing.assert_frame_equal(actual, InSchema.validate(frame))
+        pd.testing.assert_frame_equal(frame, before)
+
+
+@pytest.mark.parametrize("with_prefix", [False, True])
+@pytest.mark.parametrize("is_async", [False, True])
+def test_check_types_single_star_arg_invalid(with_prefix, is_async):
+    """A lone invalid variadic frame must fail before the function runs."""
+
+    def collect(*frames: DataFrame[InSchema]):
+        pytest.fail("invalid variadic input reached the function")
+
+    def collect_with_prefix(prefix: str, *frames: DataFrame[InSchema]):
+        pytest.fail("invalid variadic input reached the function")
+
+    async def async_collect(*frames: DataFrame[InSchema]):
+        pytest.fail("invalid variadic input reached the function")
+
+    async def async_collect_with_prefix(
+        prefix: str, *frames: DataFrame[InSchema]
+    ):
+        pytest.fail("invalid variadic input reached the function")
+
+    functions = {
+        (False, False): collect,
+        (False, True): collect_with_prefix,
+        (True, False): async_collect,
+        (True, True): async_collect_with_prefix,
+    }
+    func = check_types(functions[is_async, with_prefix])
+    frame = pd.DataFrame({"b": [1]}, index=["1"])
+    args = ["prefix", frame] if with_prefix else [frame]
+    with pytest.raises(
+        errors.SchemaError, match="column 'a' not in dataframe"
+    ):
+        if is_async:
+            asyncio.run(func(*args))
+        else:
+            func(*args)
+
+
 def test_check_types_star_kwargs() -> None:
     """Test to check_types for functions with **kwargs arguments"""
 
@@ -1944,3 +2020,88 @@ def test_get_fn_argnames_no_positional_args():
     assert _get_fn_argnames(keywords) == []
     # regression guard: self-exclusion semantics unchanged
     assert _get_fn_argnames(Widget.method) == ["x"]
+
+
+def test_check_types_with_typevar_annotation():
+    """
+    ``@check_types`` should pass values through unchanged when a ``DataFrame``
+    is annotated with an unresolved ``TypeVar`` instead of a concrete
+    ``DataFrameModel``, rather than raising ``AttributeError``.
+    """
+
+    class TypeVarSchema(DataFrameModel):
+        col1: Series[int]
+
+    T = typing.TypeVar("T", bound=DataFrameModel)
+
+    @check_types
+    def process(df: DataFrame[T]) -> DataFrame[T]:
+        return df
+
+    df = DataFrame[TypeVarSchema]({"col1": [1, 2, 3]})
+    result = process(df)
+    pd.testing.assert_frame_equal(result, df)
+
+    # An unresolved TypeVar cannot be validated against a concrete schema, so
+    # a non-conforming frame is passed through instead of raising.
+    bad_df = pd.DataFrame({"not_col1": [1, 2, 3]})
+    pd.testing.assert_frame_equal(process(bad_df), bad_df)
+
+
+def test_check_input_positional_selector_forwards_head_and_lazy():
+    """``obj_getter`` decides which argument is validated, never how.
+
+    The str and None selectors forward ``(head, tail, sample, random_state,
+    lazy, inplace)`` to ``schema.validate``; the int selector built the tuple
+    and then called ``schema.validate(obj)`` without it.
+    """
+    schema = DataFrameSchema({"column1": Column(Int, Check.gt(0))})
+    df = pd.DataFrame({"column1": [1, 2, -1, -2]})
+
+    @check_input(schema, 0, head=1)
+    def by_index(data):
+        return data
+
+    @check_input(schema, "data", head=1)
+    def by_name(data):
+        return data
+
+    # head=1 keeps only the first row, which is valid, for both selectors.
+    by_index(df)
+    by_name(df)
+
+    @check_input(schema, 0, tail=1)
+    def by_index_tail(data):
+        return data
+
+    # The unchanged control: tail=1 keeps an invalid row, so both still raise.
+    with pytest.raises(errors.SchemaError):
+        by_index_tail(df)
+
+    @check_input(schema, 0, lazy=True)
+    def by_index_lazy(data):
+        return data
+
+    @check_input(schema, "data", lazy=True)
+    def by_name_lazy(data):
+        return data
+
+    with pytest.raises(errors.SchemaErrors):
+        by_name_lazy(df)
+    with pytest.raises(errors.SchemaErrors):
+        by_index_lazy(df)
+
+
+@pytest.mark.parametrize("obj_getter", [0, "data"])
+def test_check_input_positional_selector_applies_inplace(obj_getter):
+    """``inplace=True`` must reach the caller's frame for every selector."""
+    schema = DataFrameSchema({"column1": Column(String, coerce=True)})
+    df = pd.DataFrame({"column1": [1, 2]})
+
+    @check_input(schema, obj_getter, inplace=True)
+    def decorated(data):
+        return data
+
+    before = df["column1"].dtype
+    decorated(df)
+    assert df["column1"].dtype != before

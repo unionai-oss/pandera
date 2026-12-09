@@ -199,6 +199,23 @@ def test_parse_check_statistics(check_stats, expectation) -> None:
     assert set(checks) == set(expectation)
 
 
+def test_parse_check_statistics_restores_tuple_group_keys() -> None:
+    """Test that group keys read back as lists are restored as tuples."""
+    checks = schema_statistics.parse_check_statistics(
+        {
+            "greater_than_or_equal_to": {
+                "min_value": 1,
+                "options": {
+                    "groupby": ["group_a", "group_b"],
+                    "groups": [["x", 1], ["y", 2]],
+                },
+            }
+        }
+    )
+    assert checks is not None
+    assert checks[0].groups == [("x", 1), ("y", 2)]
+
+
 def _test_statistics(statistics, expectations):
     if not isinstance(statistics, list):
         statistics = [statistics]
@@ -635,6 +652,34 @@ def test_get_dataframe_schema_statistics():
     }
     statistics = schema_statistics.get_dataframe_schema_statistics(schema)
     assert statistics == expectation
+
+
+def test_get_dataframe_schema_statistics_preserves_column_default():
+    schema = pa.DataFrameSchema(columns={"a": pa.Column(int, default=1)})
+
+    statistics = schema_statistics.get_dataframe_schema_statistics(schema)
+
+    assert statistics["columns"]["a"]["default"] == 1
+
+
+def test_get_dataframe_schema_statistics_preserves_report_duplicates():
+    schema = pa.DataFrameSchema(
+        columns={
+            "a": pa.Column(int, unique=True, report_duplicates="exclude_first")
+        }
+    )
+
+    statistics = schema_statistics.get_dataframe_schema_statistics(schema)
+
+    assert statistics["columns"]["a"]["report_duplicates"] == "exclude_first"
+
+
+def test_get_dataframe_schema_statistics_omits_default_report_duplicates():
+    schema = pa.DataFrameSchema(columns={"a": pa.Column(int, unique=True)})
+
+    statistics = schema_statistics.get_dataframe_schema_statistics(schema)
+
+    assert "report_duplicates" not in statistics["columns"]["a"]
 
 
 def test_get_series_schema_statistics():

@@ -12,12 +12,15 @@ pyarrow >= 13
 pyarrow-hotfix
 pydantic
 scipy
+faker >= 25
 pandas-stubs
 scipy-stubs
 pyspark[connect] >= 3.2.0
 polars >= 1.20.0
 xarray >= 2024.10.0
 narwhals >= 1.26.0
+torch
+tensordict
 modin
 protobuf
 geopandas
@@ -53,9 +56,19 @@ prek
 dask[dataframe]
 distributed
 ibis-framework >= 9.0.0
+narwhals-datafusion >= 0.1.5
+typesafe-sdk
 furo
 sphinxcontrib-typer >= 0.8.0
+cairosvg
 sphinx-docsearch
+mkdocs-material
+mkdocstrings[python]
+mkdocs-gen-files
+mkdocs-redirects
+pymdown-extensions
+mdx-truly-sane-lists
+duckdb
 grpcio
 ray
 typeguard
