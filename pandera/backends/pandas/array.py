@@ -385,7 +385,10 @@ class ArraySchemaBackend(PandasSchemaBackend):
                 and duplicates.any()
             ):
                 passed = False
-                failure_cases = reshape_failure_cases(failed)
+                # duplicated() counts repeated nulls as duplicates, so keep
+                # them as failure cases: otherwise lazy validation reports no
+                # rows and drop_invalid_rows keeps them.
+                failure_cases = reshape_failure_cases(failed, ignore_na=False)
                 message = (
                     f"series '{check_obj.name}' contains duplicate "
                     f"values:\n{failed}"

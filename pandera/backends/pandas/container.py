@@ -1037,7 +1037,11 @@ class DataFrameSchemaBackend(PandasSchemaBackend):
                 message = (
                     f"columns '{(*subset,)}' not unique:\n{failure_cases}"
                 )
-                failure_cases = reshape_failure_cases(failure_cases)
+                # duplicated() counts repeated nulls as duplicates, so keep
+                # them as failure cases.
+                failure_cases = reshape_failure_cases(
+                    failure_cases, ignore_na=False
+                )
                 break
         return CoreCheckResult(
             passed=passed,
