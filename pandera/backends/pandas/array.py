@@ -465,23 +465,23 @@ class ArraySchemaBackend(PandasSchemaBackend):
                     expected_type, actual_type = describe_dtype_mismatch(
                         schema.dtype, check_obj.dtype
                     )
-                else:
-                    expected_type = str(schema.dtype)
-                    actual_type = str(check_obj.dtype)
-                msg = (
-                    f"expected series '{check_obj.name}' to have type "
-                    f"{expected_type}, got {actual_type}"
-                )
+                    msg = (
+                        f"expected series '{check_obj.name}' to have type "
+                        f"{expected_type}, got {actual_type}"
+                    )
             else:
                 passed = dtype_check_results.all()
-                failure_cases = reshape_failure_cases(
-                    check_obj[~dtype_check_results.astype(bool)],
-                    ignore_na=False,
-                )
-                msg = (
-                    f"expected series '{check_obj.name}' to have type "
-                    f"{schema.dtype}:\nfailure cases:\n{failure_cases}"
-                )
+                # Only build failure cases and the message when the check
+                # fails: they are discarded on a pass. See GH#1533.
+                if not passed:
+                    failure_cases = reshape_failure_cases(
+                        check_obj[~dtype_check_results.astype(bool)],
+                        ignore_na=False,
+                    )
+                    msg = (
+                        f"expected series '{check_obj.name}' to have type "
+                        f"{schema.dtype}:\nfailure cases:\n{failure_cases}"
+                    )
 
         return CoreCheckResult(
             passed=passed,
