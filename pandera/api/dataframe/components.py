@@ -29,7 +29,7 @@ class ComponentSchema(Generic[TDataObject], BaseSchema):
         dtype: Any | None = None,
         checks: CheckList | None = None,
         parsers: ParserList | None = None,
-        nullable: bool = False,
+        nullable: bool | None = None,
         unique: bool = False,
         report_duplicates: UniqueSettings = "all",
         coerce: bool = False,
@@ -51,6 +51,7 @@ class ComponentSchema(Generic[TDataObject], BaseSchema):
             in the column. Otherwise, the input is assumed to be a the data
             object (Series, DataFrame).
         :param nullable: Whether or not column can contain null values.
+            ``None`` defers to the dataframe schema's ``nullable``.
         :param unique: Whether or not column can contain duplicate
             values.
         :param report_duplicates: how to report unique errors
@@ -103,6 +104,36 @@ class ComponentSchema(Generic[TDataObject], BaseSchema):
         self._validate_attributes()
 
     def _validate_attributes(self): ...
+
+    @property
+    def nullable(self) -> bool:
+        """Whether or not the column can contain null values."""
+        return self._resolve_nullable(None)
+
+    @nullable.setter
+    def nullable(self, value: bool | None) -> None:
+        self._nullable = value
+
+    def _resolve_nullable(self, schema_nullable: bool | None) -> bool:
+        """Return ``nullable``, or ``schema_nullable`` if it isn't set."""
+        if self._nullable is None:
+            return bool(schema_nullable)
+        return self._nullable
+
+    def _with_schema_nullable(self, schema_nullable: bool | None):
+        """Return self, or a copy with ``schema_nullable`` applied."""
+        nullable = self._resolve_nullable(schema_nullable)
+        if nullable == self.nullable:
+            return self
+        component = copy.copy(self)
+        component.nullable = nullable
+        return component
+
+    def __setstate__(self, state):
+        # pickles from before ``nullable`` became a property
+        if "nullable" in state:
+            state["_nullable"] = state.pop("nullable")
+        super().__setstate__(state)
 
     @property
     def _allow_groupby(self):
@@ -175,7 +206,11 @@ class ComponentSchema(Generic[TDataObject], BaseSchema):
         )
 
     def __eq__(self, other):
-        return self.__dict__ == other.__dict__
+        def _compare_dict(obj):
+            # an unset ``nullable`` compares equal to ``nullable=False``
+            return obj.__dict__ | {"_nullable": getattr(obj, "nullable", None)}
+
+        return _compare_dict(self) == _compare_dict(other)
 
     if PYDANTIC_V2:
 

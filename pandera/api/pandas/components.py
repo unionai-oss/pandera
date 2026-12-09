@@ -1,5 +1,6 @@
 """Core pandas schema component specifications."""
 
+import copy
 import warnings
 from collections.abc import Iterable
 from typing import Any, Optional, Union, cast
@@ -27,7 +28,7 @@ class Column(ArraySchema[pd.DataFrame]):
         dtype: PandasDtypeInputTypes | None = None,
         checks: CheckList | None = None,
         parsers: ParserList | None = None,
-        nullable: bool = False,
+        nullable: bool | None = None,
         unique: bool = False,
         report_duplicates: UniqueSettings = "all",
         coerce: bool = False,
@@ -50,7 +51,8 @@ class Column(ArraySchema[pd.DataFrame]):
             http://pandas.pydata.org/pandas-docs/stable/basics.html#dtypes
         :param checks: checks to verify validity of the column
         :param parsers: parsers to verify validity of the column
-        :param nullable: Whether or not column can contain null values.
+        :param nullable: Whether the column can contain nulls. ``None``
+            defers to the schema's ``nullable``.
         :param unique: whether column values should be unique
         :param report_duplicates: how to report unique errors
             - `exclude_first`: report all duplicates except first occurrence
@@ -159,7 +161,7 @@ class Column(ArraySchema[pd.DataFrame]):
             "dtype": self.dtype,
             "parsers": self.parsers,
             "checks": self.checks,
-            "nullable": self.nullable,
+            "nullable": self._nullable,
             "unique": self.unique,
             "report_duplicates": self.report_duplicates,
             "coerce": self.coerce,
@@ -201,10 +203,11 @@ class Column(ArraySchema[pd.DataFrame]):
             return NotImplemented
 
         def _compare_dict(obj):
+            # an unset ``nullable`` compares equal to ``nullable=False``
             return {
                 k: v if k not in ["_checks", "_parsers"] else set(v)
                 for k, v in obj.__dict__.items()
-            }
+            } | {"_nullable": obj.nullable}
 
         return _compare_dict(self) == _compare_dict(other)
 
@@ -277,9 +280,6 @@ class Index(ArraySchema[pd.Index]):
     def _allow_groupby(self) -> bool:
         """Whether the schema or schema component allows groupby operations."""
         return False
-
-    def __eq__(self, other):
-        return self.__dict__ == other.__dict__
 
     ###########################
     # Schema Strategy Methods #
@@ -432,7 +432,7 @@ class MultiIndex(DataFrameSchema):
             columns[i if index.name is None else index.name] = Column(
                 dtype=index._dtype,
                 checks=index.checks,
-                nullable=index.nullable,
+                nullable=index._nullable,
                 unique=index.unique,
             )
         super().__init__(
@@ -463,6 +463,21 @@ class MultiIndex(DataFrameSchema):
     def coerce(self, value: bool) -> None:
         """Set coerce attribute."""
         self._coerce = value
+
+    def _with_schema_nullable(self, schema_nullable: bool | None):
+        """Return self, or a copy with ``schema_nullable`` applied."""
+        if not schema_nullable:
+            return self
+        multiindex = copy.copy(self)
+        multiindex.indexes = [
+            index._with_schema_nullable(schema_nullable)
+            for index in self.indexes
+        ]
+        multiindex.columns = {
+            name: column._with_schema_nullable(schema_nullable)
+            for name, column in self.columns.items()
+        }
+        return multiindex
 
     def __repr__(self):
         return (
@@ -622,7 +637,7 @@ class ParsedColumn(Column):
             target=name,
             dtype=self.dtype,
             description=self.description,
-            nullable=self.nullable,
+            nullable=self._resolve_nullable(getattr(schema, "nullable", None)),
             checks=tuple(self.checks or ()),
             source=source,
             schema=schema,

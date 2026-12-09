@@ -61,6 +61,10 @@ class BaseConfig(BaseModelConfig):
     #: ``Field(on_missing=...)``.
     on_missing_columns: str | None = None
 
+    #: default ``nullable`` for columns and index levels that don't set it.
+    #: Supported by the pandas and polars backends.
+    nullable: bool | None = None
+
     #: data format before validation. This option only applies to
     #: schemas used in the context of the pandera type constructor
     #: ``pa.typing.DataFrame[Schema](data)``. If None, assumes a data structure

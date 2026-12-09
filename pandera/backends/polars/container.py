@@ -380,6 +380,7 @@ class DataFrameSchemaBackend(PolarsSchemaBackend):
                 # disable coercion at the schema component level since the
                 # dataframe-level schema already coerced it.
                 col.coerce = False  # type: ignore
+                col.nullable = col._resolve_nullable(schema.nullable)
                 # If this component is a regex selector that would also match
                 # any explicit (non-regex) column, expand it into one
                 # non-regex component per non-explicit match so explicit
@@ -502,7 +503,8 @@ class DataFrameSchemaBackend(PolarsSchemaBackend):
         # Absent columns are required to have a default value or be nullable
         for col_name in column_info.absent_column_names:
             col_schema = schema.columns[col_name]
-            if col_schema.default is None and not col_schema.nullable:
+            nullable = col_schema._resolve_nullable(schema.nullable)
+            if col_schema.default is None and not nullable:
                 raise SchemaError(
                     schema=schema,
                     data=check_obj,

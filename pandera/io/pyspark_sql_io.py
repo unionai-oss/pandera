@@ -278,6 +278,7 @@ def deserialize_schema(serialized_schema):
         ),
         title=serialized_schema.get("title", None),
         description=serialized_schema.get("description", None),
+        nullable=serialized_schema.get("nullable", None),
     )
 
 

@@ -8,7 +8,11 @@ import warnings
 from typing import Any, Literal
 
 from pandera.api.checks import Check
-from pandera.io._minimal import COLUMN_DEFAULTS, DF_SCHEMA_DEFAULTS
+from pandera.io._minimal import (
+    COLUMN_DEFAULTS,
+    DF_SCHEMA_DEFAULTS,
+    serialized_nullable,
+)
 
 BackendId = Literal["pandas", "polars", "ibis", "pyspark"]
 
@@ -151,7 +155,11 @@ def _field_kwarg_for_check(check: Check) -> tuple[str, str] | None:
 
 
 def _format_field_from_column(
-    column: Any, *, minimal: bool, alias: str | None = None
+    column: Any,
+    *,
+    minimal: bool,
+    alias: str | None = None,
+    schema: Any = None,
 ) -> str:
     """``Field(...)`` string for a schema column, or empty if defaults only."""
     parts: list[str] = []
@@ -187,6 +195,10 @@ def _format_field_from_column(
             continue
         val = getattr(column, attr)
         default = COLUMN_DEFAULTS.get(attr)
+        if attr == "nullable":
+            val, default = serialized_nullable(column, schema)
+            if val is None:
+                continue
         if minimal and default is not None and val == default:
             continue
         if val is None and attr in ("title", "description"):
@@ -252,7 +264,7 @@ def to_dataframe_model_script(
         # attribute names; emit a safe attribute name plus ``alias``.
         attr_name, alias = _attribute_name_and_alias(col_name)
         field_s = _format_field_from_column(
-            column, minimal=minimal, alias=alias
+            column, minimal=minimal, alias=alias, schema=dataframe_schema
         )
         if field_s:
             col_lines.append(f"    {attr_name}: {ann} = {field_s}")

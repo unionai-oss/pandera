@@ -165,3 +165,43 @@ def test_polars_unsortable_set_statistic_survives_serialization(fmt):
 
     (check,) = loaded.columns["a"].checks
     assert check.statistics == {"values": frozenset({1, "x"})}
+
+
+@pytest.mark.parametrize("fmt", ["yaml", "json", "script", "model"])
+@pytest.mark.parametrize("minimal", [True, False])
+def test_polars_roundtrip_preserves_schema_nullable(fmt, minimal):
+    """The schema-wide nullable default and explicit columns survive io."""
+    from pandera.io import polars_io
+
+    schema = pa.DataFrameSchema(
+        {
+            "a": pa.Column(pl.Float64),
+            "b": pa.Column(pl.Float64, nullable=False),
+        },
+        nullable=True,
+    )
+    if fmt == "yaml":
+        restored = polars_io.from_yaml(
+            polars_io.to_yaml(schema, minimal=minimal)
+        )
+    elif fmt == "json":
+        restored = polars_io.from_json(
+            polars_io.to_json(schema, minimal=minimal)
+        )
+    else:
+        ns: dict = {"__builtins__": __builtins__}
+        script = polars_io.to_script(schema, minimal=minimal, script_type=fmt)
+        exec(script, ns)  # pylint: disable=exec-used
+        restored = (
+            ns["GeneratedModel"].to_schema()
+            if fmt == "model"
+            else ns["schema"]
+        )
+
+    assert restored.nullable is True
+    if fmt != "model":
+        assert restored == schema
+    df = pl.DataFrame({"a": [1.0, None], "b": [1.0, 2.0]})
+    restored.validate(df)
+    with pytest.raises(SchemaError, match="non-nullable column 'b'"):
+        restored.validate(df.with_columns(b=pl.lit(None, dtype=pl.Float64)))

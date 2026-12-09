@@ -6,7 +6,12 @@ import pytest
 
 import pandera.pyarrow as pa
 from pandera.config import ValidationDepth, config_context
-from pandera.errors import SchemaError, SchemaErrors, SchemaWarning
+from pandera.errors import (
+    SchemaError,
+    SchemaErrors,
+    SchemaInitError,
+    SchemaWarning,
+)
 
 
 @pytest.fixture
@@ -272,3 +277,12 @@ def test_nested_column_drop_invalid_rows():
     validated = schema.validate(table, lazy=True)
     assert validated.column("numbers").to_pylist() == [3, 4, 5, 6]
     assert validated.column("letters").to_pylist() == ["a", "a", "a", "a"]
+
+
+@pytest.mark.parametrize("nullable", [True, False])
+def test_schema_nullable_not_supported(nullable):
+    """The schema-wide nullable default is rejected, not ignored."""
+    with pytest.raises(
+        SchemaInitError, match="not supported by the pyarrow backend"
+    ):
+        pa.DataFrameSchema({"a": pa.Column(float)}, nullable=nullable)

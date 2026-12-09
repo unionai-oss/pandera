@@ -64,6 +64,7 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
         description: str | None = None,
         metadata: dict | None = None,
         drop_invalid_rows: bool = False,
+        nullable: bool | None = None,
     ) -> None:
         """Library-agnostic base class for DataFrameSchema definitions.
 
@@ -108,6 +109,8 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
         :param description: An arbitrary textual description of the schema.
         :param metadata: An optional key-value data.
         :param drop_invalid_rows: if True, drop invalid rows on validation.
+        :param nullable: Default ``nullable`` for columns and index levels
+            that don't set it. Supported by the pandas and polars backends.
 
         :raises SchemaInitError: if impossible to build schema from parameters
 
@@ -187,6 +190,7 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
         self.add_missing_columns = add_missing_columns
         self.on_missing_columns = on_missing_columns
         self.drop_invalid_rows = drop_invalid_rows
+        self.nullable = nullable
 
         self.metadata = metadata
 
@@ -202,6 +206,19 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
                 "on_missing_columns must be one of "
                 f"{(None, *ON_MISSING_ACTIONS)}, got "
                 f"{self.on_missing_columns!r}."
+            )
+        if self.nullable is not None and not isinstance(self.nullable, bool):
+            raise errors.SchemaInitError(
+                f"nullable must be None, True or False, got {self.nullable!r}."
+            )
+
+    def _check_nullable_supported(self, backend: str) -> None:
+        """Raise if a schema-wide ``nullable`` is set on ``backend``."""
+        if self.nullable is not None:
+            raise errors.SchemaInitError(
+                "Schema-wide nullable (Config.nullable for models) is not "
+                f"supported by the {backend} backend; set nullable on each "
+                "column instead."
             )
 
     def infer_columns(self, column_names: list) -> list:
@@ -372,7 +389,8 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
             f"title={self.title}, "
             f"description={self.description}, "
             f"metadata={self.metadata}, "
-            f"drop_invalid_rows={self.drop_invalid_rows}"
+            f"drop_invalid_rows={self.drop_invalid_rows}, "
+            f"nullable={self.nullable}"
             ")>"
         )
 
@@ -433,7 +451,8 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
             f"{indent}unique_column_names={self.unique_column_names},\n"
             f"{indent}metadata={self.metadata}, \n"
             f"{indent}add_missing_columns={self.add_missing_columns},\n"
-            f"{indent}on_missing_columns={self.on_missing_columns}\n"
+            f"{indent}on_missing_columns={self.on_missing_columns},\n"
+            f"{indent}nullable={self.nullable}\n"
             ")>"
         )
 
@@ -441,7 +460,25 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
         if not isinstance(other, type(self)):
             return NotImplemented
 
-        return self.__dict__ == other.__dict__
+        def _compare_dict(schema):
+            # compare components with the schema's ``nullable`` applied
+            state = dict(schema.__dict__)
+            state["columns"] = {
+                name: col._with_schema_nullable(schema.nullable)
+                for name, col in schema.columns.items()
+            }
+            if schema.index is not None:
+                state["index"] = schema.index._with_schema_nullable(
+                    schema.nullable
+                )
+            return state
+
+        return _compare_dict(self) == _compare_dict(other)
+
+    def __setstate__(self, state):
+        # pickles from before the ``nullable`` option
+        state.setdefault("nullable", None)
+        super().__setstate__(state)
 
     if PYDANTIC_V2:
 
@@ -514,7 +551,8 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
             unique_column_names=False,
             metadata=None,
             add_missing_columns=False,
-            on_missing_columns=None
+            on_missing_columns=None,
+            nullable=None
         )>
 
         .. seealso:: :func:`remove_columns`
@@ -569,7 +607,8 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
             unique_column_names=False,
             metadata=None,
             add_missing_columns=False,
-            on_missing_columns=None
+            on_missing_columns=None,
+            nullable=None
         )>
 
         .. seealso:: :func:`add_columns`
@@ -635,7 +674,8 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
             unique_column_names=False,
             metadata=None,
             add_missing_columns=False,
-            on_missing_columns=None
+            on_missing_columns=None,
+            nullable=None
         )>
 
         .. seealso:: :func:`rename_columns`
@@ -705,7 +745,8 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
             unique_column_names=False,
             metadata=None,
             add_missing_columns=False,
-            on_missing_columns=None
+            on_missing_columns=None,
+            nullable=None
         )>
 
         """
@@ -791,7 +832,8 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
             unique_column_names=False,
             metadata=None,
             add_missing_columns=False,
-            on_missing_columns=None
+            on_missing_columns=None,
+            nullable=None
         )>
 
         .. seealso:: :func:`update_column`
@@ -992,7 +1034,8 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
             unique_column_names=False,
             metadata=None,
             add_missing_columns=False,
-            on_missing_columns=None
+            on_missing_columns=None,
+            nullable=None
         )>
 
         .. note:: If an index is present in the schema, it will also be
@@ -1060,7 +1103,8 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
             unique_column_names=False,
             metadata=None,
             add_missing_columns=False,
-            on_missing_columns=None
+            on_missing_columns=None,
+            nullable=None
         )>
 
         If you have an existing index in your schema, and you would like to
@@ -1100,7 +1144,8 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
             unique_column_names=False,
             metadata=None,
             add_missing_columns=False,
-            on_missing_columns=None
+            on_missing_columns=None,
+            nullable=None
         )>
 
         .. seealso:: :func:`reset_index`
@@ -1142,7 +1187,7 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
                     dtype=new_schema.columns[col].dtype,
                     name=col,
                     checks=new_schema.columns[col].checks,
-                    nullable=new_schema.columns[col].nullable,
+                    nullable=new_schema.columns[col]._nullable,
                     unique=new_schema.columns[col].unique,
                     coerce=new_schema.columns[col].coerce,
                     title=new_schema.columns[col].title,
@@ -1207,7 +1252,8 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
             unique_column_names=False,
             metadata=None,
             add_missing_columns=False,
-            on_missing_columns=None
+            on_missing_columns=None,
+            nullable=None
         )>
 
         This reclassifies an index (or indices) as a column (or columns).
@@ -1241,7 +1287,8 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
             unique_column_names=False,
             metadata=None,
             add_missing_columns=False,
-            on_missing_columns=None
+            on_missing_columns=None,
+            nullable=None
         )>
 
         .. seealso:: :func:`set_index`
@@ -1298,7 +1345,7 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
                     ].checks,
                     nullable=new_index.columns[
                         list(new_index.columns)[0]
-                    ].nullable,
+                    ]._nullable,
                     unique=new_index.columns[
                         list(new_index.columns)[0]
                     ].unique,
@@ -1330,7 +1377,7 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
                         dtype=v.dtype,
                         parsers=v.parsers,
                         checks=v.checks,
-                        nullable=v.nullable,
+                        nullable=v._nullable,
                         unique=v.unique,
                         coerce=v.coerce,
                         name=v.name,

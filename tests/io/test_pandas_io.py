@@ -3257,3 +3257,78 @@ def test_unsortable_set_statistic_survives_serialization(
     loaded = deserialize(serialize(schema))
     (check,) = loaded.columns["a"].checks
     assert check.statistics == {"values": frozenset({1, "x"})}
+
+
+@pytest.mark.skipif(
+    SKIP_YAML_TESTS,
+    reason="pyyaml >= 5.1.0 required",
+)
+@pytest.mark.parametrize("fmt", ["yaml", "json", "script", "model"])
+@pytest.mark.parametrize("minimal", [True, False])
+def test_roundtrip_preserves_schema_nullable(fmt, minimal):
+    """The schema-wide nullable default and explicit columns survive io."""
+    schema = DataFrameSchema(
+        {
+            "a": pandera.Column(float),
+            "b": pandera.Column(float, nullable=False),
+        },
+        nullable=True,
+    )
+    if fmt == "yaml":
+        restored = io.from_yaml(io.to_yaml(schema, minimal=minimal))
+    elif fmt == "json":
+        restored = io.from_json(io.to_json(schema, minimal=minimal))
+    else:
+        ns: dict = {"__builtins__": __builtins__}
+        script = io.to_script(schema, minimal=minimal, script_type=fmt)
+        exec(script, ns)  # pylint: disable=exec-used
+        restored = (
+            ns["GeneratedModel"].to_schema()
+            if fmt == "model"
+            else ns["schema"]
+        )
+
+    assert restored.nullable is True
+    df = pd.DataFrame({"a": [1.0, np.nan], "b": [1.0, 2.0]})
+    restored.validate(df)
+    with pytest.raises(SchemaError, match="non-nullable series 'b'"):
+        restored.validate(df.assign(b=[1.0, np.nan]))
+
+
+@pytest.mark.skipif(
+    SKIP_YAML_TESTS,
+    reason="pyyaml >= 5.1.0 required",
+)
+@pytest.mark.parametrize("fmt", ["yaml", "json", "script"])
+@pytest.mark.parametrize("minimal", [True, False])
+@pytest.mark.parametrize("multi", [False, True])
+def test_roundtrip_preserves_index_nullable(fmt, minimal, multi):
+    """Index levels keep an unset nullable so they still inherit it."""
+    levels = [
+        pandera.Index(float, name="i"),
+        pandera.Index(float, name="j", nullable=False),
+    ]
+    schema = DataFrameSchema(
+        {"a": pandera.Column(float)},
+        index=pandera.MultiIndex(levels) if multi else levels[0],
+        nullable=True,
+    )
+    if fmt == "yaml":
+        restored = io.from_yaml(io.to_yaml(schema, minimal=minimal))
+    elif fmt == "json":
+        restored = io.from_json(io.to_json(schema, minimal=minimal))
+    else:
+        ns: dict = {"__builtins__": __builtins__}
+        script = io.to_script(schema, minimal=minimal)
+        exec(script, ns)  # pylint: disable=exec-used
+        restored = ns["schema"]
+
+    assert restored == schema
+    index = pd.MultiIndex.from_arrays(
+        [[0.0, np.nan], [0.0, 1.0]], names=["i", "j"]
+    )
+    df = pd.DataFrame({"a": [1.0, 2.0]}, index=index)
+    restored.validate(df if multi else df.droplevel("j"))
+    if multi:
+        with pytest.raises(SchemaError, match="non-nullable"):
+            restored.validate(df.swaplevel().rename_axis(["i", "j"]))

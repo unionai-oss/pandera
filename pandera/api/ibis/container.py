@@ -110,6 +110,7 @@ class DataFrameSchema(_DataFrameSchema[ibis.Table]):
 
     def _validate_attributes(self):
         super()._validate_attributes()
+        self._check_nullable_supported("ibis")
 
         if self.unique_column_names:
             warnings.warn(
