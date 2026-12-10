@@ -3,6 +3,7 @@
 import functools
 import io
 from collections.abc import Mapping, Sequence
+from copy import deepcopy
 from typing import (  # type: ignore[attr-defined]
     TYPE_CHECKING,
     Any,
@@ -182,6 +183,11 @@ class DataFrame(DataFrameBase, pd.DataFrame, Generic[T]):
 
     *new in 0.5.0*
     """
+
+    def __init__(self, data: Any = None, *args: Any, **kwargs: Any) -> None:
+        super().__init__(data, *args, **kwargs)
+        if isinstance(data, pd.DataFrame):
+            self.attrs = deepcopy(data.attrs)
 
     def __class_getitem__(cls, item):
         """Define this to override the patch that pyspark.pandas performs on pandas.
