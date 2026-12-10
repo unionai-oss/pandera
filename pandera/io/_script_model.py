@@ -259,7 +259,7 @@ def to_dataframe_model_script(
     name = class_name or (
         dataframe_schema.name if dataframe_schema.name else "GeneratedModel"
     )
-    if not name.isidentifier():
+    if not name.isidentifier() or keyword.iskeyword(name):
         name = "GeneratedModel"
 
     col_lines: list[str] = []
