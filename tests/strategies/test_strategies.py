@@ -893,7 +893,6 @@ def test_dataframe_strategy_undefined_check_strategy(
     schema(example)
 
 
-@pytest.mark.xfail(reason="https://github.com/unionai-oss/pandera/issues/1220")
 @pytest.mark.parametrize("register_check", [True, False])
 @hypothesis.given(st.data())
 def test_defined_check_strategy(

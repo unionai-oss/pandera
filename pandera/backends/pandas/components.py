@@ -149,9 +149,13 @@ class ColumnBackend(ArraySchemaBackend):
             else:
                 if getattr(schema, "drop_invalid_rows", False):
                     # replace the check_obj with the validated
-                    check_obj = validate_column(
+                    validated_obj = validate_column(
                         check_obj, column_name, return_check_obj=True
                     )
+                    if validated_obj is None:
+                        # the errors were collected instead of dropping rows
+                        continue
+                    check_obj = validated_obj
 
                 validated_column = validate_column(
                     check_obj,
