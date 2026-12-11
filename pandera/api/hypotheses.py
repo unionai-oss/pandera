@@ -149,6 +149,15 @@ class Hypothesis(Check):
                 f"The relationship {relationship} isn't a built in method"
             )
 
+        # Alpha is a significance level, i.e. a probability. Outside
+        # (0, 1) the comparison against the p-value is decided before
+        # any data is seen: alpha=-1 passes an "equal" test and
+        # alpha=2 or NaN fails it, whatever the samples look like.
+        if alpha is not None and not 0 < alpha < 1:
+            raise errors.SchemaInitError(
+                f"alpha must be between 0 and 1, got {alpha}"
+            )
+
         check_kwargs = test_kwargs if test_kwargs is not None else check_kwargs
         self.test = test
         self.relationship = relationship
