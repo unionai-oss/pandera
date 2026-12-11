@@ -1,6 +1,7 @@
 """Validation backend for polars DataFrameSchema."""
 
 import copy
+import re
 import traceback
 import warnings
 from collections.abc import Callable
@@ -9,6 +10,7 @@ from typing import Any, Optional
 import polars as pl
 
 from pandera.api.base.error_handler import ErrorHandler, get_error_category
+from pandera.api.parsers import compile_column_parsers
 from pandera.api.polars.container import DataFrameSchema
 from pandera.api.polars.types import PolarsData, PolarsFrame
 from pandera.backends.base import ColumnInfo, CoreCheckResult
@@ -32,6 +34,11 @@ def _to_lazy(df: PolarsFrame) -> pl.LazyFrame:
         return df
 
 
+def get_lazyframe_column_names(df: PolarsFrame) -> list[str]:
+    """Return the column names of a polars DataFrame or LazyFrame."""
+    return df.collect_schema().names()
+
+
 def _to_frame_kind(lf: pl.LazyFrame, kind: type[PolarsFrame]) -> PolarsFrame:
     if issubclass(kind, pl.DataFrame):
         return lf.collect()
@@ -53,30 +60,27 @@ class DataFrameSchemaBackend(PolarsSchemaBackend):
         inplace: bool = False,
     ) -> PolarsFrame:
         return_type = type(check_obj)
-        check_lf = _to_lazy(check_obj)  # parsers only accept lazyframe
+        check_lf = _to_lazy(check_obj)
 
         if inplace:
-            warnings.warn("setting inplace=True will have no effect.")
+            warnings.warn(
+                "setting inplace=True will have no effect.",
+                stacklevel=2,
+            )
 
         error_handler = ErrorHandler(lazy)
+
+        # Run user-defined parsers (schema-level ``parsers`` and
+        # ``ParsedColumn``/``ParsedField`` derivations) before column
+        # presence is checked, so derived columns satisfy the schema. Parsers
+        # operate on the materialized frame: they are inherently eager.
+        check_lf = self.run_parsers(check_lf, schema)
 
         column_info = self.collect_column_info(check_lf, schema)
 
         if getattr(schema, "drop_invalid_rows", False) and not lazy:
             raise SchemaDefinitionError(
                 "When drop_invalid_rows is True, lazy must be set to True."
-            )
-
-        # User-defined parsers are not supported by the polars backend yet:
-        # neither the model builder nor this backend wires them up. Fail
-        # loudly instead of validating un-transformed data (#2472).
-        declared_parsers = list(getattr(schema, "parsers", None) or [])
-        for component in (getattr(schema, "columns", {}) or {}).values():
-            declared_parsers.extend(getattr(component, "parsers", None) or [])
-        if declared_parsers:
-            raise NotImplementedError(
-                "user-defined parsers are not supported by the polars "
-                "backend (see issue #2472)"
             )
 
         core_parsers: list[tuple[Callable[..., Any], tuple[Any, ...]]] = [
@@ -97,6 +101,10 @@ class DataFrameSchemaBackend(PolarsSchemaBackend):
                 )
             except SchemaErrors as exc:
                 error_handler.collect_errors(exc.schema_errors)
+                if parser == self.coerce_dtype:
+                    # continue with the columns that could be coerced, so
+                    # they aren't reported as having the wrong dtype
+                    check_lf = _to_lazy(exc.data)
 
         # collect schema components
         components = self.collect_schema_components(
@@ -114,6 +122,7 @@ class DataFrameSchemaBackend(PolarsSchemaBackend):
         )
         # all checks after subsampling are run on lazyframe
         sample_lf = _to_lazy(sample)
+        is_subsampled = sample is not check_obj_parsed
 
         core_checks = [
             (self.check_column_presence, (check_lf, schema, column_info)),
@@ -154,16 +163,6 @@ class DataFrameSchemaBackend(PolarsSchemaBackend):
                     original_exc=result.original_exc,
                 )
 
-        # Propagate nested Column drop_invalid_rows to the container output
-        # (non-mutating). Skipped under head/tail/sample subsampling because a
-        # dropped subsample cannot be mapped back onto the full frame (matching
-        # the pandas backend).
-        if sample is check_obj_parsed:
-            check_lf = self._apply_nested_drop_invalid_rows(
-                check_lf, components, lazy
-            )
-            check_obj_parsed = _to_frame_kind(check_lf, return_type)
-
         if error_handler.collected_errors:
             if getattr(schema, "drop_invalid_rows", False):
                 check_obj_parsed = self.drop_invalid_rows(
@@ -175,6 +174,18 @@ class DataFrameSchemaBackend(PolarsSchemaBackend):
                     schema_errors=error_handler.schema_errors,
                     data=check_obj_parsed,
                 )
+
+        # Propagate nested Column drop_invalid_rows to the container output
+        # (non-mutating). Skipped under head/tail/sample subsampling because a
+        # dropped subsample cannot be mapped back onto the full frame (matching
+        # the pandas backend).
+        if not is_subsampled and any(
+            getattr(c, "drop_invalid_rows", False) for c in components
+        ):
+            check_lf = self._apply_nested_drop_invalid_rows(
+                _to_lazy(check_obj_parsed), components, lazy
+            )
+            check_obj_parsed = _to_frame_kind(check_lf, return_type)
 
         return check_obj_parsed
 
@@ -284,6 +295,7 @@ class DataFrameSchemaBackend(PolarsSchemaBackend):
 
     def collect_column_info(self, check_obj: pl.LazyFrame, schema):
         """Collect column metadata for the dataframe."""
+        frame_column_names = check_obj.collect_schema().names()
         column_names: list[Any] = []
         absent_column_names: list[Any] = []
         regex_match_patterns: list[Any] = []
@@ -291,7 +303,7 @@ class DataFrameSchemaBackend(PolarsSchemaBackend):
         for col_name, col_schema in schema.columns.items():
             if (
                 not col_schema.regex
-                and col_name not in check_obj.collect_schema().names()
+                and col_name not in frame_column_names
                 and col_schema.required
             ):
                 absent_column_names.append(col_name)
@@ -306,11 +318,11 @@ class DataFrameSchemaBackend(PolarsSchemaBackend):
                     regex_match_patterns.append(col_schema.selector)
                 except SchemaError:
                     pass
-            elif col_name in check_obj.collect_schema().names():
+            elif col_name in frame_column_names:
                 column_names.append(col_name)
 
         # drop adjacent duplicated column names
-        destuttered_column_names = [*check_obj.collect_schema().names()]
+        destuttered_column_names = [*frame_column_names]
 
         return ColumnInfo(
             sorted_column_names=dict.fromkeys(column_names),
@@ -351,6 +363,13 @@ class DataFrameSchemaBackend(PolarsSchemaBackend):
                 columns[col_name] = Column(schema.dtype, name=str(col_name))
 
         schema_components = []
+        # Names of explicit (non-regex) columns in this schema. A regex
+        # ``alias=...`` field must not also govern these columns (issue #2343).
+        explicit_column_names = {
+            name
+            for name, c in columns.items()
+            if not getattr(c, "regex", False)
+        }
         for col_name, col in columns.items():
             if (
                 col.required  # type: ignore
@@ -368,6 +387,51 @@ class DataFrameSchemaBackend(PolarsSchemaBackend):
                 # disable coercion at the schema component level since the
                 # dataframe-level schema already coerced it.
                 col.coerce = False  # type: ignore
+                # If this component is a regex selector that would also match
+                # any explicit (non-regex) column, expand it into one
+                # non-regex component per non-explicit match so explicit
+                # columns are left to their own schema (issue #2343).
+                if getattr(col, "regex", False) and explicit_column_names:
+                    all_matched_names = [
+                        name
+                        for name in get_lazyframe_column_names(check_obj)
+                        if re.fullmatch(col.name or "", name)
+                    ]
+                    matched_names = [
+                        name
+                        for name in all_matched_names
+                        if name not in explicit_column_names
+                    ]
+                    if matched_names:
+                        col.regex = False
+                        col.name = matched_names[0]
+                        for extra_name in matched_names[1:]:
+                            extra = copy.deepcopy(col)
+                            extra.name = extra_name
+                            schema_components.append(extra)
+                    elif all_matched_names:
+                        # All regex matches were explicit columns, so there is
+                        # nothing left for this component to govern. Mirror
+                        # the required/optional no-match semantics of the
+                        # component path.
+                        if col.required:
+                            raise SchemaError(
+                                schema=col,
+                                data=check_obj,
+                                message=(
+                                    f"Column regex name='{col.name}' did not "
+                                    "match any non-explicit columns in the "
+                                    "dataframe."
+                                ),
+                                failure_cases=get_lazyframe_column_names(
+                                    check_obj
+                                ),
+                                check=f"no_regex_column_match('{col.name}')",
+                                reason_code=(
+                                    SchemaErrorReason.INVALID_COLUMN_NAME
+                                ),
+                            )
+                        continue
                 schema_components.append(col)
 
         return schema_components
@@ -375,6 +439,57 @@ class DataFrameSchemaBackend(PolarsSchemaBackend):
     ###########
     # Parsers #
     ###########
+
+    def run_parsers(
+        self, check_lf: pl.LazyFrame, schema: DataFrameSchema
+    ) -> pl.LazyFrame:
+        """Run user-defined parsers on the frame.
+
+        Two kinds of parser are collected: derivation parsers -- schema-level
+        ``parsers`` plus ``ParsedColumn``/``ParsedField`` derivations -- and a
+        column's own field-level ``parsers`` (from ``Column(parsers=...)`` or
+        a ``@parser`` decorator). Parsers are inherently eager -- a derived
+        column's values are computed from the concrete source columns, and a
+        decision parser asks a model per row -- so the frame is materialized
+        for the parse step and then re-lazified so the rest of validation runs
+        as usual.
+        """
+        compiled = compile_column_parsers(schema)
+        field_parsers = [
+            (name, parser)
+            for name, column in (getattr(schema, "columns", {}) or {}).items()
+            for parser in (getattr(column, "parsers", None) or [])
+        ]
+        if not compiled and not field_parsers:
+            return check_lf
+
+        eager = (
+            check_lf.collect()
+            if isinstance(check_lf, pl.LazyFrame)
+            else check_lf
+        )
+        out = eager
+
+        for parser in compiled:
+            result = parser(out)
+            out = result.parser_output  # type: ignore[assignment]
+
+        for name, parser in field_parsers:
+            # A field parser transforms the values of its own column.
+            # Skip it when the column is absent: an optional column has
+            # nothing to parse, and a required column is reported by the
+            # column-presence check instead of failing here with a raw
+            # ColumnNotFoundError (see issue #2700). Derivation parsers
+            # above are unaffected, they can create columns.
+            if name not in out.columns:
+                continue
+            result = parser(out, name)
+            output = result.parser_output
+            if isinstance(output, pl.Series):
+                out = out.with_columns(output.alias(name))
+            elif isinstance(output, pl.DataFrame):
+                out = output
+        return out if isinstance(out, pl.LazyFrame) else out.lazy()
 
     def add_missing_columns(
         self,
@@ -514,6 +629,8 @@ class DataFrameSchemaBackend(PolarsSchemaBackend):
         try:
             check_lf = self._coerce_dtype_helper(check_lf, schema)
         except SchemaErrors as err:
+            # keep the columns that could be coerced
+            check_lf = err.data
             for schema_error in err.schema_errors:
                 error_handler.collect_error(
                     get_error_category(
@@ -569,65 +686,85 @@ class DataFrameSchemaBackend(PolarsSchemaBackend):
 
         lf_columns = obj.collect_schema().names()
 
-        try:
-            if schema.dtype is not None:
-                obj = getattr(schema.dtype, coerce_fn)(obj)
-            else:
-                for col_schema in schema.columns.values():
-                    if (
-                        not col_schema.required
-                        and col_schema.name not in lf_columns
-                    ):
-                        continue
+        # Names of explicit (non-regex) columns in this schema. A regex
+        # ``alias=...`` field must not coerce these columns (issue #2343).
+        explicit_column_names = {
+            name
+            for name, c in schema.columns.items()
+            if not getattr(c, "regex", False)
+        }
 
-                    if schema.coerce or col_schema.coerce:
-                        if getattr(col_schema, "regex", False):
-                            # Coerce each regex-matched column individually so
-                            # a coercion failure reports the concrete column
-                            # name instead of the regex pattern (issue #2363,
-                            # mirroring the check path fixed in #2221).
-                            matched_columns = (
+        def _collect_coercion_error(exc, error_schema, dtype, key):
+            if isinstance(exc, ParserError):
+                message = exc.args[0]
+                failure_cases = exc.failure_cases
+                check_output = exc.parser_output
+            else:
+                message = (
+                    f"Error while coercing '{key}' to type {dtype}: {exc}"
+                )
+                failure_cases = None
+                check_output = None
+            error_handler.collect_error(
+                get_error_category(SchemaErrorReason.DATATYPE_COERCION),
+                SchemaErrorReason.DATATYPE_COERCION,
+                SchemaError(
+                    schema=error_schema,
+                    data=obj,
+                    message=message,
+                    check=f"coerce_dtype('{dtype}')",
+                    reason_code=SchemaErrorReason.DATATYPE_COERCION,
+                    failure_cases=failure_cases,
+                    check_output=check_output,
+                ),
+            )
+
+        def _coerce(dtype, data, error_schema, key):
+            # Coerce one column at a time and keep going on failure, so that
+            # lazy validation reports the coercion errors of every column.
+            nonlocal obj
+            try:
+                obj = getattr(dtype, coerce_fn)(data)
+            except (ParserError, pl.exceptions.ComputeError) as exc:
+                _collect_coercion_error(exc, error_schema, dtype, key)
+
+        if schema.dtype is not None:
+            _coerce(schema.dtype, obj, schema, schema.name)
+        else:
+            for col_schema in schema.columns.values():
+                if (
+                    not col_schema.required
+                    and col_schema.name not in lf_columns
+                ):
+                    continue
+
+                if schema.coerce or col_schema.coerce:
+                    if getattr(col_schema, "regex", False):
+                        # Coerce each regex-matched column individually so
+                        # a coercion failure reports the concrete column
+                        # name instead of the regex pattern (issue #2363,
+                        # mirroring the check path fixed in #2221).
+                        matched_columns = [
+                            name
+                            for name in get_lazyframe_column_names(
                                 obj.select(pl.col(col_schema.selector))
-                                .collect_schema()
-                                .names()
                             )
-                            for matched_column in matched_columns:
-                                obj = getattr(col_schema.dtype, coerce_fn)(
-                                    PolarsData(obj, matched_column)
-                                )
-                        else:
-                            obj = getattr(col_schema.dtype, coerce_fn)(
-                                PolarsData(obj, col_schema.selector)
+                            if name not in explicit_column_names
+                        ]
+                        for matched_column in matched_columns:
+                            _coerce(
+                                col_schema.dtype,
+                                PolarsData(obj, matched_column),
+                                copy.copy(col_schema).set_name(matched_column),
+                                matched_column,
                             )
-        except ParserError as exc:
-            error_handler.collect_error(
-                get_error_category(SchemaErrorReason.DATATYPE_COERCION),
-                SchemaErrorReason.DATATYPE_COERCION,
-                SchemaError(
-                    schema=schema,
-                    data=obj,
-                    message=exc.args[0],
-                    check=f"coerce_dtype('{schema.dtypes}')",
-                    reason_code=SchemaErrorReason.DATATYPE_COERCION,
-                    failure_cases=exc.failure_cases,
-                    check_output=exc.parser_output,
-                ),
-            )
-        except pl.exceptions.ComputeError as exc:
-            error_handler.collect_error(
-                get_error_category(SchemaErrorReason.DATATYPE_COERCION),
-                SchemaErrorReason.DATATYPE_COERCION,
-                SchemaError(
-                    schema=schema,
-                    data=obj,
-                    message=(
-                        f"Error while coercing '{schema.name}' to type "
-                        f"{schema.dtype}: {exc}"
-                    ),
-                    check=f"coerce_dtype('{schema.dtypes}')",
-                    reason_code=SchemaErrorReason.DATATYPE_COERCION,
-                ),
-            )
+                    else:
+                        _coerce(
+                            col_schema.dtype,
+                            PolarsData(obj, col_schema.selector),
+                            col_schema,
+                            col_schema.selector,
+                        )
 
         if error_handler.collected_errors:
             raise SchemaErrors(
@@ -717,7 +854,7 @@ class DataFrameSchemaBackend(PolarsSchemaBackend):
 
         temp_unique: list[list] = (
             [schema.unique]
-            if all(isinstance(x, str) for x in schema.unique)
+            if not any(isinstance(x, list) for x in schema.unique)
             else schema.unique
         )
         check_output = None

@@ -1,5 +1,6 @@
 """Unit tests for io module"""
 
+import datetime as dt
 import platform
 import tempfile
 from io import StringIO
@@ -1143,6 +1144,236 @@ def test_inferred_schema_io():
     SKIP_YAML_TESTS,
     reason="pyyaml >= 5.1.0 required",
 )
+def test_yaml_roundtrip_preserves_column_default():
+    """A column ``default`` must survive a YAML round trip.
+
+    With ``add_missing_columns`` the default is what fills an absent column, so
+    losing it turns a frame that validated into one that raises ``SchemaErrors``
+    after the round trip. The polars and ibis serializers already carry it.
+    """
+    schema = pandera.DataFrameSchema(
+        {"a": pandera.Column(int, default=1), "b": pandera.Column(str)},
+        add_missing_columns=True,
+    )
+
+    restored = pandera.DataFrameSchema.from_yaml(schema.to_yaml())
+
+    assert restored.columns["a"].default == 1
+    assert restored == schema
+
+
+@pytest.mark.skipif(
+    SKIP_YAML_TESTS,
+    reason="pyyaml >= 5.1.0 required",
+)
+def test_yaml_roundtrip_keeps_add_missing_columns_working():
+    """The user-visible consequence: the same frame validates before and after."""
+    schema = pandera.DataFrameSchema(
+        {"a": pandera.Column(int, default=1), "b": pandera.Column(str)},
+        add_missing_columns=True,
+    )
+    missing = pd.DataFrame({"b": ["x"]})
+    schema.validate(missing)
+
+    restored = pandera.DataFrameSchema.from_yaml(schema.to_yaml())
+    restored.validate(missing, lazy=True)
+
+
+@pytest.mark.skipif(
+    SKIP_YAML_TESTS,
+    reason="pyyaml >= 5.1.0 required",
+)
+def test_yaml_roundtrip_without_default_is_unchanged():
+    """Guard: a schema whose columns have no default must serialize as before."""
+    schema = pandera.DataFrameSchema(
+        {"a": pandera.Column(int), "b": pandera.Column(str)},
+        add_missing_columns=True,
+    )
+    serialized = yaml.safe_load(str(schema.to_yaml(minimal=False)))
+
+    restored = pandera.DataFrameSchema.from_yaml(schema.to_yaml())
+
+    assert "default" not in serialized["columns"]["a"]
+    assert restored.columns["a"].default is None
+    assert restored == schema
+
+
+@pytest.mark.skipif(
+    SKIP_YAML_TESTS,
+    reason="pyyaml >= 5.1.0 required",
+)
+@pytest.mark.parametrize("fmt", ["yaml", "json"])
+def test_roundtrip_parametrized_pyarrow_dtypes(fmt):
+    """Parametrized pyarrow dtypes are serialized as string aliases such as
+    "timestamp[us][pyarrow]" and must load back into the same schema."""
+    pyarrow = pytest.importorskip("pyarrow")
+    arrow_dtypes = {
+        "timestamp": pd.ArrowDtype(pyarrow.timestamp("us")),
+        "timestamp_tz": pd.ArrowDtype(pyarrow.timestamp("ns", tz="UTC")),
+        "duration": pd.ArrowDtype(pyarrow.duration("ms")),
+        "time": pd.ArrowDtype(pyarrow.time64("us")),
+    }
+    schema = pandera.DataFrameSchema(
+        {name: pandera.Column(dtype) for name, dtype in arrow_dtypes.items()}
+    )
+    values = {
+        "timestamp": dt.datetime(2026, 1, 1, 12),
+        "timestamp_tz": dt.datetime(2026, 1, 1, 12, tzinfo=dt.timezone.utc),
+        "duration": dt.timedelta(seconds=1.5),
+        "time": dt.time(1, 0),
+    }
+    df = pd.DataFrame(
+        {
+            name: pd.Series([value], dtype=arrow_dtypes[name])
+            for name, value in values.items()
+        }
+    )
+
+    if fmt == "yaml":
+        restored = pandera.DataFrameSchema.from_yaml(schema.to_yaml())
+    else:
+        restored = pandera.DataFrameSchema.from_json(schema.to_json())
+
+    assert restored == schema
+    restored.validate(df)
+
+
+@pytest.mark.skipif(
+    SKIP_YAML_TESTS,
+    reason="pyyaml >= 5.1.0 required",
+)
+def test_yaml_roundtrip_preserves_column_report_duplicates():
+    """A column ``report_duplicates`` must survive a YAML round trip.
+
+    It selects which of a run of duplicates is reported, so losing it silently
+    widens the reported failure cases. The polars and ibis serializers already
+    carry it, and this backend already carries the ``DataFrameSchema``-level
+    setting -- only the per-column one was dropped.
+    """
+    schema = pandera.DataFrameSchema(
+        {
+            "a": pandera.Column(
+                int, unique=True, report_duplicates="exclude_first"
+            )
+        }
+    )
+
+    restored = pandera.DataFrameSchema.from_yaml(schema.to_yaml())
+
+    assert restored.columns["a"].report_duplicates == "exclude_first"
+    assert restored == schema
+
+
+@pytest.mark.skipif(
+    SKIP_YAML_TESTS,
+    reason="pyyaml >= 5.1.0 required",
+)
+def test_yaml_roundtrip_keeps_reported_duplicates_narrow():
+    """The user-visible consequence: the same frame reports the same duplicates."""
+    schema = pandera.DataFrameSchema(
+        {
+            "a": pandera.Column(
+                int, unique=True, report_duplicates="exclude_first"
+            )
+        }
+    )
+    df = pd.DataFrame({"a": [1, 1, 2]})
+
+    restored = pandera.DataFrameSchema.from_yaml(schema.to_yaml())
+
+    with pytest.raises(pandera.errors.SchemaErrors) as before:
+        schema.validate(df, lazy=True)
+    with pytest.raises(pandera.errors.SchemaErrors) as after:
+        restored.validate(df, lazy=True)
+
+    assert before.value.failure_cases["index"].tolist() == [1]
+    assert (
+        after.value.failure_cases["index"].tolist()
+        == before.value.failure_cases["index"].tolist()
+    )
+
+
+@pytest.mark.skipif(
+    SKIP_YAML_TESTS,
+    reason="pyyaml >= 5.1.0 required",
+)
+def test_yaml_roundtrip_without_report_duplicates_is_unchanged():
+    """Guard: a column left at the ``"all"`` default must serialize as before."""
+    schema = pandera.DataFrameSchema(
+        {"a": pandera.Column(int, unique=True), "b": pandera.Column(str)}
+    )
+    serialized = yaml.safe_load(str(schema.to_yaml(minimal=False)))
+
+    restored = pandera.DataFrameSchema.from_yaml(schema.to_yaml())
+
+    assert "report_duplicates" not in serialized["columns"]["a"]
+    assert restored.columns["a"].report_duplicates == "all"
+    assert restored == schema
+
+
+@pytest.mark.skipif(
+    SKIP_YAML_TESTS,
+    reason="pyyaml >= 5.1.0 required",
+)
+def test_yaml_roundtrip_preserves_index_report_duplicates():
+    """``Index`` shares the component serializer, so it is covered too."""
+    schema = pandera.DataFrameSchema(
+        {"a": pandera.Column(int)},
+        index=pandera.Index(
+            int, unique=True, report_duplicates="exclude_last"
+        ),
+    )
+
+    restored = pandera.DataFrameSchema.from_yaml(schema.to_yaml())
+
+    assert restored.index.report_duplicates == "exclude_last"
+    assert restored == schema
+
+
+@pytest.mark.skipif(
+    SKIP_YAML_TESTS,
+    reason="pyyaml >= 5.1.0 required",
+)
+def test_yaml_roundtrip_preserves_index_default():
+    """``Index`` lost ``default`` as well.
+
+    #2528 carried a column ``default`` through the round trip by adding it to
+    the column statistics collector; ``Index`` and ``SeriesSchema`` collect
+    through ``_get_series_base_schema_statistics``, which was not changed, so
+    the same attribute was still dropped for an index.
+    """
+    schema = pandera.DataFrameSchema(
+        {"a": pandera.Column(int)}, index=pandera.Index(int, default=7)
+    )
+
+    restored = pandera.DataFrameSchema.from_yaml(schema.to_yaml())
+
+    assert restored.index.default == 7
+    assert restored == schema
+
+
+@pytest.mark.skipif(
+    SKIP_YAML_TESTS,
+    reason="pyyaml >= 5.1.0 required",
+)
+def test_yaml_roundtrip_without_index_extras_is_unchanged():
+    """Guard: an index left at the defaults must serialize as before."""
+    schema = pandera.DataFrameSchema(
+        {"a": pandera.Column(int)}, index=pandera.Index(int)
+    )
+    serialized = yaml.safe_load(str(schema.to_yaml(minimal=False)))
+
+    restored = pandera.DataFrameSchema.from_yaml(schema.to_yaml())
+
+    assert "default" not in serialized["index"][0]
+    assert "report_duplicates" not in serialized["index"][0]
+    assert restored == schema
+
+
+@pytest.mark.skipif(
+    SKIP_YAML_TESTS,
+    reason="pyyaml >= 5.1.0 required",
+)
 def test_to_yaml():
     """Test that to_yaml writes to yaml string."""
     schema = _create_schema()
@@ -1462,6 +1693,55 @@ def test_io_json_with_multiindex_column_labels():
     assert isinstance(json.loads(serialized)["columns"], list)
     assert restored == schema
     pd.testing.assert_frame_equal(restored.validate(validated), validated)
+
+
+@pytest.mark.parametrize("fmt", ["json", "yaml"])
+@pytest.mark.parametrize("minimal", [True, False])
+@pytest.mark.parametrize(
+    "name",
+    [
+        ("group", "value"),
+        (("group", "sensor"), "value"),
+        ("group", ("sensor", "value")),
+        ((("group", "sensor"), "value"), "reading"),
+    ],
+)
+def test_io_roundtrip_preserves_nested_tuple_column_labels(fmt, minimal, name):
+    schema = pandera.DataFrameSchema({name: pandera.Column(int)})
+    dataframe = pd.DataFrame({name: [1, 2]})
+    schema.validate(dataframe)
+
+    serialized = getattr(schema, f"to_{fmt}")(minimal=minimal)
+    restored = getattr(pandera.DataFrameSchema, f"from_{fmt}")(serialized)
+
+    assert restored == schema
+    pd.testing.assert_frame_equal(restored.validate(dataframe), dataframe)
+
+
+@pytest.mark.parametrize("fmt", ["json", "yaml"])
+@pytest.mark.parametrize("multiindex", [False, True])
+def test_io_roundtrip_preserves_tuple_index_names(fmt, multiindex):
+    name = ("group", "value")
+    if multiindex:
+        index = pandera.MultiIndex(
+            [pandera.Index(int, name=name), pandera.Index(int, name="other")]
+        )
+        data_index = pd.MultiIndex.from_tuples(
+            [(1, 1), (2, 2)], names=[name, "other"]
+        )
+    else:
+        index = pandera.Index(int, name=name)
+        data_index = pd.Index([1, 2], name=name)
+    schema = pandera.DataFrameSchema({"a": pandera.Column(int)}, index=index)
+    dataframe = pd.DataFrame({"a": [1, 2]}, index=data_index)
+    schema.validate(dataframe)
+
+    restored = getattr(pandera.DataFrameSchema, f"from_{fmt}")(
+        getattr(schema, f"to_{fmt}")()
+    )
+
+    assert restored == schema
+    pd.testing.assert_frame_equal(restored.validate(dataframe), dataframe)
 
 
 def test_check_custom_error_json_serialization_roundtrip():
@@ -1884,6 +2164,28 @@ def test_to_script(index):
         assert schema == schema_to_write
 
 
+@pytest.mark.skipif(
+    platform.system() == "Windows",
+    reason="skipping due to issues with opening file names for temp files.",
+)
+def test_to_script_dataframe_level_checks():
+    """Test that dataframe-level checks survive a to_script round trip."""
+    schema_to_write = pandera.DataFrameSchema(
+        {"a": pandera.Column(int)},
+        checks=[pandera.Check.gt(0)],
+    )
+
+    local_dict = {}
+    # pylint: disable=exec-used
+    exec(schema_to_write.to_script(minimal=False), globals(), local_dict)
+    schema = local_dict["schema"]
+
+    assert schema == schema_to_write
+    schema.validate(pd.DataFrame({"a": [1, 2]}))
+    with pytest.raises(pandera.errors.SchemaError):
+        schema.validate(pd.DataFrame({"a": [-1]}))
+
+
 def test_to_script_lambda_check():
     """Test writing DataFrameSchema to a script with lambda check."""
     schema1 = pandera.DataFrameSchema(
@@ -1928,6 +2230,71 @@ def test_to_script_model_roundtrip():
     restored = model_cls.to_schema()
     assert restored.columns["a"].checks is not None
     assert restored.strict is True
+
+
+@pytest.mark.parametrize(
+    "columns",
+    [
+        {"2024 sales": int, "region": str},
+        {"0": int, "a": str},
+        {"": int, "a": str},
+        {"---": int, "a": str},
+        {" sales": int, "a": str},
+        {"_id": int, "a": str},
+        {"Config": int, "a": str},
+        {"a\u00b2": int, "a": str},
+    ],
+)
+def test_to_script_model_non_field_column_labels(columns):
+    """Labels starting with digits/underscores or reserved names survive model script roundtrip."""
+    schema = pandera.DataFrameSchema(
+        {name: pandera.Column(dtype) for name, dtype in columns.items()},
+        strict=True,
+    )
+    script = io.to_script(schema, script_type="model", minimal=True)
+    ns: dict = {"__builtins__": __builtins__}
+    exec(script, ns)
+    restored = ns["GeneratedModel"].to_schema()
+    assert {
+        name: str(col.dtype) for name, col in restored.columns.items()
+    } == {name: str(col.dtype) for name, col in schema.columns.items()}
+    assert restored.strict is True
+
+
+def test_to_script_model_keeps_notin_and_str_affix_checks():
+    """Model scripts keep ``notin``, ``str_endswith`` and ``str_startswith``.
+
+    Regression test for #2663: ``_field_kwarg_for_check`` read the wrong
+    statistic keys for these checks (``allowed_values``/``values`` instead
+    of ``forbidden_values``, ``pattern`` instead of ``string``), so the
+    generated ``Field`` carried ``None`` and the regenerated model lost
+    the check entirely.
+    """
+    schema = pandera.DataFrameSchema(
+        {
+            "code": pandera.Column(
+                str,
+                checks=[
+                    pandera.Check.notin(["banned"]),
+                    pandera.Check.str_endswith("_v2"),
+                    pandera.Check.str_startswith("tmp_"),
+                ],
+            )
+        }
+    )
+    script = io.to_script(schema, script_type="model", minimal=True)
+    assert 'notin=["banned"]' in script
+    assert 'str_endswith="_v2"' in script
+    assert 'str_startswith="tmp_"' in script
+    ns: dict = {"__builtins__": __builtins__}
+    exec(script, ns)
+    restored = ns["GeneratedModel"].to_schema()
+    names = [check.name for check in restored.columns["code"].checks]
+    assert names == ["notin", "str_endswith", "str_startswith"]
+    with pytest.raises(pandera.errors.SchemaError):
+        restored.validate(pd.DataFrame({"code": ["banned"]}))
+    with pytest.raises(pandera.errors.SchemaError):
+        restored.validate(pd.DataFrame({"code": ["tmp_x"]}))
 
 
 def test_to_yaml_lambda_check():
@@ -2065,6 +2432,162 @@ def test_to_yaml_retains_ordered_keyword(is_ordered, test_data, expected):
     else:
         validation_df = schema.validate(pd.DataFrame(data=test_data))
         assert validation_df.equals(expected)
+
+
+_MULTIINDEX_OPTIONS = {
+    "coerce": True,
+    "strict": True,
+    "name": "multi",
+    "ordered": False,
+    "unique": ["int_index0", "int_index1"],
+}
+
+
+def _create_multiindex_options_schema(**options):
+    return pandera.DataFrameSchema(
+        columns={"a": pandera.Column(pandera.Int)},
+        index=pandera.MultiIndex(
+            [
+                pandera.Index(pandera.Int, name="int_index0"),
+                pandera.Index(pandera.Int, name="int_index1"),
+            ],
+            **options,
+        ),
+    )
+
+
+def _roundtrip(schema, fmt, minimal):
+    if fmt == "yaml":
+        return pandera.DataFrameSchema.from_yaml(
+            schema.to_yaml(minimal=minimal)
+        )
+    if fmt == "json":
+        return pandera.DataFrameSchema.from_json(
+            schema.to_json(minimal=minimal)
+        )
+    local_dict = {}
+    # pylint: disable=exec-used
+    exec(schema.to_script(minimal=minimal), globals(), local_dict)
+    return local_dict["schema"]
+
+
+@pytest.mark.parametrize("fmt", ["yaml", "json", "script"])
+@pytest.mark.parametrize("minimal", [True, False])
+def test_io_roundtrip_preserves_multiindex_options(fmt, minimal):
+    """MultiIndex coerce/strict/name/ordered/unique survive a round trip."""
+    schema = _create_multiindex_options_schema(**_MULTIINDEX_OPTIONS)
+    restored = _roundtrip(schema, fmt, minimal)
+    for key, value in _MULTIINDEX_OPTIONS.items():
+        assert getattr(restored.index, key) == value, key
+    assert restored == schema
+
+
+@pytest.mark.parametrize(
+    "fmt",
+    [
+        "json",
+        "script",
+        pytest.param(
+            "yaml",
+            marks=pytest.mark.skipif(
+                SKIP_YAML_TESTS, reason="pyyaml >= 5.1.0 required"
+            ),
+        ),
+    ],
+)
+@pytest.mark.parametrize("minimal", [True, False])
+@pytest.mark.parametrize(
+    "options",
+    [
+        {},
+        {"strict": True},
+        {
+            "coerce": True,
+            "name": "row_index",
+            "ordered": False,
+            "unique": ["id"],
+        },
+    ],
+)
+def test_io_roundtrip_preserves_single_level_multiindex(fmt, minimal, options):
+    """A one-level MultiIndex remains distinct from an ordinary Index."""
+    schema = pandera.DataFrameSchema(
+        {"a": pandera.Column(int)},
+        index=pandera.MultiIndex([pandera.Index(int, name="id")], **options),
+    )
+    frame = pd.DataFrame(
+        {"a": [1, 2]},
+        index=pd.MultiIndex.from_arrays([[3, 4]], names=["id"]),
+    )
+    schema.validate(frame)
+
+    restored = _roundtrip(schema, fmt, minimal)
+
+    assert isinstance(restored.index, pandera.MultiIndex)
+    assert restored == schema
+    pd.testing.assert_frame_equal(restored.validate(frame), frame)
+
+
+def test_io_legacy_single_index_without_multiindex_options():
+    """A one-element legacy index list still represents an ordinary Index."""
+    restored = io.deserialize_schema(
+        {
+            "columns": {"a": {"dtype": "int64"}},
+            "index": [{"dtype": "int64", "name": "id"}],
+        }
+    )
+    assert isinstance(restored.index, pandera.Index)
+    frame = pd.DataFrame({"a": [1]}, index=pd.Index([3], name="id"))
+    pd.testing.assert_frame_equal(restored.validate(frame), frame)
+
+
+@pytest.mark.parametrize("fmt", ["yaml", "json", "script"])
+def test_io_roundtrip_multiindex_strict_still_enforced(fmt):
+    """A strict MultiIndex still rejects extra index levels after reload."""
+    schema = _create_multiindex_options_schema(strict=True)
+    restored = _roundtrip(schema, fmt, minimal=True)
+    df = pd.DataFrame(
+        {"a": [1]},
+        index=pd.MultiIndex.from_tuples(
+            [(1, 2, 3)], names=["int_index0", "int_index1", "extra"]
+        ),
+    )
+    with pytest.raises(pandera_base.errors.SchemaErrors):
+        schema.validate(df, lazy=True)
+    with pytest.raises(pandera_base.errors.SchemaErrors):
+        restored.validate(df, lazy=True)
+
+
+@pytest.mark.parametrize("fmt", ["yaml", "json", "script"])
+def test_io_roundtrip_multiindex_unordered_still_accepted(fmt):
+    """An ordered=False MultiIndex still accepts swapped levels after reload."""
+    schema = _create_multiindex_options_schema(ordered=False)
+    restored = _roundtrip(schema, fmt, minimal=True)
+    df = pd.DataFrame(
+        {"a": [1]},
+        index=pd.MultiIndex.from_tuples(
+            [(2, 1)], names=["int_index1", "int_index0"]
+        ),
+    )
+    schema.validate(df)
+    restored.validate(df)
+
+
+@pytest.mark.skipif(SKIP_YAML_TESTS, reason="pyyaml >= 5.1.0 required")
+def test_multiindex_options_omitted_when_default():
+    """Default MultiIndex options are only written in non-minimal mode, and a
+    single Index never gets a ``multiindex`` key."""
+    schema = _create_schema("multi")
+    assert "multiindex" not in yaml.safe_load(schema.to_yaml(minimal=True))
+    assert yaml.safe_load(schema.to_yaml(minimal=False))["multiindex"] == {
+        "coerce": False,
+        "strict": False,
+        "name": None,
+        "ordered": True,
+        "unique": None,
+    }
+    single = _create_schema("single")
+    assert "multiindex" not in yaml.safe_load(single.to_yaml(minimal=False))
 
 
 def test_serialize_deserialize_custom_datetime_checks():
@@ -2745,3 +3268,155 @@ def test_named_check_survives_to_script():
     script = io.to_script(schema)
     assert "Check.greater_than" in script
     assert 'name="positive"' in script
+
+
+@pytest.mark.skipif(
+    SKIP_YAML_TESTS,
+    reason="pyyaml >= 5.1.0 required",
+)
+@pytest.mark.parametrize(
+    "serialize, deserialize",
+    [
+        [io.to_yaml, io.from_yaml],
+        [io.to_json, io.from_json],
+    ],
+)
+def test_check_title_and_description_survive_serialization(
+    serialize, deserialize
+):
+    """A check's ``title`` and ``description`` are read back on reload."""
+    schema = DataFrameSchema(
+        {
+            "a": pandera.Column(
+                int,
+                checks=[
+                    pandera.Check.gt(
+                        0, title="Positive", description="must be > 0"
+                    )
+                ],
+            )
+        },
+        checks=[
+            pandera.Check.lt(100, title="Small", description="must be < 100")
+        ],
+    )
+    loaded = deserialize(serialize(schema))
+    assert loaded == schema
+
+    (column_check,) = loaded.columns["a"].checks
+    assert column_check.title == "Positive"
+    assert column_check.description == "must be > 0"
+    assert column_check.statistics == {"min_value": 0}
+
+    (dataframe_check,) = loaded.checks
+    assert dataframe_check.title == "Small"
+    assert dataframe_check.description == "must be < 100"
+
+    with pytest.raises(SchemaError):
+        loaded.validate(pd.DataFrame({"a": [-1]}))
+    loaded.validate(pd.DataFrame({"a": [1]}))
+
+
+def test_check_title_and_description_survive_to_script():
+    """``to_script`` writes a check's ``title`` and ``description``."""
+    schema = DataFrameSchema(
+        {
+            "a": pandera.Column(
+                int,
+                checks=[
+                    pandera.Check.gt(
+                        0, title="Positive", description="must be > 0"
+                    )
+                ],
+            )
+        }
+    )
+    script = io.to_script(schema)
+    assert 'title="Positive"' in script
+    assert 'description="must be > 0"' in script
+
+
+@pytest.mark.skipif(
+    SKIP_YAML_TESTS,
+    reason="pyyaml >= 5.1.0 required",
+)
+@pytest.mark.parametrize(
+    "serialize, deserialize",
+    [
+        [io.to_yaml, io.from_yaml],
+        [io.to_json, io.from_json],
+    ],
+)
+@mock.patch("pandera.Check.REGISTERED_CUSTOM_CHECKS", new_callable=dict)
+def test_check_statistic_named_like_option_survives_serialization(
+    _, serialize, deserialize
+):
+    """A custom check statistic called ``title`` stays a statistic."""
+
+    @pa_ext.register_check_method(statistics=["title", "n"])
+    def has_title(pandas_obj, *, title, n):
+        return pandas_obj >= n
+
+    schema = DataFrameSchema(
+        {"a": pandera.Column(int, pandera.Check.has_title(title="x", n=1))}
+    )
+    loaded = deserialize(serialize(schema))
+    assert loaded == schema
+    (check,) = loaded.columns["a"].checks
+    assert check.statistics == {"title": "x", "n": 1}
+    assert check.title is None
+    loaded.validate(pd.DataFrame({"a": [1]}))
+
+
+@pytest.mark.skipif(
+    SKIP_YAML_TESTS,
+    reason="pyyaml >= 5.1.0 required",
+)
+@pytest.mark.parametrize(
+    "serialize, deserialize",
+    [
+        [io.to_yaml, io.from_yaml],
+        [io.to_json, io.from_json],
+    ],
+)
+def test_unique_values_eq_survives_serialization(serialize, deserialize):
+    """``unique_values_eq`` stores a frozenset statistic, which is written
+    out as a sorted list and read back as the same check."""
+    schema = DataFrameSchema(
+        {
+            "a": pandera.Column(
+                int, checks=[pandera.Check.unique_values_eq([3, 1, 2])]
+            )
+        }
+    )
+    loaded = deserialize(serialize(schema))
+    assert loaded == schema
+    (check,) = loaded.columns["a"].checks
+    assert check.statistics == {"values": frozenset({1, 2, 3})}
+
+    loaded.validate(pd.DataFrame({"a": [1, 2, 3]}))
+    with pytest.raises(SchemaError):
+        loaded.validate(pd.DataFrame({"a": [1, 2]}))
+
+
+@pytest.mark.parametrize(
+    "serialize, deserialize",
+    [
+        [io.to_yaml, io.from_yaml],
+        [io.to_json, io.from_json],
+    ],
+)
+def test_unsortable_set_statistic_survives_serialization(
+    serialize, deserialize
+):
+    """A set statistic whose values can't be sorted is written out as is."""
+    schema = DataFrameSchema(
+        {
+            "a": pandera.Column(
+                object, checks=[pandera.Check.unique_values_eq([1, "x"])]
+            )
+        }
+    )
+    loaded = deserialize(serialize(schema))
+    (check,) = loaded.columns["a"].checks
+    assert check.statistics == {"values": frozenset({1, "x"})}

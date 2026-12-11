@@ -34,6 +34,15 @@ def _serialize_check_stats(check_stats, dtype=None):
         if isinstance(stat, type) and issubclass(stat, enum.Enum):
             return [e.value for e in stat]
 
+        # sets (e.g. the ``unique_values_eq`` statistic) are not json/yaml
+        # serializable, so store them as a list, sorted when possible to
+        # keep the output deterministic.
+        if isinstance(stat, (set, frozenset)):
+            try:
+                return sorted(stat)
+            except TypeError:
+                return list(stat)
+
         if dtype is not None:
             if polars_engine.Engine.dtype(dtypes.DateTime).check(
                 dtype
@@ -243,6 +252,15 @@ def _polars_dtype_from_repr(text):
                 build(key): build(value)
                 for key, value in zip(node.keys, node.values)
             }
+        if isinstance(node, ast.UnaryOp) and isinstance(
+            node.op, (ast.UAdd, ast.USub)
+        ):
+            operand = build(node.operand)
+            if not isinstance(operand, (int, float, complex)):
+                raise ValueError(
+                    f"unsupported polars dtype repr {text!r}"
+                )
+            return operand if isinstance(node.op, ast.UAdd) else -operand
         raise ValueError(f"unsupported polars dtype repr {text!r}")
 
     return build(ast.parse(text, mode="eval").body)

@@ -81,6 +81,31 @@ def test_polars_check_options_survive_yaml_roundtrip(
         loaded.validate(pl.DataFrame({"a": [-1]}))
 
 
+@pytest.mark.parametrize("fmt", ["yaml", "json"])
+def test_polars_check_title_and_description_survive_roundtrip(fmt):
+    """A check's ``title`` and ``description`` are read back on reload."""
+    schema = pa.DataFrameSchema(
+        {
+            "a": pa.Column(
+                int,
+                checks=[
+                    pa.Check.gt(0, title="Positive", description="must be > 0")
+                ],
+            )
+        }
+    )
+    serialized = getattr(schema, f"to_{fmt}")()
+    loaded = getattr(pa.DataFrameSchema, f"from_{fmt}")(serialized)
+
+    assert loaded == schema
+    (check,) = loaded.columns["a"].checks
+    assert check.title == "Positive"
+    assert check.description == "must be > 0"
+    assert check.statistics == {"min_value": 0}
+    with pytest.raises(SchemaError):
+        loaded.validate(pl.DataFrame({"a": [-1]}))
+
+
 @pytest.mark.parametrize(
     "dtype",
     [
@@ -89,6 +114,7 @@ def test_polars_check_options_survive_yaml_roundtrip(
         pl.Datetime("us", "UTC"),
         pl.Duration("ms"),
         pl.Decimal(10, 2),
+        pl.Decimal(10, -2),
         pl.List(pl.Int64),
         pl.Array(pl.Int64, 3),
         pl.Struct({"a": pl.Int64, "b": pl.List(pl.String)}),
@@ -111,7 +137,15 @@ def test_polars_roundtrip_parametrized_dtypes(dtype, fmt):
 
 @pytest.mark.parametrize(
     "text",
-    ["__import__('os').getcwd()", "Int64.__class__", "NotADtype"],
+    [
+        "__import__('os').getcwd()",
+        "Int64.__class__",
+        "NotADtype",
+        "x**y",
+        "List(**{'x': 1})",
+        "Durat ion",
+        "f'{x}'",
+    ],
 )
 def test_polars_from_yaml_rejects_non_dtype_text(text):
     """Text that isn't a polars dtype fails as before and is never run."""
@@ -120,3 +154,39 @@ def test_polars_from_yaml_rejects_non_dtype_text(text):
     )
     with pytest.raises(TypeError, match="cannot parse input"):
         pa.DataFrameSchema.from_yaml(yaml_text)
+
+
+@pytest.mark.parametrize("fmt", ["yaml", "json"])
+def test_polars_unique_values_eq_survives_serialization(fmt):
+    """The frozenset statistic of ``unique_values_eq`` round-trips."""
+    from pandera.io import polars_io
+
+    schema = pa.DataFrameSchema(
+        {"a": pa.Column(int, checks=[pa.Check.unique_values_eq([3, 1, 2])])}
+    )
+    serialize = getattr(polars_io, f"to_{fmt}")
+    deserialize = getattr(polars_io, f"from_{fmt}")
+    loaded = deserialize(serialize(schema, minimal=False))
+
+    assert loaded == schema
+    (check,) = loaded.columns["a"].checks
+    assert check.statistics == {"values": frozenset({1, 2, 3})}
+    loaded.validate(pl.DataFrame({"a": [1, 2, 3]}))
+    with pytest.raises(SchemaError):
+        loaded.validate(pl.DataFrame({"a": [1, 2]}))
+
+
+@pytest.mark.parametrize("fmt", ["yaml", "json"])
+def test_polars_unsortable_set_statistic_survives_serialization(fmt):
+    """A set statistic whose values can't be sorted is written out as is."""
+    from pandera.io import polars_io
+
+    schema = pa.DataFrameSchema(
+        {"a": pa.Column(str, checks=[pa.Check.unique_values_eq([1, "x"])])}
+    )
+    serialize = getattr(polars_io, f"to_{fmt}")
+    deserialize = getattr(polars_io, f"from_{fmt}")
+    loaded = deserialize(serialize(schema, minimal=False))
+
+    (check,) = loaded.columns["a"].checks
+    assert check.statistics == {"values": frozenset({1, "x"})}

@@ -28,9 +28,11 @@ pip install 'pandera[narwhals,pandas]'   # pandas
 Then enable it using **either** of the following options.
 
 :::{note}
-{ref}`PyArrow <pyarrow>` is the exception: it has no native backend and is
-served exclusively by Narwhals, so `pip install 'pandera[pyarrow]'` is enough
-and neither of the options below is required.
+{ref}`PyArrow <pyarrow>` and {ref}`DataFusion <datafusion>` are the
+exceptions: they have no native backend and are served exclusively by
+Narwhals, so `pip install 'pandera[pyarrow]'` or
+`pip install 'pandera[datafusion]'` is enough and neither of the options below
+is required.
 :::
 
 ### Environment variable (process start)
@@ -134,7 +136,10 @@ Until one of those happens, importing ``pandera.polars``, ``pandera.ibis``,
 backend is active:
 
 ```python
+import polars as pl
 import pandera.polars as pa
+
+df = pl.DataFrame({"name": ["Ada", "Grace", "Linus"]})
 
 # CONFIG.use_narwhals_backend is read here — not at import time above
 pa.config.set_config(use_narwhals_backend=True)
@@ -172,7 +177,10 @@ automatically:
 5. A ``UserWarning`` is emitted to make the swap visible.
 
 ```python
+import polars as pl
 import pandera.polars as pa
+
+df = pl.DataFrame({"age": [36, 85, 54]})
 
 schema = pa.DataFrameSchema({"age": pa.Column(int)})
 schema.validate(df)  # uses native Polars backend (default)

@@ -1,0 +1,46 @@
+{# Pandera docs — Material overrides.
+
+   This `main.html` extends Material's base template. The `announce` block below
+   feeds the dismissible announcement banner (see `theme.features: announce.dismiss`
+   in mkdocs.yml and the `.md-banner` styling in css/pandera.css).
+
+   The banner links are made RELATIVE to the current docs version so they work on
+   any host — the Read the Docs preview (`.../en/<version>/...`) or production —
+   and at any page depth. We climb back to the version root with '../' * the page's
+   directory depth, then point at parsers.html#derived-columns / decisions.html.
+#}
+{% extends "base.html" %}
+
+{% block announce %}
+  {%- set _root = ("../" * page.url.count("/")) if (page and page.url) else "" -%}
+  📢 <strong>New in Pandera 0.36.0:</strong> derive columns with
+  <a href="{{ _root }}parsers.html#derived-columns">
+    ParsedField</a>/<a href="{{ _root }}parsers.html#derived-columns">
+    ParsedColumn</a>, and parse unstructured data with the
+  <a href="{{ _root }}decisions.html">decisions API</a>.
+{% endblock %}
+
+{#- Runnable code cells (Pyodide). A page opts in with front matter:
+
+      runnable:
+        packages: [pandas]
+
+    which turns its Python code blocks into cells with Run/Edit buttons that
+    execute in the reader's browser. See js/pyodide_runner.js and
+    hooks/pyodide_runtime.py. -#}
+{% block scripts %}
+  {{ super() }}
+  {%- if page and page.meta and page.meta.runnable %}
+    {%- set _pyo = config.extra.pyodide or {} -%}
+    {%- set _run = page.meta.runnable if page.meta.runnable is mapping else {} -%}
+    {%- set _cfg = {
+      "pyodideVersion": _pyo.version or "314.0.8",
+      "packages": _run.packages or _pyo.packages or ["pandas"],
+      "wheel": (base_url ~ "/" ~ _pyo.wheel) if _pyo.wheel else none,
+      "requirement": _pyo.requirement or "pandera",
+      "worker": base_url ~ "/js/pyodide_worker.js",
+    } %}
+    <script id="pandera-runtime-config" type="application/json">{{ _cfg | tojson }}</script>
+    <script src="{{ 'js/pyodide_runner.js' | url }}"></script>
+  {%- endif %}
+{% endblock %}
