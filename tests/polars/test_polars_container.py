@@ -333,30 +333,74 @@ def test_required_columns():
 
 @pytest.mark.xfail(
     condition=CONFIG.use_narwhals_backend,
-    reason="user-parser guard not implemented in Narwhals backend (follow-up to #2472)",
+    reason="Narwhals backend runs a column parser on the whole frame, not a single Series (follow-up to #2472)",
     strict=True,
 )
-def test_polars_user_parsers_raise():
-    """Declared parsers must fail loudly instead of being skipped (#2472)."""
+def test_polars_user_parser_skipped_for_absent_column():
+    """A field parser is skipped when its column is absent (#2700)."""
+    from pandera.api.parsers import Parser
+
+    def _strip(series):
+        return series.str.strip_chars()
+
+    # optional column, absent: validation passes, no parser run
+    schema = DataFrameSchema(
+        {
+            "id": Column(int),
+            "note": Column(
+                str,
+                required=False,
+                parsers=Parser(_strip),
+            ),
+        }
+    )
+    out = schema.validate(pl.DataFrame({"id": [1]}))
+    assert_frame_equal(out, pl.DataFrame({"id": [1]}))
+
+    # optional column, present: the parser still runs
+    out = schema.validate(pl.DataFrame({"id": [1], "note": [" x "]}))
+    assert out["note"].to_list() == ["x"]
+
+    # required column, absent: a proper SchemaError, not a raw
+    # ColumnNotFoundError, is raised by the column-presence check
+    schema_required = DataFrameSchema(
+        {
+            "id": Column(int),
+            "note": Column(str, parsers=Parser(_strip)),
+        }
+    )
+    with pytest.raises(
+        pa.errors.SchemaError, match="column 'note' not in dataframe"
+    ):
+        schema_required.validate(pl.DataFrame({"id": [1]}))
+
+
+@pytest.mark.xfail(
+    condition=CONFIG.use_narwhals_backend,
+    reason="Narwhals backend runs a column parser on the whole frame, not a single Series (follow-up to #2472)",
+    strict=True,
+)
+def test_polars_user_parsers_run():
+    """User-defined parsers run instead of being skipped (#2472)."""
     from pandera.api.parsers import Parser
 
     def _upper(obj):
-        return obj
+        return obj.str.to_uppercase()
 
     # column-level declaration
     schema = DataFrameSchema(
         {"a": Column(pl.Utf8, parsers=Parser(_upper))},
     )
-    with pytest.raises(NotImplementedError, match="not supported"):
-        schema.validate(pl.DataFrame({"a": ["x"]}))
+    out = schema.validate(pl.DataFrame({"a": ["x"]}))
+    assert out["a"].to_list() == ["X"]
 
-    # schema-level declaration
+    # schema-level declaration (operates on the whole frame)
     schema = DataFrameSchema(
         {"a": Column(pl.Utf8)},
-        parsers=Parser(_upper),
+        parsers=Parser(lambda df: df),
     )
-    with pytest.raises(NotImplementedError, match="not supported"):
-        schema.validate(pl.DataFrame({"a": ["x"]}))
+    out = schema.validate(pl.DataFrame({"a": ["x"]}))
+    assert out["a"].to_list() == ["x"]
 
 
 def test_missing_required_column_when_lazy_is_true():
@@ -535,6 +579,73 @@ def test_drop_invalid_rows_nested_column():
     # validation is not lazy
     with pytest.raises(pa.errors.SchemaDefinitionError):
         data.pipe(schema.validate, lazy=False)
+
+
+@pytest.mark.parametrize("as_lazy", [False, True])
+def test_drop_invalid_rows_multiple_nested_columns(as_lazy):
+    """Multiple nested drop_invalid_rows columns drop the union of failing rows."""
+    schema = DataFrameSchema(
+        {
+            "a": Column(pl.Int64, C.ge(3), drop_invalid_rows=True),
+            "b": Column(pl.Int64, C.le(4), drop_invalid_rows=True),
+        }
+    )
+    frame = pl.DataFrame({"a": [1, 2, 3, 4, 5, 6], "b": [1, 2, 3, 4, 5, 6]})
+    if as_lazy:
+        frame = frame.lazy()
+
+    out = schema.validate(frame, lazy=True)
+    if as_lazy:
+        assert isinstance(out, pl.LazyFrame)
+        out = out.collect()
+    assert out["a"].to_list() == [3, 4]
+    assert out["b"].to_list() == [3, 4]
+
+
+@pytest.mark.parametrize("as_lazy", [False, True])
+def test_drop_invalid_rows_nested_column_mixed_failure(as_lazy):
+    """A failing non-drop column still raises SchemaErrors with unmodified data."""
+    schema = DataFrameSchema(
+        {
+            "a": Column(pl.Int64, C.ge(3), drop_invalid_rows=True),
+            "b": Column(pl.Int64, C.le(4)),
+        }
+    )
+    frame = pl.DataFrame({"a": [1, 2, 3, 4, 5, 6], "b": [1, 2, 3, 4, 5, 6]})
+    if as_lazy:
+        frame = frame.lazy()
+
+    with pytest.raises(pa.errors.SchemaErrors) as exc_info:
+        schema.validate(frame, lazy=True)
+
+    err_data = (
+        exc_info.value.data.collect()
+        if isinstance(exc_info.value.data, pl.LazyFrame)
+        else exc_info.value.data
+    )
+    assert len(err_data) == 6
+
+
+@pytest.mark.parametrize("as_lazy", [False, True])
+def test_drop_invalid_rows_schema_and_nested_column(as_lazy):
+    """Schema-level and column-level drop_invalid_rows combine without ShapeError."""
+    schema = DataFrameSchema(
+        {
+            "a": Column(pl.Int64, C.ge(3), drop_invalid_rows=True),
+            "b": Column(pl.Int64, C.le(4)),
+        },
+        drop_invalid_rows=True,
+    )
+    frame = pl.DataFrame({"a": [1, 2, 3, 4, 5, 6], "b": [1, 2, 3, 4, 5, 6]})
+    if as_lazy:
+        frame = frame.lazy()
+
+    out = schema.validate(frame, lazy=True)
+    if as_lazy:
+        assert isinstance(out, pl.LazyFrame)
+        out = out.collect()
+    assert out["a"].to_list() == [3, 4]
+    assert out["b"].to_list() == [3, 4]
 
 
 def test_set_defaults(ldf_basic, ldf_schema_basic):

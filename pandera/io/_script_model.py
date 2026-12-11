@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import keyword
-import re
 import warnings
 from typing import Any, Literal
 
@@ -210,16 +209,27 @@ def _attribute_name_and_alias(col_name: Any) -> tuple[str, str | None]:
     """Class-attribute name for a column label, plus an ``alias`` if needed.
 
     Column labels are arbitrary (spaces, punctuation, non-strings), while
-    model attributes must be Python identifiers. When they differ, the
-    original label is preserved through ``Field(alias=...)``.
+    model attributes must be valid Python identifiers accepted as fields by
+    :class:`DataFrameModel` (not starting with ``_`` and not ``Config``).
+    When they differ, the original label is preserved through
+    ``Field(alias=...)``.
     """
     label = str(col_name)
-    if label.isidentifier() and not keyword.iskeyword(label):
+    if (
+        label.isidentifier()
+        and not keyword.iskeyword(label)
+        and not label.startswith("_")
+        and label != "Config"
+    ):
         return label, None
-    sanitized = re.sub(r"\W", "_", label)
-    if not sanitized or sanitized[0].isdigit():
-        sanitized = f"_{sanitized}"
-    if keyword.iskeyword(sanitized):
+    sanitized = "".join(ch if f"_{ch}".isidentifier() else "_" for ch in label)
+    if not sanitized:
+        sanitized = "col"
+    elif sanitized.startswith("_"):
+        sanitized = f"col{sanitized}"
+    elif not sanitized.isidentifier():
+        sanitized = f"col_{sanitized}"
+    if keyword.iskeyword(sanitized) or sanitized == "Config":
         sanitized = f"{sanitized}_"
     return sanitized, label
 
