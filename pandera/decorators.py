@@ -96,6 +96,19 @@ def _get_fn_argnames(fn: Callable) -> list[str]:
     return arg_spec_args
 
 
+def _to_schema(schema: Schemas) -> Schemas:
+    """Return the schema object of a model class.
+
+    :param schema: schema object, or a model class such as
+        :class:`~pandera.api.pandas.model.DataFrameModel`.
+    :returns: the model's schema if ``schema`` is a model class, otherwise
+        ``schema`` unchanged.
+    """
+    if inspect.isclass(schema) and issubclass(schema, BaseModel):
+        return schema.to_schema()
+    return schema
+
+
 def _handle_schema_error(
     decorator_name,
     fn: Callable,
@@ -170,7 +183,9 @@ def check_input(
     This is a decorator function that validates the schema of a dataframe
     argument in a function.
 
-    :param schema: dataframe/series schema object
+    :param schema: dataframe/series schema object, or a model class such as
+        :class:`~pandera.api.pandas.model.DataFrameModel`, which is converted
+        to its schema with ``to_schema()``.
     :param obj_getter:  (Default value = None) if int, obj_getter refers to the
         the index of the pandas dataframe/series to be validated in the args
         part of the function signature. If str, obj_getter refers to the
@@ -222,6 +237,7 @@ def check_input(
     See :ref:`here<decorators>` for more usage details.
 
     """
+    schema = _to_schema(schema)
 
     def decorator(wrapped):
         @functools.wraps(wrapped)
@@ -336,7 +352,9 @@ def check_output(
     Similar to input validator, but validates the output of the decorated
     function.
 
-    :param schema: dataframe/series schema object
+    :param schema: dataframe/series schema object, or a model class such as
+        :class:`~pandera.api.pandas.model.DataFrameModel`, which is converted
+        to its schema with ``to_schema()``.
     :param obj_getter:  (Default value = None) if int, assumes that the output
         of the decorated function is a list-like object, where obj_getter is
         the index of the pandas data dataframe/series to be validated. If str,
@@ -390,6 +408,7 @@ def check_output(
 
     See :ref:`here<decorators>` for more usage details.
     """
+    schema = _to_schema(schema)
 
     # make sure that callable obj_getter doesn't work when the schema has
     # any component that requires coercion, since there's no way to re-assign
@@ -493,9 +512,11 @@ def check_io(
         ``SchemaError`` as soon as one occurs.
     :param inplace: if True, applies coercion to the object of validation,
         otherwise creates a copy of the data.
-    :param out: this should be a schema object if the function outputs a single
-        dataframe/series. It can be a two-tuple, where the first element is
-        a string, integer, or callable that fetches the pandas data structure
+    :param out: this should be a schema object (or a model class such as
+        :class:`~pandera.api.pandas.model.DataFrameModel`) if the function
+        outputs a single dataframe/series. It can be a two-tuple, where the
+        first element is a string, integer, or callable that fetches the
+        pandas data structure
         in the output, and the second element is the schema to validate
         against. For multiple outputs, specify a list of two-tuples following
         the above structure.
