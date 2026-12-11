@@ -1,5 +1,7 @@
 """Tests for :mod:`pandera.io.polars_io`."""
 
+import datetime
+
 import polars as pl
 import pytest
 
@@ -190,3 +192,67 @@ def test_polars_unsortable_set_statistic_survives_serialization(fmt):
 
     (check,) = loaded.columns["a"].checks
     assert check.statistics == {"values": frozenset({1, "x"})}
+
+
+@pytest.mark.parametrize("fmt", ["yaml", "json"])
+@pytest.mark.parametrize(
+    "dtype, bound, valid, invalid",
+    [
+        [
+            datetime.date,
+            datetime.date(2020, 1, 1),
+            datetime.date(2020, 6, 1),
+            datetime.date(2019, 6, 1),
+        ],
+        [
+            datetime.time,
+            datetime.time(9, 30),
+            datetime.time(10),
+            datetime.time(9),
+        ],
+    ],
+)
+def test_polars_date_and_time_statistics_survive_serialization(
+    dtype, bound, valid, invalid, fmt
+):
+    """Date and time check statistics are written as iso strings and read
+    back as dates and times."""
+    from pandera.io import polars_io
+
+    schema = pa.DataFrameSchema({"a": pa.Column(dtype, pa.Check.ge(bound))})
+    serialized = getattr(polars_io, f"to_{fmt}")(schema)
+    loaded = getattr(polars_io, f"from_{fmt}")(serialized)
+
+    assert bound.isoformat() in serialized
+    assert loaded == schema
+    (check,) = loaded.columns["a"].checks
+    assert check.statistics == {"min_value": bound}
+    loaded.validate(pl.DataFrame({"a": [valid]}))
+    with pytest.raises(SchemaError):
+        loaded.validate(pl.DataFrame({"a": [invalid]}))
+
+
+@pytest.mark.parametrize("fmt", ["yaml", "json"])
+def test_polars_python_timedelta_statistic_survives_serialization(fmt):
+    """A ``datetime.timedelta`` statistic is written in nanoseconds."""
+    from pandera.io import polars_io
+
+    schema = pa.DataFrameSchema(
+        {
+            "a": pa.Column(
+                datetime.timedelta,
+                pa.Check.ge(datetime.timedelta(days=1, microseconds=5)),
+            )
+        }
+    )
+    serialized = getattr(polars_io, f"to_{fmt}")(schema)
+    loaded = getattr(polars_io, f"from_{fmt}")(serialized)
+
+    assert str(86_400_000_005_000) in serialized
+    (check,) = loaded.columns["a"].checks
+    assert check.statistics == {
+        "min_value": datetime.timedelta(days=1, microseconds=5)
+    }
+    loaded.validate(pl.DataFrame({"a": [datetime.timedelta(days=2)]}))
+    with pytest.raises(SchemaError):
+        loaded.validate(pl.DataFrame({"a": [datetime.timedelta(days=1)]}))

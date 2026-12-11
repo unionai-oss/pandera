@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import datetime
 import enum
 import json
 from collections.abc import Mapping
@@ -49,7 +50,25 @@ def _serialize_check_stats(check_stats, dtype=None):
             ) and hasattr(stat, "strftime"):
                 return stat.strftime(DATETIME_FORMAT)
             if polars_engine.Engine.dtype(dtypes.Timedelta).check(dtype):
+                if isinstance(stat, datetime.timedelta) and not hasattr(
+                    stat, "value"
+                ):
+                    # store python timedeltas in nanoseconds, like
+                    # pd.Timedelta.value
+                    return (
+                        stat.days * 86_400 + stat.seconds
+                    ) * 10**9 + stat.microseconds * 1_000
                 return getattr(stat, "value", stat)
+            # dates and times are not json serializable, and pyyaml cannot
+            # represent times, so store them as iso strings.
+            if polars_engine.Engine.dtype(dtypes.Date).check(
+                dtype
+            ) and isinstance(stat, datetime.date):
+                return stat.isoformat()
+            if polars_engine.Engine.dtype(dtypes.Time).check(
+                dtype
+            ) and isinstance(stat, datetime.time):
+                return stat.isoformat()
 
         return stat
 
@@ -184,6 +203,14 @@ def _deserialize_check_stats(check, serialized_check_stats, dtype=None):
                 return pd.to_datetime(stat, format=DATETIME_FORMAT)
             if polars_engine.Engine.dtype(dtypes.Timedelta).check(dtype):
                 return pd.to_timedelta(stat, unit="ns")
+            if polars_engine.Engine.dtype(dtypes.Date).check(
+                dtype
+            ) and isinstance(stat, str):
+                return datetime.date.fromisoformat(stat)
+            if polars_engine.Engine.dtype(dtypes.Time).check(
+                dtype
+            ) and isinstance(stat, str):
+                return datetime.time.fromisoformat(stat)
         except (TypeError, ValueError):
             return stat
         return stat
