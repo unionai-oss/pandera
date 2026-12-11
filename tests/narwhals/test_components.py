@@ -159,6 +159,40 @@ def test_check_dtype_none(make_narwhals_frame):
     assert results[0].passed is True
 
 
+def test_check_dtype_numpy_bool_scalar():
+    """Scalar numpy.bool_ results from pandas-engine DataType.check are handled."""
+    import numpy as np
+    import pandas as pd
+
+    import pandera.pandas as pa
+    from pandera.engines import pandas_engine
+
+    @pa.dtypes.immutable
+    class NumpyBoolDtype(pandas_engine.DataType):
+        type = np.dtype("int64")
+
+        def check(self, pandera_dtype, data_container=None):
+            return np.bool_(self.type == pandera_dtype.type)
+
+    dtype = NumpyBoolDtype()
+    backend = ColumnBackend()
+
+    pass_frame = nw.from_native(pd.DataFrame({"col": [1, 2, 3]}))
+    pass_results = backend.check_dtype(
+        pass_frame, _make_schema(selector="col", dtype=dtype)
+    )
+    assert len(pass_results) == 1
+    assert pass_results[0].passed is True
+
+    fail_frame = nw.from_native(pd.DataFrame({"col": ["a", "b"]}))
+    fail_results = backend.check_dtype(
+        fail_frame, _make_schema(selector="col", dtype=dtype)
+    )
+    assert len(fail_results) == 1
+    assert fail_results[0].passed is False
+    assert fail_results[0].reason_code == SchemaErrorReason.WRONG_DATATYPE
+
+
 # ---------------------------------------------------------------------------
 # run_checks test
 # ---------------------------------------------------------------------------

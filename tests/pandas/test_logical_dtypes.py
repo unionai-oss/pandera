@@ -367,3 +367,47 @@ def test_logical_datatype_check_dtype_failure_report():
     assert failure_cases["check"].tolist() == ["dtype('date')"] * 2
     assert failure_cases["failure_case"].tolist() == ["foo", 3]
     assert failure_cases["index"].tolist() == [1, 2]
+
+
+def test_check_dtype_numpy_bool_scalar():
+    """Scalar numpy.bool_ results from DataType.check are treated as boolean."""
+    series = pd.Series(["a", "b"], dtype="object", name="x")
+
+    @pa.dtypes.immutable
+    class NumpyBoolDtype(pandas_engine.DataType):
+        type = np.dtype("int64")
+
+        def check(self, pandera_dtype, data_container=None):
+            return np.bool_(self.type == pandera_dtype.type)
+
+    dtype = NumpyBoolDtype()
+    schema = pa.DataFrameSchema({"x": pa.Column(dtype)})
+    int_df = pd.DataFrame({"x": pd.Series([1, 2], dtype="int64")})
+    obj_df = pd.DataFrame({"x": series})
+
+    pass_result = ArraySchemaBackend().check_dtype(
+        int_df["x"], pa.Column(dtype, name="x")
+    )
+    assert pass_result.passed is True
+    assert type(pass_result.passed) is bool
+
+    pd.testing.assert_frame_equal(schema.validate(int_df), int_df)
+
+    fail_result = ArraySchemaBackend().check_dtype(
+        obj_df["x"], pa.Column(dtype, name="x")
+    )
+    assert fail_result.passed is False
+    assert type(fail_result.passed) is bool
+    assert fail_result.reason_code == SchemaErrorReason.WRONG_DATATYPE
+
+    with pytest.raises(pa.errors.SchemaError) as exc:
+        schema.validate(obj_df)
+    assert exc.value.reason_code == SchemaErrorReason.WRONG_DATATYPE
+
+    with pytest.raises(pa.errors.SchemaErrors) as lazy_exc:
+        schema.validate(obj_df, lazy=True)
+    assert (
+        lazy_exc.value.failure_cases["check"].tolist()
+        == [f"dtype('{dtype}')"] * 2
+    )
+    assert lazy_exc.value.failure_cases["failure_case"].tolist() == ["a", "b"]
