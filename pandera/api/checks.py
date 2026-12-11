@@ -469,6 +469,15 @@ class Check(BaseCheck):
             raise ValueError("min_value must not be None")
         if max_value is None:
             raise ValueError("max_value must not be None")
+        # A NaN bound slips past the empty-interval comparison below
+        # (every comparison with NaN is False), so the check builds and
+        # then fails every value, which reads as a data problem rather
+        # than a bad bound. NaT behaves the same way for timestamps.
+        if min_value != min_value or max_value != max_value:  # type: ignore
+            raise ValueError(
+                f"The combination of min_value = {min_value} and "
+                f"max_value = {max_value} defines an empty interval!"
+            )
         if max_value < min_value or (  # type: ignore
             min_value == max_value and (not include_min or not include_max)
         ):
@@ -726,6 +735,19 @@ class Check(BaseCheck):
                 f"(min_value, max_value), got {len(args)}"
             )
 
+        # A negative or NaN length can never match (a negative minimum
+        # matches everything), so refuse it here instead of building a
+        # check whose result does not depend on the data.
+        for name, value in (
+            ("min_value", min_value),
+            ("max_value", max_value),
+            ("exact_value", exact_value),
+        ):
+            if value is not None and (value < 0 or value != value):
+                raise ValueError(
+                    f"str_length {name} must be a non-negative length, "
+                    f"got {value}"
+                )
         if exact_value is not None and not (
             min_value is None and max_value is None
         ):
