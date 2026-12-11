@@ -2713,6 +2713,24 @@ def test_schema_level_unique_index_level():
     assert failure_cases["failure_case"].tolist() == [1, 1, "x", "x"]
 
 
+def test_schema_level_unique_only_index_level():
+    """unique with only an index name checks the index for duplicates."""
+    test_schema = DataFrameSchema(
+        columns={"a": Column(int)},
+        index=Index(int, name="idx"),
+        unique=["idx"],
+    )
+
+    df_unique = pd.DataFrame({"a": [1, 2]}, index=pd.Index([7, 8], name="idx"))
+    assert isinstance(test_schema.validate(df_unique), pd.DataFrame)
+
+    df_duplicated = pd.DataFrame(
+        {"a": [1, 2]}, index=pd.Index([7, 7], name="idx")
+    )
+    with pytest.raises(errors.SchemaError):
+        test_schema.validate(df_duplicated)
+
+
 def test_schema_level_unique_duplicate_index_labels():
     """Duplicates on a frame with repeated index labels raise SchemaError."""
     test_schema = DataFrameSchema(
