@@ -11,7 +11,12 @@ import pytest
 
 from pandera.api.checks import Check
 from pandera.decorators import check_input
-from pandera.errors import SchemaDefinitionError, SchemaError, SchemaErrors
+from pandera.errors import (
+    SchemaDefinitionError,
+    SchemaError,
+    SchemaErrors,
+    SchemaInitError,
+)
 
 
 def test_valid_frame_passes(DataFrameSchema, Column, frame):
@@ -123,6 +128,40 @@ def test_strict_filter_drops_extra_columns(backend, DataFrameSchema, Column):
     result = schema.validate(backend.make_frame({"a": [1], "b": [2]}))
     assert "b" not in result.columns
     assert "a" in result.columns
+
+
+@pytest.mark.parametrize(
+    "input_columns, strict, expected_columns",
+    [
+        (["x", "b", "a"], False, ["a", "b", "x"]),
+        (["x", "b", "a"], "filter", ["a", "b"]),
+        (["a", "b", "x"], False, ["a", "b", "x"]),
+    ],
+)
+def test_reorder_columns(
+    backend, DataFrameSchema, Column, input_columns, strict, expected_columns
+):
+    """reorder_columns=True returns columns in schema order."""
+    schema = DataFrameSchema(
+        {"a": Column(int), "b": Column(int)},
+        strict=strict,
+        reorder_columns=True,
+    )
+    data = {"x": [0], "b": [1], "a": [2]}
+    result = schema.validate(
+        backend.make_frame({col: data[col] for col in input_columns})
+    )
+    pd.testing.assert_frame_equal(
+        backend.collect(result),
+        pd.DataFrame({"a": [2], "b": [1], "x": [0]})[expected_columns],
+        check_dtype=False,
+    )
+
+
+def test_reorder_columns_with_ordered_raises(DataFrameSchema, Column):
+    """ordered=True can't be combined with reorder_columns=True."""
+    with pytest.raises(SchemaInitError, match="reorder_columns"):
+        DataFrameSchema({"a": Column(int)}, ordered=True, reorder_columns=True)
 
 
 def test_failure_cases_is_native_type(backend, DataFrameSchema, Column):

@@ -139,7 +139,8 @@ At a high level, this is what happens during schema validation:
 
 - **Apply parsers**: add missing columns if `add_missing_columns=True`,
   coerce the datatypes if `coerce=True`, filter columns if `strict="filter"`,
-  and set defaults if `default=<value>`.
+  set defaults if `default=<value>`, and reorder columns if
+  `reorder_columns=True`.
 - **Apply checks**: run all core, built-in, and custom checks on the data. Checks
   on metadata are done without `.collect()` operations, but checks that inspect
   data values do.

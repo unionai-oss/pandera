@@ -17,6 +17,7 @@ DF_SCHEMA_DEFAULTS: dict[str, Any] = {
     "report_duplicates": "all",
     "unique_column_names": False,
     "add_missing_columns": False,
+    "reorder_columns": False,
     "title": None,
     "description": None,
     "drop_invalid_rows": False,

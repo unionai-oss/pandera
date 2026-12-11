@@ -88,6 +88,7 @@ class DataFrameSchemaBackend(PolarsSchemaBackend):
             (self.strict_filter_columns, (schema, column_info)),
             (self.coerce_dtype, (schema,)),
             (self.set_default, (schema,)),
+            (self.reorder_columns, (schema,)),
         ]
 
         for parser, args in core_parsers:
@@ -607,6 +608,25 @@ class DataFrameSchemaBackend(PolarsSchemaBackend):
             check_obj = check_obj.drop(filter_out_columns)
 
         return check_obj
+
+    def reorder_columns(self, check_obj: pl.LazyFrame, schema) -> pl.LazyFrame:
+        """Reorder columns to match the schema, keeping extra columns last."""
+        if not getattr(schema, "reorder_columns", False):
+            return check_obj
+
+        column_info = self.collect_column_info(check_obj, schema)
+        frame_columns = get_lazyframe_column_names(check_obj)
+        new_order = [
+            *column_info.sorted_column_names,
+            *(
+                col
+                for col in frame_columns
+                if col not in column_info.expanded_column_names
+            ),
+        ]
+        if new_order == frame_columns:
+            return check_obj
+        return check_obj.select(new_order)
 
     def coerce_dtype(self, check_obj: PolarsFrame, schema=None) -> PolarsFrame:
         """Coerce dataframe columns to the correct dtype.

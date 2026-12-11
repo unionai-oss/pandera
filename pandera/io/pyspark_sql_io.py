@@ -142,6 +142,12 @@ def serialize_schema(
         "report_duplicates": dataframe_schema.report_duplicates,
         "unique_column_names": dataframe_schema.unique_column_names,
         "add_missing_columns": dataframe_schema.add_missing_columns,
+        # omitted when False so existing output is unchanged
+        **(
+            {"reorder_columns": True}
+            if dataframe_schema.reorder_columns
+            else {}
+        ),
         "title": dataframe_schema.title,
         "description": dataframe_schema.description,
     }
@@ -276,6 +282,7 @@ def deserialize_schema(serialized_schema):
         add_missing_columns=serialized_schema.get(
             "add_missing_columns", False
         ),
+        reorder_columns=serialized_schema.get("reorder_columns", False),
         title=serialized_schema.get("title", None),
         description=serialized_schema.get("description", None),
     )
