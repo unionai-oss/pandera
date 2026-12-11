@@ -3,6 +3,7 @@
 import datetime
 import json
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -319,3 +320,29 @@ def test_datetime_comparison_registry_names(format, check_name, valid_offsets):
                     exc_info.value.reason_code
                     == SchemaErrorReason.DATAFRAME_CHECK
                 )
+
+
+@pytest.mark.parametrize("format", ["json", "yaml"])
+@pytest.mark.parametrize("minimal", [False, True])
+@pytest.mark.parametrize(
+    "limit",
+    [
+        datetime.timedelta(milliseconds=500),
+        np.timedelta64(500000001, "ns"),
+        pd.Timedelta(500000001, unit="ns"),
+    ],
+)
+def test_timedelta_check_statistics_roundtrip(format, minimal, limit):
+    """Duration limits retain their exact boundary after serialization."""
+    schema = pa.DataFrameSchema(
+        {"latency": pa.Column("timedelta64[ns]", pa.Check.le(limit))}
+    )
+    serialized = getattr(schema, f"to_{format}")(minimal=minimal)
+    loaded = getattr(pa.DataFrameSchema, f"from_{format}")(serialized)
+
+    boundary = pd.Timedelta(limit)
+    loaded.validate(pd.DataFrame({"latency": [boundary]}))
+    with pytest.raises(pa.errors.SchemaError):
+        loaded.validate(
+            pd.DataFrame({"latency": [boundary + pd.Timedelta(1, unit="ns")]})
+        )
