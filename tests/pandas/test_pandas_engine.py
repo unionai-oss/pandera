@@ -3,6 +3,7 @@
 import datetime as dt
 import warnings
 import zoneinfo
+from decimal import Decimal
 from typing import Any, Optional
 
 import hypothesis
@@ -778,6 +779,149 @@ def test_pandas_arrow_dtype(data, dtype):
 
     coerced_data = dtype.coerce(data)
     assert coerced_data.dtype == dtype.type
+
+
+@pytest.mark.parametrize(
+    "arrow_type",
+    [
+        pyarrow.int64(),
+        pyarrow.float32(),
+        pyarrow.bool_(),
+        pyarrow.string(),
+        pyarrow.binary(),
+        pyarrow.binary(3),
+        pyarrow.large_binary(),
+        pyarrow.timestamp("us", tz="UTC"),
+    ],
+    ids=str,
+)
+def test_pandas_arrow_dtype_native_instance(arrow_type):
+    """Native Arrow types and their pandas wrappers resolve identically."""
+    pandas_dtype = pd.ArrowDtype(arrow_type)
+    dtype = pandas_engine.Engine.dtype(arrow_type)
+    assert dtype == pandas_engine.Engine.dtype(pandas_dtype)
+    assert dtype.type == pandas_dtype
+
+
+def test_pandas_arrow_dtype_native_instance_validates_dataframe():
+    """An Arrow integer declared in a schema validates Arrow integer data."""
+    arrow_type = pyarrow.int64()
+    data = pd.DataFrame(
+        {"value": pd.Series([1, 2], dtype=pd.ArrowDtype(arrow_type))}
+    )
+    schema = pa.DataFrameSchema({"value": pa.Column(arrow_type)})
+    pd.testing.assert_frame_equal(schema.validate(data), data)
+
+
+@pytest.mark.parametrize(
+    "dtype",
+    [
+        pyarrow.month_day_nano_interval(),
+        pd.ArrowDtype(pyarrow.month_day_nano_interval()),
+        "month_day_nano_interval[pyarrow]",
+    ],
+    ids=["native", "pandas", "alias"],
+)
+def test_pandas_arrow_interval_dtype(dtype):
+    """Native, wrapped and string forms retain an unregistered interval."""
+    arrow_type = pyarrow.month_day_nano_interval()
+    expected = pd.ArrowDtype(arrow_type)
+    data = pd.Series([(1, 2, 3)], dtype=expected)
+    schema = pa.SeriesSchema(dtype)
+    assert schema.dtype.type == expected
+    validated = schema.validate(data)
+    assert validated.dtype == expected
+    assert validated.array.__arrow_array__().equals(
+        data.array.__arrow_array__()
+    )
+
+
+@pytest.mark.parametrize("wrapped", [False, True], ids=["native", "wrapped"])
+@pytest.mark.parametrize(
+    ("arrow_type", "values"),
+    [
+        pytest.param(pyarrow.list_(pyarrow.string()), [["a"]], id="list"),
+        pytest.param(
+            pyarrow.list_(pyarrow.field("entry", pyarrow.string(), False)),
+            [["a"]],
+            id="list-with-nonnullable-field",
+        ),
+        pytest.param(
+            pyarrow.large_list(pyarrow.string()), [["a"]], id="large-list"
+        ),
+        pytest.param(
+            pyarrow.struct([("entry", pyarrow.int64())]),
+            [{"entry": 1}],
+            id="struct",
+        ),
+        pytest.param(
+            pyarrow.dictionary(
+                pyarrow.int32(), pyarrow.string(), ordered=True
+            ),
+            ["a"],
+            id="ordered-dictionary",
+        ),
+        pytest.param(
+            pyarrow.decimal128(8, 2), [Decimal("1.25")], id="decimal128"
+        ),
+        pytest.param(
+            pyarrow.decimal256(45, 2), [Decimal("1.25")], id="decimal256"
+        ),
+    ],
+)
+def test_pandas_arrow_nested_dtype_preserves_parameters(
+    wrapped, arrow_type, values
+):
+    """Construct and validate typed series without collapsing parameters."""
+    expected = pd.ArrowDtype(arrow_type)
+    # Older PyArrow versions discard the ordered flag when building from values.
+    array = pyarrow.array(values, type=arrow_type).cast(arrow_type)
+    data = pd.Series(pd.arrays.ArrowExtensionArray(array))
+    schema = pa.SeriesSchema(expected if wrapped else arrow_type)
+    assert schema.dtype.type == expected
+    pd.testing.assert_series_equal(schema.validate(data), data)
+
+
+@pytest.mark.skipif(
+    not hasattr(pyarrow, "string_view"),
+    reason="PyArrow has no string view type",
+)
+@pytest.mark.parametrize("wrapped", [False, True], ids=["native", "wrapped"])
+def test_pandas_arrow_string_view_dtype(wrapped):
+    """A view of string values retains its Arrow layout."""
+    arrow_type = pyarrow.string_view()
+    expected = pd.ArrowDtype(arrow_type)
+    data = pd.Series(["a"], dtype=expected)
+    schema = pa.SeriesSchema(expected if wrapped else arrow_type)
+    assert schema.dtype.type == expected
+    validated = schema.validate(data)
+    assert validated.dtype == expected
+    assert validated.array.__arrow_array__().equals(
+        data.array.__arrow_array__()
+    )
+
+
+def test_pandas_arrow_fallback_checks_decimal_type_parameters():
+    """A decimal schema distinguishes scale and same-width binary."""
+    schema = pa.SeriesSchema(pyarrow.decimal256(45, 2))
+    for actual in (
+        pd.Series(
+            [Decimal("1.250")], dtype=pd.ArrowDtype(pyarrow.decimal256(45, 3))
+        ),
+        pd.Series([bytes(32)], dtype=pd.ArrowDtype(pyarrow.binary(32))),
+    ):
+        with pytest.raises(SchemaError, match="decimal256"):
+            schema.validate(actual)
+
+
+def test_pandas_arrow_fallback_coerces_large_list():
+    """Coercion uses the exact unregistered Arrow type."""
+    arrow_type = pyarrow.large_list(pyarrow.string())
+    expected = pd.Series([["a", "b"]], dtype=pd.ArrowDtype(arrow_type))
+    actual = pa.SeriesSchema(arrow_type, coerce=True).validate(
+        pd.Series([["a", "b"]])
+    )
+    pd.testing.assert_series_equal(actual, expected)
 
 
 @pytest.mark.parametrize(
