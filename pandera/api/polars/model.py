@@ -298,4 +298,4 @@ class DataFrameModel(_DataFrameModel[pl.LazyFrame, DataFrameSchema]):
             empty_df = pl.DataFrame(schema=schema.dtype._get_polars_schema())
         else:
             empty_df = pl.DataFrame()
-        return DataFrame[Self](empty_df)
+        return DataFrame[cls](empty_df)  # type: ignore [valid-type]
