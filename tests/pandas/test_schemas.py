@@ -3132,6 +3132,23 @@ def test_pandas_dataframe_subclass_validation():
             ),
             pd.DataFrame({"letters": ["c", "d", "e"], "numbers": [3, 4, 5]}),
         ),
+        (
+            DataFrameSchema(
+                {"numbers": Column(float, unique=True, nullable=True)},
+                drop_invalid_rows=True,
+            ),
+            pd.DataFrame({"numbers": [1.0, np.nan, np.nan, 3.0]}),
+            pd.DataFrame({"numbers": [1.0, 3.0]}),
+        ),
+        (
+            DataFrameSchema(
+                {"numbers": Column(float, nullable=True)},
+                unique=["numbers"],
+                drop_invalid_rows=True,
+            ),
+            pd.DataFrame({"numbers": [1.0, np.nan, np.nan, 3.0]}),
+            pd.DataFrame({"numbers": [1.0, 3.0]}),
+        ),
     ],
 )
 def test_drop_invalid_for_dataframe_schema(schema, obj, expected_obj):
@@ -3162,6 +3179,13 @@ def test_drop_invalid_for_dataframe_schema(schema, obj, expected_obj):
             SeriesSchema(str, drop_invalid_rows=True),
             pd.Series(["nine", 6, "three"]),
             pd.Series(["nine", "three"]),
+        ),
+        (
+            SeriesSchema(
+                float, unique=True, nullable=True, drop_invalid_rows=True
+            ),
+            pd.Series([np.nan, 1.0, np.nan]),
+            pd.Series([1.0]),
         ),
     ],
 )
