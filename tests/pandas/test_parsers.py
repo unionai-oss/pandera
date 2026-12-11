@@ -353,6 +353,28 @@ def test_index_parser():
     assert validated.index.name == "idx"
 
 
+def test_index_parser_with_drop_invalid_rows():
+    """Rows dropped by an Index check keep the parsed index values of the
+    rows that remain."""
+    schema = DataFrameSchema(
+        columns={"col": pa.Column(int)},
+        index=pa.Index(
+            int,
+            pa.Check.ge(0),
+            parsers=Parser(lambda s: s * 2),
+            name="idx",
+            drop_invalid_rows=True,
+        ),
+    )
+    df = pd.DataFrame(
+        {"col": [1, 2, 3]}, index=pd.Index([1, -2, 3], name="idx")
+    )
+    validated = schema.validate(df, lazy=True)
+    assert validated.index.tolist() == [2, 6]
+    assert validated.index.name == "idx"
+    assert validated["col"].tolist() == [1, 3]
+
+
 def test_index_parser_output_needs_coercion():
     """Index parsers should run before dtype coercion."""
     schema = DataFrameSchema(
