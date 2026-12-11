@@ -235,9 +235,11 @@ class PandasCheckBackend(BaseCheckBackend):
                     .head(self.check.n_failure_cases)["failure_cases"]
                 )
             else:
-                failure_cases = failure_cases.groupby(check_output).head(
-                    self.check.n_failure_cases
-                )
+                # failure_cases holds failing rows only, so its first n rows
+                # are the first n failure cases. Grouping them by the whole
+                # check_output aligns it on the index, which raises when the
+                # index has duplicate labels.
+                failure_cases = failure_cases.head(self.check.n_failure_cases)
         return failure_cases
 
     def postprocess_field(
