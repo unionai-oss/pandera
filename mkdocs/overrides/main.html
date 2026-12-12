@@ -1,23 +1,26 @@
 {# Pandera docs — Material overrides.
 
    This `main.html` extends Material's base template. The `announce` block below
-   feeds the dismissible announcement banner (see `theme.features: announce.dismiss`
-   in mkdocs.yml and the `.md-banner` styling in css/pandera.css).
+   feeds the announcement banner (see the `.md-banner` styling in
+   css/pandera.css). The banner is intentionally non-dismissible: `announce.dismiss`
+   is not enabled in mkdocs.yml.
 
    The banner links are made RELATIVE to the current docs version so they work on
    any host — the Read the Docs preview (`.../en/<version>/...`) or production —
    and at any page depth. We climb back to the version root with '../' * the page's
-   directory depth, then point at parsers.html#derived-columns / decisions.html.
+   directory depth, then point at the page being announced.
+
+   Keep the announce text on ONE line: it is a single-line strip above the header,
+   and Material does not wrap it. Bump the version and re-point the link with each
+   release; the sentence should stay short enough to fit a laptop viewport.
 #}
 {% extends "base.html" %}
 
 {% block announce %}
   {%- set _root = ("../" * page.url.count("/")) if (page and page.url) else "" -%}
-  📢 <strong>New in Pandera 0.36.0:</strong> derive columns with
-  <a href="{{ _root }}parsers.html#derived-columns">
-    ParsedField</a>/<a href="{{ _root }}parsers.html#derived-columns">
-    ParsedColumn</a>, and parse unstructured data with the
-  <a href="{{ _root }}decisions.html">decisions API</a>.
+  📢 <strong>New in Pandera 0.37.0:</strong> synthesize realistic data with
+  <a href="{{ _root }}data_synthesis_strategies.html#synthesis-backends">Faker-backed
+    data synthesis</a> on every backend.
 {% endblock %}
 
 {#- Runnable code cells (Pyodide). A page opts in with front matter:

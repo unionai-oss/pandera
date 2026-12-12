@@ -134,5 +134,6 @@ checks by default. Set `PANDERA_VALIDATION_DEPTH=SCHEMA_ONLY` (or use
 - **`coerce=True` is not applied.** Coercion is not yet implemented in the
   narwhals backend that serves pyarrow; a `SchemaWarning` is emitted and a
   dtype mismatch is reported as a `WRONG_DATATYPE` error instead.
-- **Data synthesis strategies are not supported**, matching the polars and ibis
-  backends.
+- **Data synthesis strategies are not supported.** Unlike the polars, ibis,
+  datafusion and PySpark backends, `strategy()` / `example()` raise
+  `NotImplementedError` for PyArrow schemas.
