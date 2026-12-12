@@ -1,4 +1,4 @@
-# Data Synthesis Strategies
+# Data Synthesis Strategies { #data-synthesis-strategies }
 
 *new in 0.6.0*
 
@@ -7,6 +7,19 @@ pandera schema or schema component objects. Under the hood, the schema metadata
 is collected to create a data-generating strategy using
 [hypothesis](https://hypothesis.readthedocs.io/en/latest/), which is a
 property-based testing library.
+
+Synthesis is available on every dataframe backend, and each backend returns its
+own native container:
+
+| Backend    | `strategy()` / `example()` return  | Docs                          |
+|------------|------------------------------------|-------------------------------|
+| pandas     | `pandas.DataFrame`                 | [here](#basic-usage)      |
+| geopandas  | `GeoDataFrame` (pandas-backed)     | [here](#synthesis-backends) |
+| polars     | `polars.DataFrame`                 | [here](#synthesis-backends) |
+| ibis       | `ibis.Table`                       | [here](#synthesis-backends) |
+| datafusion | `datafusion.DataFrame`             | [here](#synthesis-backends) |
+| pyspark    | `pyspark.sql.DataFrame`            | [here](#synthesis-backends) |
+| xarray     | `xarray.DataArray` / `Dataset`     | [here](#synthesis-xarray)  |
 
 !!! note
 
@@ -20,22 +33,21 @@ property-based testing library.
 
 !!! note
 
-    The generated data uses `hypothesis` to generate random data that satisfies
-    the schema. This means that the generated data will not be exactly the same as
-    the data in the original dataset, and in many cases will not qualitatively look
-    like the original data, however it will be valid according to the schema.
+    By default the generated data uses `hypothesis` to generate random data that
+    satisfies the schema. This means that the generated data will not be exactly
+    the same as the data in the original dataset, and in many cases will not
+    qualitatively look like the original data, however it will be valid according
+    to the schema.
 
     The purpose of the `pandera generate` command is to help you test your schema
     and data validation logic, not to generate data that is exactly the same as the
     original data.
 
-    For libraries that generate realistic data, refer to:
+    To generate data that *looks* like real data, opt into a
+    [realistic synthesis backend](#synthesis-backends) such as the built-in
+    Faker backend.
 
-    - [Faker](https://github.com/joke2k/faker)
-    - [Mimesis](https://github.com/lk-geimfari/mimesis)
-    - [SDV](https://github.com/sdv-dev/sdv)
-
-## Basic Usage
+## Basic Usage { #basic-usage }
 
 Once you've defined a schema, it's easy to generate examples:
 
@@ -55,6 +67,20 @@ schema.example(size=3)
 Note that here we've constrained the specific values in each column using
 [`Check`](./reference/generated/pandera.api.checks.Check.html) s  in order to make the data generation process
 deterministic for documentation purposes.
+
+Both [`example`](./reference/generated/pandera.api.pandas.container.DataFrameSchema.example.html) and
+[`strategy`](./reference/generated/pandera.api.pandas.container.DataFrameSchema.strategy.html) take the same
+keyword arguments:
+
+| Argument | Default | Meaning |
+| :------- | :------ | :------ |
+| `size` | `5` | Number of rows to generate. |
+| `n_regex_columns` | `1` | Number of regex columns to synthesise. |
+| `synthesis_backend` | *configured default* | Name of a [realistic synthesis backend](#synthesis-backends); `None` uses the pure-`hypothesis` path. |
+| `seed` | `None` | Deterministic seed. Setting it makes output reproducible; leaving it `None` gives fresh data on every call. |
+
+`strategy()` returns a `hypothesis` strategy for use in property-based tests;
+`example()` is the convenience wrapper that draws a single frame from it.
 
 ## Usage in Unit Tests
 
@@ -177,7 +203,7 @@ except Exception as e:
     print(e)
 ```
 
-### Check Strategy Chaining
+### Check Strategy Chaining { #check-strategy-chaining }
 
 When all the checks on a column are *built-in* checks (`gt`, `lt`,
 `isin`, `notin`, `eq`, `ne`, `in_range`, `str_*`, etc.), pandera now
@@ -197,7 +223,7 @@ to generate values that satisfy them in one shot. There is no
 When you mix a custom `Check(strategy=...)` with built-ins, the custom
 strategy still runs *after* the merged built-in base. If your custom
 strategy advertises base-mode support (its `strategy` parameter has
-`None` as the default), pandera emits a `DeprecationWarning` pointing
+``None`` as the default), pandera emits a `DeprecationWarning` pointing
 you at the new [constraint adapter API](#custom-constraints) so you
 can migrate it onto the same single-shot generation path.
 
@@ -268,7 +294,7 @@ a corresponding strategy.
 The recommended path for any new check is to write a **constraint
 adapter** instead of (or in addition to) a `strategy=` callable. A
 constraint adapter takes the check's statistics as keyword arguments
-and returns a `pandera.strategies.constraints.FieldConstraints`
+and returns a [`FieldConstraints`](./reference/generated/pandera.strategies.constraints.FieldConstraints.html)
 value describing the *intersection of valid values*. pandera's
 synthesis layer then merges the adapter's output with sibling
 constraints from other checks and lowers the merged result to a single
@@ -315,7 +341,7 @@ from pandera.api.extensions import register_check_method
 from pandera.strategies.constraints import FieldConstraints
 
 def my_check_constraint(*, value):
-    return FieldConstraints(notin=frozenset({value}))
+    return FieldConstraints(notin=frozenset(value))
 
 @register_check_method(constraint=my_check_constraint, statistics=["value"])
 def not_eq(pandas_obj, *, value):
@@ -341,8 +367,10 @@ per `(check.name, fn id)` pair.
 
 ## Performance Notes
 
-The Stage 5 / Stage 8 refactor makes data generation considerably
-faster for schemas that mix multiple built-in checks per column:
+The constraint-aggregation refactor in
+([#2322](https://github.com/pandera-dev/pandera/pull/2322)) makes data
+generation considerably faster for schemas that mix multiple built-in checks
+per column:
 
 - A column with `Check.gt(0) & Check.lt(1_000) & Check.notin([100, 500])`
   used to compose four `.filter(...)` nodes on top of an unbounded
@@ -355,3 +383,357 @@ faster for schemas that mix multiple built-in checks per column:
 - xarray strategies now respect `checks` arguments (they used to be
   silently ignored); the same constraint aggregation machinery powers
   `data_array_strategy` and `dataset_strategy`.
+
+A related follow-up, ([#2614](https://github.com/pandera-dev/pandera/pull/2614)),
+fixes regex metacharacters in the `str_startswith` /
+`str_endswith` constraint adapters, so prefixes and suffixes that contain
+characters with a special meaning in regex (`+`, `(`, `.`, `[`, ...) are matched
+literally instead of being treated as a pattern.
+
+## Data Synthesis for xarray and tensordict { #synthesis-xarray }
+
+Multi-dimensional and tensor containers are synthesised through the same
+constraint-aggregation machinery as the dataframe backends, so `checks=` on an
+xarray schema are honoured rather than ignored:
+
+```python
+import pandera.xarray as pxr
+from pandera.strategies.xarray_strategies import data_array_schema_strategy
+
+da_schema = pxr.DataArraySchema(
+    int,
+    checks=[pxr.Check.gt(0), pxr.Check.lt(10)],
+    dims=("x",),
+)
+
+data_array_schema_strategy(da_schema, size=5).example()
+```
+
+`Schema.strategy()` / `Schema.example()` are not defined on xarray schemas.
+Instead, pass the schema to the module-level builders
+[`data_array_schema_strategy`](./reference/generated/pandera.strategies.xarray_strategies.data_array_schema_strategy.html) and
+[`dataset_schema_strategy`](./reference/generated/pandera.strategies.xarray_strategies.dataset_schema_strategy.html), or
+specify the array/dataset directly with
+[`data_array_strategy`](./reference/generated/pandera.strategies.xarray_strategies.data_array_strategy.html) and
+[`dataset_strategy`](./reference/generated/pandera.strategies.xarray_strategies.dataset_strategy.html).
+
+The xarray guide's
+[Hypothesis Data Strategies ](./xarray_guide/hypothesis_strategies.html) page covers all
+of these in detail, including datasets, low-level element strategies and
+Dask-backed arrays.
+
+`pandera.strategies.tensordict_strategies` provides the equivalent entry points
+for PyTorch `tensordict` and `tensorclass` objects; see the
+[PyTorch guide ](./pytorch_guide/index.html).
+
+## Pluggable Data-Synthesis Backends (Realistic Data) { #synthesis-backends }
+
+*new in 0.36.0
+([#2579](https://github.com/pandera-dev/pandera/pull/2579),
+[#2580](https://github.com/pandera-dev/pandera/pull/2580))*
+
+The default synthesis path is pure-`hypothesis`: it produces values that are
+*valid* under the schema, but which rarely *look like real data*. A
+`str_matches` email column yields `"faH3k0x@qMzgLv.xi"` rather than
+`"jane.doe@example.com"`.
+
+Pandera supports **pluggable, opt-in synthesis backends**. A thin
+`SynthesisBackend` interface sits in front of the value-generating leaf, so a
+realistic generator can supply a *better-informed base value* while the merged
+`FieldConstraints` are still enforced downstream. The default (no backend) path
+is **byte-for-byte unchanged** — synthesis stays pure-`hypothesis` unless you
+ask for a backend.
+
+- `synthesis_backend=` selects a backend: `schema.example(synthesis_backend="faker")`.
+- `semantic=` tags a column/index/field with its *meaning* so a backend knows
+  it is a name rather than a zip code (a bare `str` dtype alone is ambiguous).
+- `seed=` makes generation reproducible.
+- `PANDERA_SYNTHESIS_BACKEND` selects a default backend globally, so you don't
+  have to pass `synthesis_backend=` at every call site.
+
+Backend support was introduced incrementally, one pull request per layer:
+
+| Change | Pull request |
+| :----- | :----------- |
+| Engine-agnostic value core, `SynthesisBackend` protocol, registry and the built-in Faker backend | [#2579](https://github.com/pandera-dev/pandera/pull/2579) |
+| pandas integration, `semantic=` metadata, `seed=` reproducibility, `PANDERA_SYNTHESIS_BACKEND` | [#2580](https://github.com/pandera-dev/pandera/pull/2580) |
+| Native polars `strategy()` / `example()` | [#2581](https://github.com/pandera-dev/pandera/pull/2581) |
+| Native ibis and datafusion `strategy()` / `example()` | [#2582](https://github.com/pandera-dev/pandera/pull/2582) |
+| Native PySpark `strategy()` / `example()` | [#2583](https://github.com/pandera-dev/pandera/pull/2583) |
+
+### Built-in Faker backend
+
+The first production backend ships on
+[Faker](https://faker.readthedocs.io/), installed via the optional extra
+`pandera[strategy-faker]`:
+
+```bash
+pip install 'pandera[strategies,strategy-faker]'
+```
+
+```python
+import pandera.pandas as pa
+
+EMAIL_RE = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
+
+class CustomerSchema(pa.DataFrameModel):
+    name:    str = pa.Field(semantic="name",   str_length={"min_value": 2, "max_value": 80})
+    email:   str = pa.Field(semantic="email",  str_matches=EMAIL_RE)
+    phone:   str = pa.Field(semantic="phone",  str_length={"min_value": 7, "max_value": 20})
+    country: str = pa.Field(semantic="country", isin=["US", "CA", "GB", "MX"])
+    age:     int = pa.Field(ge=18, le=99)
+
+# Opt-in; the default remains pure-hypothesis.
+df = CustomerSchema.example(size=5, synthesis_backend="faker", seed=42)
+df[["name", "email", "country", "age"]]
+```
+
+`name`/`email`/`phone`/`country` now hold realistic values that still pass
+their constraints; `age` has no Faker semantic and falls back to hypothesis
+(unchanged). Dropping `synthesis_backend="faker"` reproduces the default
+behaviour.
+
+Two details are worth calling out. A `semantic` can always be set explicitly,
+but the Faker backend also infers one narrow case: a `str_matches` check whose
+pattern is *exactly* the canonical email regex
+(`^[^@\s]+@[^@\s]+\.[^@\s]+$`) is treated as `semantic="email"` without you
+having to tag it. An explicit `semantic=` always wins over the inference. An
+`eq=` check on the field disables Faker for that field, since a provider cannot
+honour an arbitrary fixed value.
+
+### Choosing a default backend
+
+`set_config` sets the backend globally, which is convenient once a project has
+decided on one:
+
+```python
+from pandera import set_config
+
+set_config(synthesis_backend="faker")
+```
+
+or via the environment, which needs no code change at all:
+
+```bash
+export PANDERA_SYNTHESIS_BACKEND=faker
+```
+
+An explicit `synthesis_backend=` argument on `strategy()` / `example()` always
+overrides the configured default.
+
+### Reproducibility
+
+`example(..., seed=n)` and `strategy(..., seed=n).example()` reproduce
+byte-identical output for a given `(schema, seed, backend)`. Supplying `seed=`
+routes value generation through a deterministic, engine-agnostic sampler rather
+than hypothesis' own composite strategy:
+
+```python
+a = CustomerSchema.example(size=4, synthesis_backend="faker", seed=42)
+b = CustomerSchema.example(size=4, synthesis_backend="faker", seed=42)
+print("identical:", a.equals(b))
+```
+
+Per-column seeds are derived from a stable digest of the column name mixed with
+the seed, so adding or removing a column does not reshuffle the values of the
+others, and output is identical across processes (`PYTHONHASHSEED` does not
+affect it).
+
+Without `seed=`, output differs between calls, as you'd expect. Note that
+`seed=` is what makes generation deterministic: hypothesis' own global
+`hypothesis.seed(...)` does **not** make a pandas `strategy()` reproducible,
+because the composite strategy draws from an unseeded pool.
+
+`synthesis_backend=` without `seed=` still produces realistic values, but the
+result is not reproducible.
+
+```note
+Reproducibility currently holds for columns whose constraints compile to a
+bounded numeric, temporal, membership or plain-string strategy, and for any
+schema using a realistic `synthesis_backend`. It does **not** yet hold for a
+string column constrained by `str_matches`: the underlying
+`hypothesis.strategies.from_regex` generator is not driven by
+`hypothesis.seed()`, so the same `seed=` yields different matches on each
+call. Until this is fixed, use an explicit `isin=` set or a realistic backend
+if you need a reproducible string column.
+```
+
+### `semantic=` reference { #semantic-reference }
+
+`semantic` is **pure metadata** — it has no validation semantics and never
+affects `validate()`. It may be attached to a `Column`, an `Index`, or a
+`Field` in a `DataFrameModel`.
+
+| `semantic`   | Faker provider   |
+|--------------|------------------|
+| `name`       | `f.name()`       |
+| `first_name` | `f.first_name()` |
+| `last_name`  | `f.last_name()`  |
+| `email`      | `f.email()`      |
+| `phone`      | `f.phone_number()` |
+| `address`    | `f.address()`    |
+| `city`       | `f.city()`       |
+| `state`      | `f.state()`      |
+| `postal_code`| `f.postcode()`   |
+| `country`    | `f.country()`    |
+| `company`    | `f.company()`    |
+| `job`        | `f.job()`        |
+| `boolean`    | `f.boolean()`    |
+| `uuid`       | `f.uuid4()`      |
+| `currency`   | `f.pricetag()`   |
+| `date` / `datetime` | `f.date_object()` / `f.date_time()` |
+
+The full list is defined by
+[`SemanticType`](./reference/generated/pandera.api.synthesis.semantic.SemanticType.html). If a `semantic` is
+untranslatable or infeasible for the schema's constraints, generation silently
+falls back to hypothesis. An invalid `semantic` string raises `ValueError` at
+schema-definition time, so a typo fails fast rather than quietly producing
+unrealistic data:
+
+```python
+try:
+    pa.Column(str, semantic="emial")  # not a SemanticType
+except ValueError as error:
+    print(error)
+```
+
+### Per-backend synthesis { #synthesis-per-backend }
+
+The engine-agnostic value core gives every backend the same `strategy()` /
+`example()` contract and native return types:
+
+| Backend    | `strategy()` / `example()` return | Example |
+|------------|-----------------------------------|---------|
+| pandas     | `pandas.DataFrame`                | [Basic Usage](#basic-usage) |
+| geopandas  | `GeoDataFrame` (pandas-backed)    | [GeoPandas](./geopandas.html) |
+| polars     | `polars.DataFrame`                | [Polars](#polars-synthesis) |
+| ibis       | `ibis.Table`                      | [Ibis](#ibis-synthesis) |
+| datafusion | `datafusion.DataFrame`            | [DataFusion](#datafusion-synthesis) |
+| PySpark    | `pyspark.sql.DataFrame`           | [PySpark](#pyspark-synthesis) |
+
+`pandera.pyarrow` schemas do not support synthesis; the narwhals backend used
+by PyArrow raises `NotImplementedError` from `strategy()` / `example()`.
+
+#### Polars { #polars-synthesis }
+
+```python
+import pandera.polars as pl_pa
+
+polars_schema = pl_pa.DataFrameSchema(
+    {
+        "a": pl_pa.Column(int, pl_pa.Check.in_range(1, 100)),
+        "b": pl_pa.Column(str),
+    }
+)
+
+polars_schema.example(size=3)
+```
+
+#### PySpark { #pyspark-synthesis }
+
+```python
+import pandera.pyspark as spark_pa
+
+spark_schema = spark_pa.DataFrameSchema(
+    {"a": spark_pa.Column(int, spark_pa.Check.in_range(1, 5))}
+)
+
+spark_schema.example(size=3)
+```
+
+PySpark synthesises on the driver and materialises with
+`spark.createDataFrame`, which is what makes `seed=` reproducible for a
+distributed engine. An active `SparkSession` is reused when there is one;
+otherwise a local single-threaded session is created for the call.
+
+#### Ibis { #ibis-synthesis }
+
+```python
+import pandera.ibis as ibis_pa
+
+ibis_schema = ibis_pa.DataFrameSchema(
+    {"a": ibis_pa.Column(int, ibis_pa.Check.in_range(0, 10)), "b": ibis_pa.Column(str)}
+)
+
+ibis_schema.example(size=3)
+```
+
+#### DataFusion { #datafusion-synthesis }
+
+```python
+import pandera.datafusion as df_pa
+
+df_schema = df_pa.DataFrameSchema(
+    {"a": df_pa.Column(int, df_pa.Check.in_range(1, 9)), "b": df_pa.Column(str)}
+)
+
+df_schema.example(size=3)
+```
+
+### Third-party backends
+
+Register a backend either programmatically, with
+[`register_synthesis_backend`](./reference/generated/pandera.api.synthesis.register_synthesis_backend.html):
+
+```python
+from pandera.api.synthesis import register_synthesis_backend, FieldGenerator
+
+class MyGenerator(FieldGenerator):
+    def generate(self, pandera_dtype, constraints, *, semantic=None, seed=None):
+        ...  # return a SearchStrategy, a candidate sequence, or None
+
+class MyBackend:
+    name = "my_synth"
+
+    def field_generator(self):
+        return MyGenerator()
+
+register_synthesis_backend("my_synth", MyBackend())
+```
+
+or declaratively via a packaging entry point, in which case users never have to
+import your package to select it:
+
+```toml
+[project.entry-points."pandera.synthesis_backends"]
+my_synth = "my_pandera_synth:backend"
+```
+
+Entry points are discovered lazily: they are only scanned when a requested name
+is not already registered, so importing pandera never imports a third-party
+backend. Select yours with `schema.example(..., synthesis_backend="my_synth")`
+or `PANDERA_SYNTHESIS_BACKEND=my_synth`.
+
+When writing a backend:
+
+- **Pre-check feasibility against `FieldConstraints`** rather than trial and
+  error. `FieldConstraints` already holds the merged bounds, membership sets,
+  regex patterns and length bounds, so a generator can decide up front whether
+  it can honour them.
+- **Return `None` rather than produce invalid values.** `None` means "no
+  opinion — use the default path", and pandera falls back gracefully.
+- **Honour `seed` for reproducibility.** Seed whatever RNG or generator you use
+  from the `seed` argument.
+- **Don't override an explicit `semantic`** with your own inference; treat
+  `semantic=` as authoritative.
+
+A backend is a structural (duck-typed) protocol, so you never have to inherit
+from anything — implement `name` plus the
+[`FieldGenerator`](./reference/generated/pandera.api.synthesis.protocol.FieldGenerator.html) method for realistic
+field-level values. A second, future capability,
+`synthesize(schema, *, reference_data=None, size=None, seed=None)`, is reserved
+for whole-table statistical synthesis (the SDV-style tier); backends that don't
+implement it simply aren't used for it.
+
+### Synthesis API reference { #synthesis-api }
+
+| Object | Purpose |
+| :----- | :------ |
+| [`SynthesisBackend`](./reference/generated/pandera.api.synthesis.protocol.SynthesisBackend.html) | Protocol for a named, registered backend |
+| [`FieldGenerator`](./reference/generated/pandera.api.synthesis.protocol.FieldGenerator.html)  | Protocol for a field-level realistic generator |
+| [`SemanticType`](./reference/generated/pandera.api.synthesis.semantic.SemanticType.html)    | The `semantic=` categories backends understand |
+| [`register_synthesis_backend`](./reference/generated/pandera.api.synthesis.register_synthesis_backend.html) | Register a backend by name |
+| [`get_synthesis_backend`](./reference/generated/pandera.api.synthesis.get_synthesis_backend.html)     | Resolve a backend by name |
+| [`FakerBackend`](./reference/generated/pandera.strategies.faker_strategies.FakerBackend.html) | The built-in `"faker"` backend |
+| [`FieldConstraints`](./reference/generated/pandera.strategies.constraints.FieldConstraints.html) | Merged, dtype-agnostic constraints for a field |
+| [`SynthesisBackendNotFoundError`](./reference/generated/pandera.errors.SynthesisBackendNotFoundError.html)    | Raised for an unknown backend name |

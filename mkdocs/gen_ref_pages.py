@@ -265,6 +265,7 @@ GROUPS = {
         "pandera.errors.SchemaErrors",
         "pandera.errors.SchemaInitError",
         "pandera.errors.SchemaDefinitionError",
+        "pandera.errors.SynthesisBackendNotFoundError",
     ),
     "extensions": _objects(
         "pandera.extensions",
@@ -359,6 +360,14 @@ GROUPS = {
     ),
     "strategies": _objects(
         "pandera.strategies.pandas_strategies",
+        "pandera.strategies.faker_strategies",
+        "pandera.strategies.constraints.FieldConstraints",
+        "pandera.strategies.constraints.ConstraintConflictError",
+        "pandera.api.synthesis.protocol.SynthesisBackend",
+        "pandera.api.synthesis.protocol.FieldGenerator",
+        "pandera.api.synthesis.semantic.SemanticType",
+        "pandera.api.synthesis.registry.register_synthesis_backend",
+        "pandera.api.synthesis.registry.get_synthesis_backend",
     ),
     "xarray": _objects(
         "pandera.api.xarray.container.DataArraySchema",

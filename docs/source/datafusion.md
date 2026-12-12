@@ -194,6 +194,27 @@ schema.validate(df)
 A check may also return a Python `bool`, for example
 `df.filter(col(key) <= lit(0)).count() == 0`.
 
+## Synthesizing data for testing
+
+*new in 0.36.0*
+
+`DataFrameSchema.strategy()` and `DataFrameSchema.example()` are supported for
+DataFusion and return a native `datafusion.DataFrame`. See
+{ref}`synthesis-per-backend` for the cross-backend contract.
+
+```{code-cell} python
+import pandera.datafusion as pa
+
+schema = pa.DataFrameSchema(
+    {
+        "a": pa.Column(int, pa.Check.in_range(1, 9)),
+        "b": pa.Column(str),
+    }
+)
+
+schema.example(size=3)
+```
+
 ## Limitations
 
 These follow from a `datafusion.DataFrame` being a lazy query plan.

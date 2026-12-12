@@ -124,11 +124,36 @@ schema.validate(df)
 
 ## Synthesizing data for testing
 
-:::{warning}
-The {ref}`data-synthesis-strategies` functionality is not yet supported in
-the polars integration. At this time you can use the polars-native
+`DataFrameSchema.strategy()` and `DataFrameSchema.example()` are supported for
+Polars and return a native `pl.DataFrame`. See
+{ref}`synthesis-per-backend` for the cross-backend contract.
+
+```{code-cell} python
+import pandera.polars as pa
+import polars as pl
+
+schema = pa.DataFrameSchema(
+    {
+        "a": pa.Column(int, pa.Check.in_range(1, 100)),
+        "b": pa.Column(str),
+    }
+)
+
+schema.example(size=3)
+```
+
+The generated frame validates against the schema like any other:
+
+```{code-cell} python
+schema.validate(schema.example(size=5))
+```
+
+:::{note}
+Synthesis is a separate capability from validation. `polars.DataFrame`s are
+eager, so `example()` materialises a frame directly; it does not produce a
+lazy `LazyFrame`, and it is unrelated to polars' native
 [parametric testing](https://docs.pola.rs/py-polars/html/reference/testing.html#parametric-testing)
-functions to generate test data for polars.
+helpers, which you can still use to build your own test data.
 :::
 
 ## How it works
