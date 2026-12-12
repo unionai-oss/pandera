@@ -13,11 +13,6 @@ file_format: mystnb
 
 *new in 0.6.0*
 
-```{tableofcontents}
-:local: true
-:collapse: false
-```
-
 `pandera` provides a utility for generating synthetic data purely from
 pandera schema or schema component objects. Under the hood, the schema metadata
 is collected to create a data-generating strategy using
