@@ -2297,6 +2297,35 @@ def test_to_script_model_keeps_notin_and_str_affix_checks():
         restored.validate(pd.DataFrame({"code": ["tmp_x"]}))
 
 
+def test_to_script_renders_nonfinite_floats_as_literals():
+    """Scripts render ``inf``/``nan`` as ``float(...)`` calls.
+
+    Regression test for #2659: ``repr`` of a non-finite float is the bare
+    name (``inf``, ``nan``), which is not a Python literal, so a generated
+    script raised ``NameError`` on import. The emitter now writes
+    ``float("inf")``, ``float("-inf")`` and ``float("nan")`` instead.
+    """
+    schema = pandera.DataFrameSchema(
+        {
+            "a": pandera.Column(
+                float,
+                checks=[pandera.Check.le(float("inf"))],
+                nullable=True,
+                default=float("nan"),
+            )
+        }
+    )
+    for script_type in ("schema", "model"):
+        script = io.to_script(schema, script_type=script_type)
+        assert 'float("inf")' in script
+        ns: dict = {"__builtins__": __builtins__}
+        exec(script, ns)
+    # The schema script also carries the column default; the model
+    # script does not emit column defaults.
+    script = io.to_script(schema, script_type="schema")
+    assert 'float("nan")' in script
+
+
 def test_to_yaml_lambda_check():
     """Test writing DataFrameSchema to a yaml with lambda check."""
     schema = pandera.DataFrameSchema(
