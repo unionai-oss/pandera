@@ -6,6 +6,7 @@ import polars as pl
 import pytest
 
 import pandera.polars as pa
+from pandera.api import extensions
 from pandera.errors import SchemaDefinitionError, SchemaError
 
 
@@ -230,6 +231,38 @@ def test_polars_date_and_time_statistics_survive_serialization(
     loaded.validate(pl.DataFrame({"a": [valid]}))
     with pytest.raises(SchemaError):
         loaded.validate(pl.DataFrame({"a": [invalid]}))
+
+
+@pytest.mark.parametrize("fmt", ["yaml", "json"])
+@pytest.mark.parametrize(
+    "dtype, label", [[pl.Date, "2020-01-01"], [pl.Time, "12:30:00"]]
+)
+def test_polars_custom_check_string_statistic_is_not_parsed(
+    fmt, dtype, label, monkeypatch
+):
+    """String statistics of custom checks are not parsed as dates or times."""
+    monkeypatch.setattr(
+        pa.Check,
+        "REGISTERED_CUSTOM_CHECKS",
+        dict(pa.Check.REGISTERED_CUSTOM_CHECKS),
+    )
+
+    @extensions.register_check_method(statistics=["label"])
+    def temporal_label_check(data, *, label):
+        return isinstance(label, str)
+
+    schema = pa.DataFrameSchema(
+        {"a": pa.Column(dtype, pa.Check.temporal_label_check(label))}
+    )
+
+    output = schema.to_yaml() if fmt == "yaml" else schema.to_json()
+    loaded = (
+        pa.DataFrameSchema.from_yaml(output)
+        if fmt == "yaml"
+        else pa.DataFrameSchema.from_json(output)
+    )
+
+    assert loaded.columns["a"].checks[0].statistics == {"label": label}
 
 
 @pytest.mark.parametrize("fmt", ["yaml", "json"])
