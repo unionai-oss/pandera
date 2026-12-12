@@ -190,6 +190,42 @@ def test_logical_datatype_coerce_value(
         assert coerced_value == expected_value
 
 
+@pytest.mark.parametrize(
+    "value, datatype, expected",
+    [
+        # the sign is not a digit
+        (Decimal("-12.34"), pandas_engine.Decimal(4, 2), True),
+        (Decimal("-1"), pandas_engine.Decimal(1, 0), True),
+        # the leading zero of a value below 1 is not a digit
+        (Decimal("0.12"), pandas_engine.Decimal(2, 2), True),
+        (Decimal("-0.12"), pandas_engine.Decimal(2, 2), True),
+        # exponent notation: 0.0000001 has scale 7, 1E+2 is 100
+        (Decimal("1E-7"), pandas_engine.Decimal(10, 2), False),
+        (Decimal("1E-7"), pandas_engine.Decimal(10, 7), True),
+        (Decimal("1E+2"), pandas_engine.Decimal(3, 0), True),
+        (Decimal("1E+2"), pandas_engine.Decimal(2, 0), False),
+        (Decimal("-123.45"), pandas_engine.Decimal(4, 2), False),
+        (Decimal("Infinity"), pandas_engine.Decimal(28, 2), False),
+    ],
+)
+def test_decimal_check_precision_and_scale(
+    value: Decimal, datatype: pandas_engine.Decimal, expected: bool
+):
+    """Test that the decimal check counts digits, not characters."""
+    data = pd.Series([value], dtype="object")
+    actual = datatype.check(pandas_engine.Engine.dtype(data.dtype), data)
+    assert list(cast(Iterable, actual)) == [expected]
+
+
+def test_decimal_coerced_negative_values_pass_check():
+    """Test that negative values coerced to a decimal pass its dtype check."""
+    schema = pa.DataFrameSchema(
+        {"col": pa.Column(pa.Decimal(4, 2), coerce=True)}
+    )
+    validated = schema.validate(pd.DataFrame({"col": [-12.345, 1.5]}))
+    assert validated["col"].tolist() == [Decimal("-12.34"), Decimal("1.50")]
+
+
 @pytest.mark.parametrize("precision,scale", [(-1, None), (0, 0), (1, 2)])
 def test_invalid_decimal_params(precision: int, scale: int):
     """Test invalid decimal params."""
