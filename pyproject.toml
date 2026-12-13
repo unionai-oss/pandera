@@ -73,6 +73,7 @@ io = [
 ]
 frictionless = [
     "frictionless <= 4.40.8",
+    "petl < 1.8.2",
 ]
 mypy = [
     "pandas-stubs",
@@ -133,6 +134,7 @@ all = [
     "pyyaml >= 5.1",
     "black",
     "frictionless <= 4.40.8",
+    "petl < 1.8.2",
     "pyspark[connect] >= 3.2.0",
     "modin",
     "ray",
@@ -168,6 +170,7 @@ dev = [
     "black",
     "cf_xarray",
     "frictionless <= 4.40.8",
+    "petl < 1.8.2",
     "duckdb",
     "hypothesis >= 6.92.7",
     "ipdb",
