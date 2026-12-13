@@ -1204,7 +1204,7 @@ def str_startswith_strategy(
     :param string: string pattern.
     :returns: ``hypothesis`` strategy
     """
-    pattern = rf"\A(?:{string})"
+    pattern = rf"\A(?:{re.escape(string)})"
     if strategy is None:
         return st.from_regex(pattern, fullmatch=False).map(
             to_numpy_dtype(pandera_dtype).type
@@ -1226,7 +1226,7 @@ def str_endswith_strategy(
     :param string: string pattern.
     :returns: ``hypothesis`` strategy
     """
-    pattern = rf"(?:{string})\Z"
+    pattern = rf"(?:{re.escape(string)})\Z"
     if strategy is None:
         return st.from_regex(pattern, fullmatch=False).map(
             to_numpy_dtype(pandera_dtype).type
@@ -2062,14 +2062,16 @@ def dataframe_strategy(
                     )
 
         # collect all non-element-wise column checks with undefined strategies
-        # Constraint adapters fully describe the element distribution, so
-        # they don't need a redundant ``.filter`` pass on the dataframe.
+        # Custom strategies and constraint adapters already shape the
+        # column values in ``column.strategy_component``, so they don't
+        # need a redundant ``.filter`` pass on the dataframe.
         undefined_strat_column_checks: dict[str, list] = defaultdict(list)
         for col_name, column in expanded_columns.items():
             undefined_strat_column_checks[col_name].extend(
                 check
                 for check in column.checks
-                if STRATEGY_DISPATCHER.get((check.name, pd.DataFrame)) is None
+                if check.strategy is None
+                and STRATEGY_DISPATCHER.get((check.name, pd.DataFrame)) is None
                 and getattr(check, "constraint", None) is None
                 and CONSTRAINT_DISPATCHER.get((check.name, pd.Series)) is None
                 and not check.element_wise
