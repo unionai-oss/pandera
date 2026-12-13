@@ -14,6 +14,7 @@ import inspect
 import operator
 import re
 import warnings
+import zlib
 from collections import defaultdict
 from collections.abc import Callable, Sequence
 from copy import deepcopy
@@ -807,40 +808,6 @@ def _coerce_base(base):
     return st.just(base)
 
 
-def _constraint_checker(constraints: FieldConstraints):
-    """A predicate enforcing the merged ``FieldConstraints``.
-
-    Used as a redundancy layer when a realistic backend supplies a base value:
-    realistic providers only *approximately* honour the schema, and this
-    guarantees the drawn value still passes ``validate()``.
-    """
-    import re as _re
-
-    def check(value: Any) -> bool:
-        if constraints.eq is not UNSET and value != constraints.eq:
-            return False
-        if constraints.isin is not None and value not in constraints.isin:
-            return False
-        if constraints.notin and value in constraints.notin:
-            return False
-        if constraints.regex_fullmatch:
-            sval = str(value)
-            if not all(
-                _re.fullmatch(p, sval) for p in constraints.regex_fullmatch
-            ):
-                return False
-        if constraints.regex_search:
-            sval = str(value)
-            if not all(_re.search(p, sval) for p in constraints.regex_search):
-                return False
-        for _name, predicate in constraints.residual_filters:
-            if not predicate(value):
-                return False
-        return True
-
-    return check
-
-
 def compile_field_strategy(
     pandera_dtype: DataType,
     constraints: FieldConstraints,
@@ -899,7 +866,9 @@ def compile_field_strategy(
             base = None
         realistic = _coerce_base(base)
         if realistic is not None:
-            return realistic.filter(_constraint_checker(constraints))
+            from pandera.strategies._values import _make_checker
+
+            return realistic.filter(_make_checker(constraints))
 
     # 1. Equality short-circuits everything.
     if constraints.eq is not UNSET:
@@ -1235,7 +1204,7 @@ def str_startswith_strategy(
     :param string: string pattern.
     :returns: ``hypothesis`` strategy
     """
-    pattern = rf"\A(?:{string})"
+    pattern = rf"\A(?:{re.escape(string)})"
     if strategy is None:
         return st.from_regex(pattern, fullmatch=False).map(
             to_numpy_dtype(pandera_dtype).type
@@ -1257,7 +1226,7 @@ def str_endswith_strategy(
     :param string: string pattern.
     :returns: ``hypothesis`` strategy
     """
-    pattern = rf"(?:{string})\Z"
+    pattern = rf"(?:{re.escape(string)})\Z"
     if strategy is None:
         return st.from_regex(pattern, fullmatch=False).map(
             to_numpy_dtype(pandera_dtype).type
@@ -1854,7 +1823,7 @@ def _seeded_dataframe_strategy(
             col.checks,
             semantic=getattr(col, "semantic", None),
             synthesis_backend=synthesis_backend,
-            seed=(seed + hash(name)) & 0xFFFFFFFF,
+            seed=(seed + zlib.crc32(name.encode("utf-8"))) & 0xFFFFFFFF,
         )
         n = size if size is not None else 5
         values = [next(sampler) for _ in range(n)]
@@ -2093,14 +2062,16 @@ def dataframe_strategy(
                     )
 
         # collect all non-element-wise column checks with undefined strategies
-        # Constraint adapters fully describe the element distribution, so
-        # they don't need a redundant ``.filter`` pass on the dataframe.
+        # Custom strategies and constraint adapters already shape the
+        # column values in ``column.strategy_component``, so they don't
+        # need a redundant ``.filter`` pass on the dataframe.
         undefined_strat_column_checks: dict[str, list] = defaultdict(list)
         for col_name, column in expanded_columns.items():
             undefined_strat_column_checks[col_name].extend(
                 check
                 for check in column.checks
-                if STRATEGY_DISPATCHER.get((check.name, pd.DataFrame)) is None
+                if check.strategy is None
+                and STRATEGY_DISPATCHER.get((check.name, pd.DataFrame)) is None
                 and getattr(check, "constraint", None) is None
                 and CONSTRAINT_DISPATCHER.get((check.name, pd.Series)) is None
                 and not check.element_wise

@@ -3435,6 +3435,70 @@ def test_drop_invalid_rows_no_parser_invalid_value():
     pd.testing.assert_frame_equal(result, expected)
 
 
+@pytest.mark.parametrize("dtype", ["date", "datetime64[ns]"])
+@pytest.mark.parametrize(
+    "make_schema, as_frame",
+    [
+        (
+            lambda dtype: DataFrameSchema(
+                {"dates": Column(dtype, coerce=True)},
+                drop_invalid_rows=True,
+            ),
+            True,
+        ),
+        (
+            lambda dtype: DataFrameSchema(
+                {
+                    "dates": Column(
+                        dtype,
+                        coerce=True,
+                        parsers=Parser(lambda s: s.str.strip()),
+                        drop_invalid_rows=True,
+                    )
+                }
+            ),
+            True,
+        ),
+        (
+            lambda dtype: Column(
+                dtype,
+                name="dates",
+                coerce=True,
+                parsers=Parser(lambda s: s.str.strip()),
+                drop_invalid_rows=True,
+            ),
+            True,
+        ),
+        (
+            lambda dtype: SeriesSchema(
+                dtype, coerce=True, drop_invalid_rows=True
+            ),
+            False,
+        ),
+    ],
+    ids=["dataframe_schema", "nested_column", "column", "series_schema"],
+)
+def test_drop_invalid_rows_raises_coercion_error_without_failure_cases(
+    make_schema, as_frame, dtype
+):
+    """A coercion error that names no failing rows is raised, not dropped.
+
+    Each value parses on its own, but pandas can't coerce the mixed date
+    formats as a whole, so the error has no failure cases (#1653). The
+    columns with ``drop_invalid_rows`` have a parser so that coercion runs
+    in the array backend, where rows are dropped.
+    """
+    dates = pd.Series(["2024-01-31", "January 31, 2024"], name="dates")
+    schema = make_schema(dtype)
+
+    with pytest.raises(errors.SchemaErrors) as exc_info:
+        schema.validate(dates.to_frame() if as_frame else dates, lazy=True)
+
+    assert SchemaErrorReason.DATATYPE_COERCION in {
+        err.reason_code for err in exc_info.value.schema_errors
+    }
+
+
 def test_schema_coerce() -> None:
     """Test that setting coerce=True for a DataFrameSchema is sufficient to coerce a column."""
 

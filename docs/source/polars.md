@@ -41,7 +41,7 @@ export PANDERA_USE_NARWHALS_BACKEND=True
 ```python
 import pandera.polars as pa
 
-pa.set_config(use_narwhals_backend=True)
+pa.config.set_config(use_narwhals_backend=True)
 ```
 
 You can call {func}`~pandera.polars.set_config` before or after importing

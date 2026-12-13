@@ -31,7 +31,7 @@ pip install 'pandera[pyspark]'
     ```python
     import pandera.pyspark as pa
 
-    pa.set_config(use_narwhals_backend=True)
+    pa.config.set_config(use_narwhals_backend=True)
     ```
 
     You can call [`set_config`](./reference/generated/pandera.set_config.html) before or after importing
