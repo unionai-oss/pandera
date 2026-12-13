@@ -27,6 +27,7 @@ from pandera.api.polars.model_config import BaseConfig
 from pandera.api.polars.types import PolarsFrame
 from pandera.engines import polars_engine as pe
 from pandera.errors import SchemaInitError
+from pandera.import_utils import strategy_import_error
 from pandera.typing import AnnotationInfo
 from pandera.typing.polars import DataFrame, LazyFrame, Series
 from pandera.utils import docstring_substitution
@@ -158,6 +159,40 @@ class DataFrameModel(_DataFrameModel[pl.LazyFrame, DataFrameSchema]):
 
         return columns
 
+    @overload
+    def __new__(  # type: ignore [misc]
+        cls: type[Self],
+        check_obj: pl.DataFrame,
+        head: int | None = None,
+        tail: int | None = None,
+        sample: int | None = None,
+        random_state: int | None = None,
+        lazy: bool = False,
+        inplace: bool = False,
+    ) -> DataFrame[Self]: ...
+
+    @overload
+    def __new__(  # type: ignore [misc]
+        cls: type[Self],
+        check_obj: pl.LazyFrame,
+        head: int | None = None,
+        tail: int | None = None,
+        sample: int | None = None,
+        random_state: int | None = None,
+        lazy: bool = False,
+        inplace: bool = False,
+    ) -> LazyFrame[Self]: ...
+
+    @docstring_substitution(validate_doc=BaseSchema.validate.__doc__)
+    def __new__(  # type: ignore [misc]
+        cls: type[Self], *args, **kwargs
+    ) -> Union[LazyFrame[Self], DataFrame[Self]]:
+        """%(validate_doc)s"""
+        return cast(
+            Union[LazyFrame[Self], DataFrame[Self]],
+            cls.validate(*args, **kwargs),
+        )
+
     @classmethod
     @overload
     def validate(
@@ -204,6 +239,13 @@ class DataFrameModel(_DataFrameModel[pl.LazyFrame, DataFrameSchema]):
             return cast(LazyFrame[Self], result)
         else:
             return cast(DataFrame[Self], result)
+
+    @classmethod
+    @docstring_substitution(example_doc=BaseSchema.example.__doc__)
+    @strategy_import_error
+    def example(cls: type[Self], **kwargs) -> DataFrame[Self]:
+        """%(example_doc)s"""
+        return cast(DataFrame[Self], cls.to_schema().example(**kwargs))
 
     @classmethod
     def to_json_schema(cls):

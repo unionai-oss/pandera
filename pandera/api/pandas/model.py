@@ -31,6 +31,7 @@ from pandera.dtypes import DataType
 from pandera.engines import numpy_engine, pandas_engine
 from pandera.engines.pandas_engine import Engine, PythonGenericType
 from pandera.errors import SchemaInitError
+from pandera.import_utils import strategy_import_error
 from pandera.typing import (
     AnnotationInfo,
     DataFrame,
@@ -246,6 +247,11 @@ class DataFrameModel(_DataFrameModel[pd.DataFrame, DataFrameSchema]):
 
         return columns, _build_schema_index(indices, **multiindex_kwargs)
 
+    @docstring_substitution(validate_doc=BaseSchema.validate.__doc__)
+    def __new__(cls: type[Self], *args, **kwargs) -> DataFrame[Self]:  # type: ignore [misc]
+        """%(validate_doc)s"""
+        return cast(DataFrame[Self], cls.validate(*args, **kwargs))
+
     @classmethod
     @docstring_substitution(validate_doc=BaseSchema.validate.__doc__)
     def validate(
@@ -265,6 +271,13 @@ class DataFrameModel(_DataFrameModel[pd.DataFrame, DataFrameSchema]):
                 check_obj, head, tail, sample, random_state, lazy, inplace
             ),
         )
+
+    @classmethod
+    @docstring_substitution(example_doc=BaseSchema.example.__doc__)
+    @strategy_import_error
+    def example(cls: type[Self], **kwargs) -> DataFrame[Self]:
+        """%(example_doc)s"""
+        return cast(DataFrame[Self], cls.to_schema().example(**kwargs))
 
     @classmethod
     def to_json_schema(cls):
