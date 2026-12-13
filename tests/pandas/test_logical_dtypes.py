@@ -209,7 +209,7 @@ def test_logical_datatype_coerce_value(
     ],
 )
 def test_decimal_check_precision_and_scale(
-    value: Decimal, datatype: pandas_engine.Decimal, expected: bool
+    value: Decimal, datatype: pandas_engine.DataType, expected: bool
 ):
     """Test that the decimal check counts digits, not characters."""
     data = pd.Series([value], dtype="object")
