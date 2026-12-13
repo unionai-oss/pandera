@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import math
 import re
 import warnings
 from functools import partial
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from pandera.engines import pandas_engine
 from pandera.io._minimal import COLUMN_DEFAULTS, DF_SCHEMA_DEFAULTS
@@ -229,6 +230,42 @@ def _schema_script_imports(backend: str) -> str:
     raise ValueError(f"unknown backend {backend!r}")
 
 
+def _format_value(value: Any) -> str:
+    """Format a Python value as valid Python source for emitted scripts.
+
+    Non-finite floats (``inf``, ``-inf``, ``nan``) have a ``repr`` that is
+    not a valid Python literal, so they are emitted as ``float(...)`` calls
+    both at top level and inside standard containers.
+    """
+    if isinstance(value, float) and not math.isfinite(value):
+        if math.isnan(value):
+            return 'float("nan")'
+        return 'float("inf")' if value > 0 else 'float("-inf")'
+    if type(value) is list:
+        return f"[{', '.join(_format_value(item) for item in value)}]"
+    if type(value) is tuple:
+        if not value:
+            return "()"
+        if len(value) == 1:
+            return f"({_format_value(value[0])},)"
+        return f"({', '.join(_format_value(item) for item in value)})"
+    if type(value) is dict:
+        items = ", ".join(
+            f"{_format_value(k)}: {_format_value(v)}" for k, v in value.items()
+        )
+        return f"{{{items}}}"
+    if type(value) is set:
+        if not value:
+            return "set()"
+        return f"{{{', '.join(_format_value(item) for item in value)}}}"
+    if type(value) is frozenset:
+        if not value:
+            return "frozenset()"
+        items = ", ".join(_format_value(item) for item in value)
+        return f"frozenset({{{items}}})"
+    return repr(value)
+
+
 def _format_checks(checks_list, *, qual: str = ""):
     """Format checks into string representation including options.
 
@@ -273,16 +310,16 @@ def _format_checks(checks_list, *, qual: str = ""):
 
         if isinstance(check_kwargs, dict):
             args = ", ".join(
-                f"{k}={v.__repr__()}" for k, v in check_kwargs.items()
+                f"{k}={_format_value(v)}" for k, v in check_kwargs.items()
             )
         else:
-            args = check_kwargs.__repr__()
+            args = _format_value(check_kwargs)
 
         if options:
             if args:
                 args += ", "
             args += ", ".join(
-                f"{k}={v.__repr__()}" for k, v in options.items()
+                f"{k}={_format_value(v)}" for k, v in options.items()
             )
 
         checks.append(f"{qual}Check.{check_name}({args})")
@@ -323,7 +360,8 @@ def _format_index(
         return index[0]
 
     options = "".join(
-        f", {key}={val!r}" for key, val in (multiindex_options or {}).items()
+        f", {key}={_format_value(val)}"
+        for key, val in (multiindex_options or {}).items()
     )
     return MULTIINDEX_TEMPLATE.format(
         qual=qual, indexes=",".join(index), options=options
@@ -348,9 +386,9 @@ def _format_column_minimal(column, *, qual: str = "", backend: str = "pandas"):
         val = getattr(column, attr)
         if val == COLUMN_DEFAULTS[attr]:
             continue
-        parts.append(f"{attr}={val!r}")
+        parts.append(f"{attr}={_format_value(val)}")
     if column.metadata:
-        parts.append(f"metadata={column.metadata!r}")
+        parts.append(f"metadata={_format_value(column.metadata)}")
     if not parts:
         return f"{qual}Column()"
     inner = ",\n    ".join(parts)
@@ -389,9 +427,9 @@ def _to_script_minimal(dataframe_schema, *, backend: str = "pandas"):
         if key == "dtype" and val is not None:
             parts.append(f"dtype={_dtype_expr(val, backend)}")
         else:
-            parts.append(f"{key}={val!r}")
+            parts.append(f"{key}={_format_value(val)}")
     if getattr(dataframe_schema, "metadata", None):
-        parts.append(f"metadata={dataframe_schema.metadata!r}")
+        parts.append(f"metadata={_format_value(dataframe_schema.metadata)}")
     if getattr(dataframe_schema, "drop_invalid_rows", False):
         parts.append(
             f"drop_invalid_rows={dataframe_schema.drop_invalid_rows!r}"

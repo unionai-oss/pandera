@@ -1,6 +1,7 @@
 """Unit tests for io module"""
 
 import datetime as dt
+import math
 import platform
 import tempfile
 from io import StringIO
@@ -3420,3 +3421,96 @@ def test_unsortable_set_statistic_survives_serialization(
     loaded = deserialize(serialize(schema))
     (check,) = loaded.columns["a"].checks
     assert check.statistics == {"values": frozenset({1, "x"})}
+
+
+@pytest.mark.parametrize("minimal", [True, False])
+@pytest.mark.parametrize("script_type", ["schema", "model"])
+def test_to_script_non_finite_floats_from_infer_schema(minimal, script_type):
+    """Inferred schemas containing inf/-inf bounds emit executable scripts."""
+    df = pd.DataFrame(
+        {
+            "pos_inf": [1.0, float("inf"), float("nan")],
+            "neg_inf": [float("-inf"), -1.0, 0.0],
+        }
+    )
+    inferred = pandera.infer_schema(df)
+    script = io.to_script(inferred, minimal=minimal, script_type=script_type)
+
+    assert 'float("inf")' in script
+    assert 'float("-inf")' in script
+
+    ns: dict = {"__builtins__": __builtins__}
+    exec(script, ns)  # pylint: disable=exec-used
+    restored = (
+        ns["schema"]
+        if script_type == "schema"
+        else ns["GeneratedModel"].to_schema()
+    )
+    restored.validate(df)
+
+
+@pytest.mark.parametrize("minimal", [True, False])
+@pytest.mark.parametrize("script_type", ["schema", "model"])
+def test_to_script_non_finite_floats_in_checks_and_containers(
+    minimal, script_type
+):
+    """Non-finite floats in scalar checks, containers, defaults, and metadata
+    emit valid Python expressions."""
+    schema = DataFrameSchema(
+        {
+            "a": pandera.Column(
+                float,
+                checks=[
+                    pandera.Check.ge(float("-inf")),
+                    pandera.Check.le(float("inf")),
+                    pandera.Check.in_range(
+                        min_value=float("-inf"),
+                        max_value=float("inf"),
+                        include_min=False,
+                    ),
+                    pandera.Check.isin(
+                        [1.0, float("inf"), float("-inf"), float("nan")]
+                    ),
+                ],
+                default=float("nan"),
+                metadata={
+                    "upper": float("inf"),
+                    "lower": (float("-inf"),),
+                    "tags": frozenset({float("nan")}),
+                },
+                nullable=True,
+            ),
+            "b": pandera.Column(
+                float,
+                checks=[
+                    pandera.Check.in_range(
+                        min_value=float("-inf"),
+                        max_value=float("inf"),
+                    ),
+                    pandera.Check.ne(float("nan")),
+                ],
+                nullable=True,
+            ),
+        },
+        metadata={"sentinel": float("inf")},
+    )
+    script = io.to_script(schema, minimal=minimal, script_type=script_type)
+
+    assert 'float("inf")' in script
+    assert 'float("-inf")' in script
+    assert 'float("nan")' in script
+
+    ns: dict = {"__builtins__": __builtins__}
+    exec(script, ns)  # pylint: disable=exec-used
+    restored = (
+        ns["schema"]
+        if script_type == "schema"
+        else ns["GeneratedModel"].to_schema()
+    )
+    assert restored.columns["a"].checks
+    assert restored.columns["b"].checks
+    if script_type == "schema" and minimal:
+        assert math.isnan(restored.columns["a"].default)
+        assert restored.columns["a"].metadata["upper"] == float("inf")
+        assert restored.columns["a"].metadata["lower"] == (float("-inf"),)
+        assert restored.metadata == {"sentinel": float("inf")}

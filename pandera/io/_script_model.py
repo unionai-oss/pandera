@@ -8,6 +8,7 @@ from typing import Any, Literal
 
 from pandera.api.checks import Check
 from pandera.io._minimal import COLUMN_DEFAULTS, DF_SCHEMA_DEFAULTS
+from pandera.io.common_io import _format_value
 
 BackendId = Literal["pandas", "polars", "ibis", "pyspark"]
 
@@ -88,23 +89,23 @@ def _in_range_field_value(stats: dict[str, Any]) -> str:
         imn = stats.get("include_min", True)
         imx = stats.get("include_max", True)
         if imn is True and imx is True:
-            return f"({mv!r}, {xv!r})"
-    return repr(stats)
+            return f"({_format_value(mv)}, {_format_value(xv)})"
+    return _format_value(stats)
 
 
 def _str_length_field_value(stats: dict[str, Any]) -> str:
     ev = stats.get("exact_value")
     if ev is not None:
-        return repr(ev)
+        return _format_value(ev)
     mv = stats.get("min_value")
     xv = stats.get("max_value")
     if mv is not None and xv is not None:
-        return f"({mv!r}, {xv!r})"
+        return f"({_format_value(mv)}, {_format_value(xv)})"
     if mv is not None:
-        return f"({mv!r},)"
+        return f"({_format_value(mv)},)"
     if xv is not None:
-        return f"(None, {xv!r})"
-    return repr(stats)
+        return f"(None, {_format_value(xv)})"
+    return _format_value(stats)
 
 
 def _field_kwarg_for_check(check: Check) -> tuple[str, str] | None:
@@ -124,36 +125,36 @@ def _field_kwarg_for_check(check: Check) -> tuple[str, str] | None:
     if check.name == "str_length":
         return fname, _str_length_field_value(st)
     if check.name == "between":
-        return fname, repr(st)
+        return fname, _format_value(st)
     if check.name == "isin":
         vals = st.get("allowed_values")
         if vals is None:
             vals = st.get("values")
-        return fname, repr(vals)
+        return fname, _format_value(vals)
     if check.name == "notin":
         vals = st.get("forbidden_values")
         if vals is None:
             vals = st.get("allowed_values")
         if vals is None:
             vals = st.get("values")
-        return fname, repr(vals)
+        return fname, _format_value(vals)
     if check.name in ("str_contains", "str_matches"):
-        return fname, repr(st.get("pattern"))
+        return fname, _format_value(st.get("pattern"))
     if check.name in ("str_endswith", "str_startswith"):
         val = st.get("string")
         if val is None:
             val = st.get("pattern")
-        return fname, repr(val)
+        return fname, _format_value(val)
     if check.name in ("equal_to", "not_equal_to"):
-        return fname, repr(st.get("value"))
+        return fname, _format_value(st.get("value"))
     if check.name in ("greater_than", "greater_than_or_equal_to"):
-        return fname, repr(st.get("min_value"))
+        return fname, _format_value(st.get("min_value"))
     if check.name in ("less_than", "less_than_or_equal_to"):
-        return fname, repr(st.get("max_value"))
+        return fname, _format_value(st.get("max_value"))
     if check.name == "unique_values_eq":
-        return fname, repr(st.get("values"))
+        return fname, _format_value(st.get("values"))
 
-    return fname, repr(st)
+    return fname, _format_value(st)
 
 
 def _format_field_from_column(
@@ -197,7 +198,7 @@ def _format_field_from_column(
             continue
         if val is None and attr in ("title", "description"):
             continue
-        parts.append(f"{attr}={val!r}")
+        parts.append(f"{attr}={_format_value(val)}")
 
     if not parts:
         return ""
@@ -242,7 +243,7 @@ def _config_class_body(schema: Any) -> str:
         val = getattr(schema, key)
         if val == DF_SCHEMA_DEFAULTS[key]:
             continue
-        lines.append(f"        {key} = {val!r}")
+        lines.append(f"        {key} = {_format_value(val)}")
     if not lines:
         return ""
     return "\n    class Config:\n" + "\n".join(lines) + "\n"
