@@ -19,3 +19,28 @@
     ParsedColumn</a>, and parse unstructured data with the
   <a href="{{ _root }}decisions.html">decisions API</a>.
 {% endblock %}
+
+{#- Runnable code cells (Pyodide). A page opts in with front matter:
+
+      runnable:
+        packages: [pandas]
+
+    which turns its Python code blocks into cells with Run/Edit buttons that
+    execute in the reader's browser. See js/pyodide_runner.js and
+    hooks/pyodide_runtime.py. -#}
+{% block scripts %}
+  {{ super() }}
+  {%- if page and page.meta and page.meta.runnable %}
+    {%- set _pyo = config.extra.pyodide or {} -%}
+    {%- set _run = page.meta.runnable if page.meta.runnable is mapping else {} -%}
+    {%- set _cfg = {
+      "pyodideVersion": _pyo.version or "314.0.8",
+      "packages": _run.packages or _pyo.packages or ["pandas"],
+      "wheel": (base_url ~ "/" ~ _pyo.wheel) if _pyo.wheel else none,
+      "requirement": _pyo.requirement or "pandera",
+      "worker": base_url ~ "/js/pyodide_worker.js",
+    } %}
+    <script id="pandera-runtime-config" type="application/json">{{ _cfg | tojson }}</script>
+    <script src="{{ 'js/pyodide_runner.js' | url }}"></script>
+  {%- endif %}
+{% endblock %}

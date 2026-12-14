@@ -101,6 +101,10 @@ class DataFrameSchemaBackend(PolarsSchemaBackend):
                 )
             except SchemaErrors as exc:
                 error_handler.collect_errors(exc.schema_errors)
+                if parser == self.coerce_dtype:
+                    # continue with the columns that could be coerced, so
+                    # they aren't reported as having the wrong dtype
+                    check_lf = _to_lazy(exc.data)
 
         # collect schema components
         components = self.collect_schema_components(
@@ -118,6 +122,7 @@ class DataFrameSchemaBackend(PolarsSchemaBackend):
         )
         # all checks after subsampling are run on lazyframe
         sample_lf = _to_lazy(sample)
+        is_subsampled = sample is not check_obj_parsed
 
         core_checks = [
             (self.check_column_presence, (check_lf, schema, column_info)),
@@ -158,16 +163,6 @@ class DataFrameSchemaBackend(PolarsSchemaBackend):
                     original_exc=result.original_exc,
                 )
 
-        # Propagate nested Column drop_invalid_rows to the container output
-        # (non-mutating). Skipped under head/tail/sample subsampling because a
-        # dropped subsample cannot be mapped back onto the full frame (matching
-        # the pandas backend).
-        if sample is check_obj_parsed:
-            check_lf = self._apply_nested_drop_invalid_rows(
-                check_lf, components, lazy
-            )
-            check_obj_parsed = _to_frame_kind(check_lf, return_type)
-
         if error_handler.collected_errors:
             if getattr(schema, "drop_invalid_rows", False):
                 check_obj_parsed = self.drop_invalid_rows(
@@ -179,6 +174,18 @@ class DataFrameSchemaBackend(PolarsSchemaBackend):
                     schema_errors=error_handler.schema_errors,
                     data=check_obj_parsed,
                 )
+
+        # Propagate nested Column drop_invalid_rows to the container output
+        # (non-mutating). Skipped under head/tail/sample subsampling because a
+        # dropped subsample cannot be mapped back onto the full frame (matching
+        # the pandas backend).
+        if not is_subsampled and any(
+            getattr(c, "drop_invalid_rows", False) for c in components
+        ):
+            check_lf = self._apply_nested_drop_invalid_rows(
+                _to_lazy(check_obj_parsed), components, lazy
+            )
+            check_obj_parsed = _to_frame_kind(check_lf, return_type)
 
         return check_obj_parsed
 
@@ -468,6 +475,14 @@ class DataFrameSchemaBackend(PolarsSchemaBackend):
             out = result.parser_output  # type: ignore[assignment]
 
         for name, parser in field_parsers:
+            # A field parser transforms the values of its own column.
+            # Skip it when the column is absent: an optional column has
+            # nothing to parse, and a required column is reported by the
+            # column-presence check instead of failing here with a raw
+            # ColumnNotFoundError (see issue #2700). Derivation parsers
+            # above are unaffected, they can create columns.
+            if name not in out.columns:
+                continue
             result = parser(out, name)
             output = result.parser_output
             if isinstance(output, pl.Series):
@@ -614,6 +629,8 @@ class DataFrameSchemaBackend(PolarsSchemaBackend):
         try:
             check_lf = self._coerce_dtype_helper(check_lf, schema)
         except SchemaErrors as err:
+            # keep the columns that could be coerced
+            check_lf = err.data
             for schema_error in err.schema_errors:
                 error_handler.collect_error(
                     get_error_category(
@@ -677,67 +694,77 @@ class DataFrameSchemaBackend(PolarsSchemaBackend):
             if not getattr(c, "regex", False)
         }
 
-        try:
-            if schema.dtype is not None:
-                obj = getattr(schema.dtype, coerce_fn)(obj)
+        def _collect_coercion_error(exc, error_schema, dtype, key):
+            if isinstance(exc, ParserError):
+                message = exc.args[0]
+                failure_cases = exc.failure_cases
+                check_output = exc.parser_output
             else:
-                for col_schema in schema.columns.values():
-                    if (
-                        not col_schema.required
-                        and col_schema.name not in lf_columns
-                    ):
-                        continue
+                message = (
+                    f"Error while coercing '{key}' to type {dtype}: {exc}"
+                )
+                failure_cases = None
+                check_output = None
+            error_handler.collect_error(
+                get_error_category(SchemaErrorReason.DATATYPE_COERCION),
+                SchemaErrorReason.DATATYPE_COERCION,
+                SchemaError(
+                    schema=error_schema,
+                    data=obj,
+                    message=message,
+                    check=f"coerce_dtype('{dtype}')",
+                    reason_code=SchemaErrorReason.DATATYPE_COERCION,
+                    failure_cases=failure_cases,
+                    check_output=check_output,
+                ),
+            )
 
-                    if schema.coerce or col_schema.coerce:
-                        if getattr(col_schema, "regex", False):
-                            # Coerce each regex-matched column individually so
-                            # a coercion failure reports the concrete column
-                            # name instead of the regex pattern (issue #2363,
-                            # mirroring the check path fixed in #2221).
-                            matched_columns = [
-                                name
-                                for name in get_lazyframe_column_names(
-                                    obj.select(pl.col(col_schema.selector))
-                                )
-                                if name not in explicit_column_names
-                            ]
-                            for matched_column in matched_columns:
-                                obj = getattr(col_schema.dtype, coerce_fn)(
-                                    PolarsData(obj, matched_column)
-                                )
-                        else:
-                            obj = getattr(col_schema.dtype, coerce_fn)(
-                                PolarsData(obj, col_schema.selector)
+        def _coerce(dtype, data, error_schema, key):
+            # Coerce one column at a time and keep going on failure, so that
+            # lazy validation reports the coercion errors of every column.
+            nonlocal obj
+            try:
+                obj = getattr(dtype, coerce_fn)(data)
+            except (ParserError, pl.exceptions.ComputeError) as exc:
+                _collect_coercion_error(exc, error_schema, dtype, key)
+
+        if schema.dtype is not None:
+            _coerce(schema.dtype, obj, schema, schema.name)
+        else:
+            for col_schema in schema.columns.values():
+                if (
+                    not col_schema.required
+                    and col_schema.name not in lf_columns
+                ):
+                    continue
+
+                if schema.coerce or col_schema.coerce:
+                    if getattr(col_schema, "regex", False):
+                        # Coerce each regex-matched column individually so
+                        # a coercion failure reports the concrete column
+                        # name instead of the regex pattern (issue #2363,
+                        # mirroring the check path fixed in #2221).
+                        matched_columns = [
+                            name
+                            for name in get_lazyframe_column_names(
+                                obj.select(pl.col(col_schema.selector))
                             )
-        except ParserError as exc:
-            error_handler.collect_error(
-                get_error_category(SchemaErrorReason.DATATYPE_COERCION),
-                SchemaErrorReason.DATATYPE_COERCION,
-                SchemaError(
-                    schema=schema,
-                    data=obj,
-                    message=exc.args[0],
-                    check=f"coerce_dtype('{schema.dtypes}')",
-                    reason_code=SchemaErrorReason.DATATYPE_COERCION,
-                    failure_cases=exc.failure_cases,
-                    check_output=exc.parser_output,
-                ),
-            )
-        except pl.exceptions.ComputeError as exc:
-            error_handler.collect_error(
-                get_error_category(SchemaErrorReason.DATATYPE_COERCION),
-                SchemaErrorReason.DATATYPE_COERCION,
-                SchemaError(
-                    schema=schema,
-                    data=obj,
-                    message=(
-                        f"Error while coercing '{schema.name}' to type "
-                        f"{schema.dtype}: {exc}"
-                    ),
-                    check=f"coerce_dtype('{schema.dtypes}')",
-                    reason_code=SchemaErrorReason.DATATYPE_COERCION,
-                ),
-            )
+                            if name not in explicit_column_names
+                        ]
+                        for matched_column in matched_columns:
+                            _coerce(
+                                col_schema.dtype,
+                                PolarsData(obj, matched_column),
+                                copy.copy(col_schema).set_name(matched_column),
+                                matched_column,
+                            )
+                    else:
+                        _coerce(
+                            col_schema.dtype,
+                            PolarsData(obj, col_schema.selector),
+                            col_schema,
+                            col_schema.selector,
+                        )
 
         if error_handler.collected_errors:
             raise SchemaErrors(

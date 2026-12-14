@@ -216,8 +216,8 @@ worth checking is not the shape of an individual answer but the shape of the
 distribution:
 
 ```python
-class Triage(pa.DataFrameModel):
-    ...
+class TriageWithChecks(Triage):
+    # inherits ticket_body, department, frustration and is_urgent
 
     @pa.dataframe_check
     def routing_is_not_degenerate(cls, df):
@@ -295,13 +295,8 @@ Because `jev-latest` is a moving target, pin a version when caching.
 Neither of these contacts a provider:
 
 ```python
-decisions.questions(Triage)
-#> {'department': Choice(instructions='Which team should handle this ticket', ...)}
-
-decisions.plan(Triage, tickets_df)
-#> Plan(rows=10000, batches=1, requests=10000, questions=3, est_input_tokens=...)
-
-decisions.questions(Taxonomy, provider="ollaya:laya")   # also checks capabilities
+print(decisions.questions(Triage))
+print(decisions.plan(Triage, frame))
 ```
 
 `questions()` applies the full inference chain, so what the model will be asked

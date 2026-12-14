@@ -27,7 +27,7 @@ docs_dir: mkdocs
 nav:
   - Getting Started:
       - Introduction: index.md
-      - "Try Pandera ↗": https://colab.research.google.com/github/pandera-dev/pandera/blob/main/docs/source/notebooks/try_pandera.ipynb
+      - Try Pandera: try_pandera.md
       - Official Website ↗: https://union.ai/pandera
   - Basics:
       - dataframe_schemas.md
@@ -107,6 +107,8 @@ theme:
 
 hooks:
   - mkdocs/hooks/reference_nav.py
+  # Builds a pandera wheel from this checkout for runnable (Pyodide) pages.
+  - mkdocs/hooks/pyodide_runtime.py
 
 plugins:
   - search
@@ -169,6 +171,9 @@ markdown_extensions:
       alternate_style: true
   - pymdownx.highlight:
       anchor_linenums: true
+      # Adds `language-<lang>` classes; js/pyodide_runner.js uses them to find
+      # the Python blocks to make runnable.
+      pygments_lang_class: true
   - pymdownx.inlinehilite
   - pymdownx.snippets
   - pymdownx.tasklist:
@@ -184,6 +189,17 @@ markdown_extensions:
   - toc:
       permalink: true
       toc_depth: "1-2"
+
+extra:
+  # In-browser Python for pages with `runnable:` front matter (see
+  # mkdocs/overrides/main.html). The Pyodide distribution pins the versions of
+  # pandas, polars, numpy, etc. that readers run against.
+  pyodide:
+    version: "314.0.8"
+    # Install pandera from a wheel built from this checkout (true), or from
+    # PyPI using `requirement` (false).
+    local_wheel: true
+    requirement: pandera
 
 extra_css:
   - css/pandera.css

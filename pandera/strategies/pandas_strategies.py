@@ -14,6 +14,7 @@ import inspect
 import operator
 import re
 import warnings
+import zlib
 from collections import defaultdict
 from collections.abc import Callable, Sequence
 from copy import deepcopy
@@ -807,40 +808,6 @@ def _coerce_base(base):
     return st.just(base)
 
 
-def _constraint_checker(constraints: FieldConstraints):
-    """A predicate enforcing the merged ``FieldConstraints``.
-
-    Used as a redundancy layer when a realistic backend supplies a base value:
-    realistic providers only *approximately* honour the schema, and this
-    guarantees the drawn value still passes ``validate()``.
-    """
-    import re as _re
-
-    def check(value: Any) -> bool:
-        if constraints.eq is not UNSET and value != constraints.eq:
-            return False
-        if constraints.isin is not None and value not in constraints.isin:
-            return False
-        if constraints.notin and value in constraints.notin:
-            return False
-        if constraints.regex_fullmatch:
-            sval = str(value)
-            if not all(
-                _re.fullmatch(p, sval) for p in constraints.regex_fullmatch
-            ):
-                return False
-        if constraints.regex_search:
-            sval = str(value)
-            if not all(_re.search(p, sval) for p in constraints.regex_search):
-                return False
-        for _name, predicate in constraints.residual_filters:
-            if not predicate(value):
-                return False
-        return True
-
-    return check
-
-
 def compile_field_strategy(
     pandera_dtype: DataType,
     constraints: FieldConstraints,
@@ -899,7 +866,9 @@ def compile_field_strategy(
             base = None
         realistic = _coerce_base(base)
         if realistic is not None:
-            return realistic.filter(_constraint_checker(constraints))
+            from pandera.strategies._values import _make_checker
+
+            return realistic.filter(_make_checker(constraints))
 
     # 1. Equality short-circuits everything.
     if constraints.eq is not UNSET:
@@ -1235,7 +1204,7 @@ def str_startswith_strategy(
     :param string: string pattern.
     :returns: ``hypothesis`` strategy
     """
-    pattern = rf"\A(?:{string})"
+    pattern = rf"\A(?:{re.escape(string)})"
     if strategy is None:
         return st.from_regex(pattern, fullmatch=False).map(
             to_numpy_dtype(pandera_dtype).type
@@ -1257,7 +1226,7 @@ def str_endswith_strategy(
     :param string: string pattern.
     :returns: ``hypothesis`` strategy
     """
-    pattern = rf"(?:{string})\Z"
+    pattern = rf"(?:{re.escape(string)})\Z"
     if strategy is None:
         return st.from_regex(pattern, fullmatch=False).map(
             to_numpy_dtype(pandera_dtype).type
@@ -1391,6 +1360,84 @@ def aggregate_field_constraints(
     return constraint_acc, legacy_strategies
 
 
+def _legacy_check_constraints(check) -> FieldConstraints | None:
+    """Translate a legacy built-in check's statistics into constraints.
+
+    Built-in checks currently ship constraint-*strategies* (via
+    ``STRATEGY_DISPATCHER``) rather than constraint adapters, so they don't
+    flow into :func:`aggregate_field_constraints`. This helper reconstructs a
+    ``FieldConstraints`` from the most common built-ins' statistics so the
+    deterministic sampler path (:func:`deterministic_column_sampler` and the
+    engine-agnostic backends) honours bounds/membership without hypothesis.
+
+    Returns ``None`` for an unrecognised check (ignored).
+    """
+    name = getattr(check, "name", None)
+    stats = getattr(check, "statistics", None) or {}
+    if name == "greater_than":
+        return FieldConstraints(min_value=stats["min_value"], exclude_min=True)
+    if name == "greater_than_or_equal_to":
+        return FieldConstraints(min_value=stats["min_value"])
+    if name == "less_than":
+        return FieldConstraints(max_value=stats["max_value"], exclude_max=True)
+    if name == "less_than_or_equal_to":
+        return FieldConstraints(max_value=stats["max_value"])
+    if name == "in_range":
+        return FieldConstraints(
+            min_value=stats.get("min_value"),
+            max_value=stats.get("max_value"),
+            exclude_min=not stats.get("include_min", True),
+            exclude_max=not stats.get("include_max", True),
+        )
+    if name == "isin":
+        return FieldConstraints(isin=frozenset(stats["allowed_values"]))
+    if name == "notin":
+        return FieldConstraints(notin=frozenset(stats["forbidden_values"]))
+    if name == "equal_to":
+        return FieldConstraints(eq=stats["value"])
+    if name == "not_equal_to":
+        return FieldConstraints(notin=frozenset({stats["value"]}))
+    if name == "str_length":
+        exact = stats.get("exact_value")
+        return FieldConstraints(
+            str_exact_len=exact,
+            str_min_len=stats.get("min_value"),
+            str_max_len=stats.get("max_value"),
+        )
+    if name == "str_matches":
+        return FieldConstraints(regex_fullmatch=(stats["pattern"],))
+    if name == "str_contains":
+        return FieldConstraints(regex_search=(stats["pattern"],))
+    if name == "str_startswith":
+        return FieldConstraints(regex_search=(rf"\A(?:{stats['string']})",))
+    if name == "str_endswith":
+        return FieldConstraints(regex_search=(rf"(?:{stats['string']})\Z",))
+    return None
+
+
+def _aggregate_constraints_for_sampler(
+    check_list: Sequence,
+) -> FieldConstraints:
+    """Aggregate constraints for the deterministic sampler path.
+
+    Merges both constraint-adapter checks *and* the statistics of legacy
+    built-in checks (via :func:`_legacy_check_constraints`), so bounds etc. are
+    honoured without hypothesis. Does **not** modify
+    :func:`aggregate_field_constraints` / :func:`field_element_strategy`, which
+    keep today's hypothesis-driven behavior byte-for-byte.
+    """
+    constraint_acc, _ = aggregate_field_constraints(list(check_list))
+    for check in check_list:
+        legacy = _legacy_check_constraints(check)
+        if legacy is None:
+            continue
+        try:
+            constraint_acc = constraint_acc.merge(legacy)
+        except ConstraintConflictError as exc:
+            _raise_unsatisfiable(check_list, exc)
+    return constraint_acc
+
+
 def deterministic_column_sampler(
     pandera_dtype: DataType,
     checks: Sequence | None = None,
@@ -1411,7 +1458,7 @@ def deterministic_column_sampler(
     """
     from pandera.strategies._values import compile_constraints_to_sampler
 
-    constraint_acc, _ = aggregate_field_constraints(list(checks or []))
+    constraint_acc = _aggregate_constraints_for_sampler(list(checks or []))
     return compile_constraints_to_sampler(
         pandera_dtype,
         constraint_acc,
@@ -1776,7 +1823,7 @@ def _seeded_dataframe_strategy(
             col.checks,
             semantic=getattr(col, "semantic", None),
             synthesis_backend=synthesis_backend,
-            seed=(seed + hash(name)) & 0xFFFFFFFF,
+            seed=(seed + zlib.crc32(name.encode("utf-8"))) & 0xFFFFFFFF,
         )
         n = size if size is not None else 5
         values = [next(sampler) for _ in range(n)]
@@ -2015,14 +2062,16 @@ def dataframe_strategy(
                     )
 
         # collect all non-element-wise column checks with undefined strategies
-        # Constraint adapters fully describe the element distribution, so
-        # they don't need a redundant ``.filter`` pass on the dataframe.
+        # Custom strategies and constraint adapters already shape the
+        # column values in ``column.strategy_component``, so they don't
+        # need a redundant ``.filter`` pass on the dataframe.
         undefined_strat_column_checks: dict[str, list] = defaultdict(list)
         for col_name, column in expanded_columns.items():
             undefined_strat_column_checks[col_name].extend(
                 check
                 for check in column.checks
-                if STRATEGY_DISPATCHER.get((check.name, pd.DataFrame)) is None
+                if check.strategy is None
+                and STRATEGY_DISPATCHER.get((check.name, pd.DataFrame)) is None
                 and getattr(check, "constraint", None) is None
                 and CONSTRAINT_DISPATCHER.get((check.name, pd.Series)) is None
                 and not check.element_wise
