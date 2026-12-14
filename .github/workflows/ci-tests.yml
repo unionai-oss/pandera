@@ -429,7 +429,7 @@ jobs:
                 {"extra":"polars","python-version":"3.12","polars-version":"1.33.1"},
                 {"extra":"polars","python-version":"3.13","polars-version":"1.33.1"},
                 {"extra":"polars","python-version":"3.14","polars-version":"1.42.1"},
-                {"extra":"polars","python-version":"3.15","polars-version":"1.42.1"},
+                {"extra":"polars","python-version":"3.15","polars-version":"1.44.2"},
                 {"extra":"polars","pydantic-version":"2.12.3"}
               ]')
               || fromJSON('[]') }}
