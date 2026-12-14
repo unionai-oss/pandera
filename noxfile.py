@@ -307,6 +307,10 @@ for extra in OPTIONAL_DEPENDENCIES:
             ]
         )
     elif extra == "polars":
+        # Python 3.15 uses the polars version with the datetime-ingest fix
+        # (pola-rs/polars#29699); the version-parameterized sessions below
+        # cover 3.10-3.14, and the 3.15 polars job is added via the CI
+        # include mapping with POLARS_315_VERSION.
         EXTRA_PYTHON_PYDANTIC.extend(
             [
                 (extra, pandas, PYDANTIC_VERSIONS[-1], polars)
@@ -314,6 +318,15 @@ for extra in OPTIONAL_DEPENDENCIES:
                 for pandas in PANDAS_VERSIONS[:-1]
             ]
         )
+        if PYTHON_VERSIONS[-1] == "3.15":
+            EXTRA_PYTHON_PYDANTIC.append(
+                (
+                    extra,
+                    PANDAS_VERSIONS[0],
+                    PYDANTIC_VERSIONS[-1],
+                    POLARS_315_VERSION,
+                )
+            )
     elif extra == "narwhals":
         # Use pandas=None so the session ID matches CI invocation and
         # _testing_requirements auto-selects the version-appropriate pandas.
