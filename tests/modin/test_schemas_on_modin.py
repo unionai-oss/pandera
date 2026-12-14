@@ -266,6 +266,12 @@ def test_dtype_coercion(from_dtype, to_dtype, data):
                     to_dtype(x)
         return
 
+    # strings are not coerced to the numpy bool dtype, see #2666
+    if from_dtype is str and to_dtype is bool:
+        with pytest.raises((pa.errors.SchemaError, pa.errors.SchemaErrors)):
+            to_schema(sample)
+        return
+
     assert isinstance(to_schema(sample), mpd.DataFrame)
 
 
