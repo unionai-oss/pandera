@@ -3074,6 +3074,98 @@ def test_default_works_correctly_on_schemas_with_multiple_colummns():
     pd.testing.assert_frame_equal(df, expected_df)
 
 
+DEFAULT_CASES = [
+    # dtype, values without nulls, default
+    (float, [1.5, 2.5], 0.0),
+    (int, [1, 2], 0),
+    (bool, [True, False], False),
+    ("datetime64[ns]", pd.to_datetime(["2020", "2021"]), pd.Timestamp("2000")),
+    ("Int64", pd.array([1, 2], dtype="Int64"), 0),
+    ("boolean", pd.array([True, False], dtype="boolean"), False),
+    ("string", pd.array(["a", "b"], dtype="string"), "z"),
+    (str, ["a", "b"], "z"),
+    (object, pd.Series(["a", "b"], dtype=object), "z"),
+    ("category", pd.Categorical(["a", "b"]), "a"),
+]
+
+
+@pytest.mark.parametrize("dtype,values,default", DEFAULT_CASES)
+@pytest.mark.parametrize("coerce", [False, True])
+@pytest.mark.parametrize("inplace", [False, True])
+def test_default_leaves_column_without_nulls_unchanged(
+    dtype, values, default, coerce: bool, inplace: bool, request
+):
+    """A column without missing values validates the same with a default."""
+    if PANDAS_3_0_0_PLUS and dtype == "string" and not coerce:
+        request.applymarker(
+            pytest.mark.xfail(
+                reason="the dtype conversion after fillna turns 'string' "
+                "into 'str' on pandas >= 3",
+                strict=True,
+            )
+        )
+    df = pd.DataFrame({"a": values, "b": [1.0, 2.0]})
+    original = df.copy()
+    expected = DataFrameSchema(
+        {"a": Column(dtype, coerce=coerce), "b": Column(float)}
+    ).validate(df.copy())
+
+    schema = DataFrameSchema(
+        {
+            "a": Column(dtype, default=default, coerce=coerce),
+            "b": Column(float, default=0.0),
+        }
+    )
+    result = schema.validate(df, inplace=inplace)
+
+    pd.testing.assert_frame_equal(result, expected)
+    pd.testing.assert_frame_equal(df, result if inplace else original)
+
+
+@pytest.mark.parametrize(
+    "dtype,values,default,expected_values",
+    [
+        (float, [1.5, None], 0.0, [1.5, 0.0]),
+        (
+            "datetime64[ns]",
+            pd.to_datetime(["2020", None]),
+            pd.Timestamp("2000"),
+            [pd.Timestamp("2020"), pd.Timestamp("2000")],
+        ),
+        ("Int64", pd.array([1, None], dtype="Int64"), 0, [1, 0]),
+        (
+            "boolean",
+            pd.array([True, None], dtype="boolean"),
+            False,
+            [True, False],
+        ),
+        ("string", pd.array(["a", None], dtype="string"), "z", ["a", "z"]),
+        (str, ["a", None], "z", ["a", "z"]),
+        (object, pd.Series(["a", None], dtype=object), "z", ["a", "z"]),
+        ("category", pd.Categorical(["a", None]), "a", ["a", "a"]),
+    ],
+)
+@pytest.mark.parametrize("coerce", [False, True])
+@pytest.mark.parametrize("inplace", [False, True])
+def test_default_fills_column_with_nulls(
+    dtype, values, default, expected_values, coerce: bool, inplace: bool
+):
+    """Missing values are filled with the default, next to null-free columns."""
+    df = pd.DataFrame({"a": values, "b": [1.0, 2.0]})
+    original = df.copy()
+    schema = DataFrameSchema(
+        {
+            "a": Column(dtype, default=default, coerce=coerce),
+            "b": Column(float, default=0.0),
+        }
+    )
+    result = schema.validate(df, inplace=inplace)
+
+    assert result["a"].tolist() == expected_values
+    assert result["b"].tolist() == [1.0, 2.0]
+    pd.testing.assert_frame_equal(df, result if inplace else original)
+
+
 def test_pandas_dataframe_subclass_validation():
     """Test that DataFrame subclasses can be validated by pandera."""
 

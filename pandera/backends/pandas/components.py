@@ -116,16 +116,12 @@ class ColumnBackend(ArraySchemaBackend):
 
         for column_name in column_keys_to_check:
             if pd.notna(schema.default):
-                check_obj[column_name] = check_obj[column_name].fillna(
-                    schema.default
+                column = check_obj[column_name]
+                filled = self._fill_default(
+                    column, schema.dtype, schema.default
                 )
-                # In pandas >= 3.0, fillna doesn't automatically coerce the dtype
-                # when filling an all-null column. Try to convert to the schema's
-                # dtype if the column is all non-null after fillna and the
-                # default value type is compatible with the schema dtype.
-                check_obj[column_name] = self._try_convert_dtype_after_fillna(
-                    check_obj[column_name], schema.dtype, schema.default
-                )
+                if filled is not column:
+                    check_obj[column_name] = filled
             # if the column has parsers, defer coercion to the array backend,
             # which runs parsers before coercing
             if schema.coerce and not schema.parsers:
