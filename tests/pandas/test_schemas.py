@@ -2745,6 +2745,16 @@ def test_schema_level_unique_duplicate_index_labels():
     assert failure_cases["index"].tolist() == [0, 0, 0, 0]
 
 
+def test_schema_level_unique_name_not_in_frame():
+    """unique names that are neither columns nor index levels are skipped."""
+    test_schema = DataFrameSchema(
+        columns={"a": Column(int, required=False)},
+        unique=["missing"],
+    )
+    df = pd.DataFrame({"a": [1, 1]})
+    assert isinstance(test_schema.validate(df), pd.DataFrame)
+
+
 def test_column_set_unique():
     """
     Test that unique Column attribute can be set via property setter and
