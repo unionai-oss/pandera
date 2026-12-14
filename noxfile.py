@@ -31,9 +31,9 @@ POLARS_VERSIONS = ["1.20.0", "1.33.1", "1.42.1"]
 # polars 1.42.1's Series/DataFrame construction path returns None for
 # datetime values on Python 3.15 (`'NoneType' object has no attribute '_s'`
 # in sequence_to_pyseries). The fix (pola-rs/polars#29699, properly assign
-# Timestamp unit on ingest) shipped after 1.42.1, so Python 3.15 sessions
-# use a newer polars.
-POLARS_315_VERSION = "1.44.2"
+# Timestamp unit on ingest) first shipped in polars 2.2.0, so Python 3.15
+# sessions use that version.
+POLARS_315_VERSION = "2.2.0"
 PACKAGE = "pandera"
 SOURCE_PATHS = PACKAGE, "tests", "noxfile.py"
 REQUIREMENT_PATH = "requirements.txt"
@@ -173,7 +173,7 @@ def _testing_requirements(
         pydantic = PYDANTIC_315_VERSION
     else:
         pydantic = pydantic or PYDANTIC_VERSIONS[-1]
-    # polars < 1.44 cannot construct datetime Series on Python 3.15
+    # polars < 2.2 cannot construct datetime Series on Python 3.15
     # (pola-rs/polars#29699); use a version with the ingest fix there.
     if session.python == "3.15" and polars in (None, POLARS_VERSIONS[-1]):
         polars = POLARS_315_VERSION
