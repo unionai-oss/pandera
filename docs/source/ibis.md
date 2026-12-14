@@ -117,7 +117,7 @@ schema.validate(t).execute()
 
 `DataFrameSchema.strategy()` and `DataFrameSchema.example()` are supported for
 Ibis and return an `ibis.Table`, so generated data drops straight into a
-test fixture. See {ref}`synthesis-per-backend` for the cross-backend contract.
+test fixture. See {ref}`per-backend synthesis<synthesis-per-backend>` for the cross-backend contract.
 
 ```{code-cell} python
 import pandera.ibis as pa

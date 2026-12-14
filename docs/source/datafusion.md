@@ -200,7 +200,7 @@ A check may also return a Python `bool`, for example
 
 `DataFrameSchema.strategy()` and `DataFrameSchema.example()` are supported for
 DataFusion and return a native `datafusion.DataFrame`. See
-{ref}`synthesis-per-backend` for the cross-backend contract.
+{ref}`per-backend synthesis<synthesis-per-backend>` for the cross-backend contract.
 
 ```{code-cell} python
 import pandera.datafusion as pa

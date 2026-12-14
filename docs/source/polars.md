@@ -126,7 +126,7 @@ schema.validate(df)
 
 `DataFrameSchema.strategy()` and `DataFrameSchema.example()` are supported for
 Polars and return a native `pl.DataFrame`. See
-{ref}`synthesis-per-backend` for the cross-backend contract.
+{ref}`per-backend synthesis<synthesis-per-backend>` for the cross-backend contract.
 
 ```{code-cell} python
 import pandera.polars as pa

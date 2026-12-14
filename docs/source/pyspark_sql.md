@@ -415,7 +415,7 @@ Use with caution.
 
 `DataFrameSchema.strategy()` and `DataFrameSchema.example()` are supported for
 PySpark SQL and return a `pyspark.sql.DataFrame`. See
-{ref}`synthesis-per-backend` for the cross-backend contract.
+{ref}`per-backend synthesis<synthesis-per-backend>` for the cross-backend contract.
 
 ```{code-cell} python
 :tags: [raises-exception]
