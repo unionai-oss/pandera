@@ -4,6 +4,7 @@ from collections.abc import Iterable
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, cast
+from unittest import mock
 
 import numpy as np
 import pandas as pd
@@ -11,8 +12,9 @@ import pytest
 from pandas.testing import assert_series_equal
 
 import pandera.pandas as pa
+from pandera.backends.pandas.array import ArraySchemaBackend
 from pandera.engines import pandas_engine
-from pandera.errors import ParserError
+from pandera.errors import ParserError, SchemaErrorReason
 
 
 @pa.dtypes.immutable
@@ -308,3 +310,60 @@ def test_decimal_scale_zero_coercions(value):
     )
 
     assert result.all()
+
+
+@pytest.mark.parametrize(
+    "dtype, data",
+    [
+        (pandas_engine.Decimal(2, 1), [Decimal("1.2"), Decimal(".3")]),
+        (pandas_engine.Date(), [date(2022, 1, 1), date(2022, 1, 2)]),
+    ],
+)
+def test_logical_datatype_check_dtype_passes_without_failure_cases(
+    dtype: pandas_engine.DataType, data: list[Any]
+):
+    """A passing element-wise dtype check builds no failure cases or
+    message."""
+    series = pd.Series(data, dtype="object", name="x")
+    with mock.patch(
+        "pandera.backends.pandas.array.reshape_failure_cases"
+    ) as reshape_failure_cases:
+        result = ArraySchemaBackend().check_dtype(
+            series, pa.Column(dtype, name="x")
+        )
+    assert result.passed
+    assert result.check == f"dtype('{dtype}')"
+    assert result.failure_cases is None
+    assert result.message is None
+    reshape_failure_cases.assert_not_called()
+
+
+def test_logical_datatype_check_dtype_failure_report():
+    """A failing element-wise dtype check reports its failure cases."""
+    data = pd.DataFrame(
+        {"x": pd.Series([date(2022, 1, 1), "foo", 3], dtype="object")}
+    )
+    schema = pa.DataFrameSchema({"x": pa.Column(pandas_engine.Date())})
+
+    with pytest.raises(pa.errors.SchemaError) as exc:
+        schema.validate(data)
+    assert exc.value.check == "dtype('date')"
+    assert exc.value.reason_code == SchemaErrorReason.WRONG_DATATYPE
+    assert str(exc.value) == (
+        "expected series 'x' to have type date:\n"
+        "failure cases:\n"
+        "   index failure_case\n"
+        "0      1          foo\n"
+        "1      2            3"
+    )
+    assert exc.value.failure_cases.to_dict("list") == {
+        "index": [1, 2],
+        "failure_case": ["foo", 3],
+    }
+
+    with pytest.raises(pa.errors.SchemaErrors) as lazy_exc:
+        schema.validate(data, lazy=True)
+    failure_cases = lazy_exc.value.failure_cases
+    assert failure_cases["check"].tolist() == ["dtype('date')"] * 2
+    assert failure_cases["failure_case"].tolist() == ["foo", 3]
+    assert failure_cases["index"].tolist() == [1, 2]

@@ -19,7 +19,9 @@ Determinism contract: ``seed=n`` reproduces identical output for a given
 
 from __future__ import annotations
 
+import operator
 import random
+import zlib
 from collections.abc import Iterator
 from typing import Any
 
@@ -75,12 +77,34 @@ def compile_constraints_to_sampler(
     return _default_sampler(pandera_dtype, constraints, checker, rng)
 
 
-def _mix_seed(seed: int | None, semantic) -> int | None:
+def _stable_seed(seed: int | None, *parts) -> int | None:
+    """Mix ``seed`` with ``parts`` into a process-stable integer seed.
+
+    Uses ``zlib.crc32`` (a stable digest) instead of Python's salted ``hash``,
+    which is randomized per-process (``PYTHONHASHSEED``) and would otherwise
+    break the cross-process reproducibility contract of ``seed=``.
+    """
     if seed is None:
         return None
-    if semantic is None:
-        return seed
-    return (seed + hash(semantic)) & 0xFFFFFFFF
+    acc = seed
+    for part in parts:
+        if part is None:
+            continue
+        if isinstance(part, bool):
+            acc += int(part)
+        elif isinstance(part, int):
+            acc += part
+        elif isinstance(part, str):
+            acc += zlib.crc32(part.encode("utf-8"))
+        else:
+            acc += zlib.crc32(str(part).encode("utf-8"))
+    return acc & 0xFFFFFFFF
+
+
+def _mix_seed(seed: int | None, semantic) -> int | None:
+    """Mix ``seed`` with an optional semantic into a stable integer seed."""
+    value = getattr(semantic, "value", semantic)
+    return _stable_seed(seed, value)
 
 
 def _draw_from_base(base, checker, rng: random.Random) -> Iterator:
@@ -142,20 +166,12 @@ def _draw(
     pandera_dtype: Any, constraints: FieldConstraints, rng: random.Random
 ):
     """Draw a single candidate value for ``pandera_dtype`` from ``rng``."""
-    from pandera.strategies.pandas_strategies import (
-        to_numpy_dtype as _to_np,
-    )
-
     if constraints.eq is not _UNS:
         return constraints.eq
     if constraints.isin is not None:
         return rng.choice(sorted(constraints.isin))
 
-    try:
-        np_dtype = _to_np(pandera_dtype)
-    except Exception:
-        np_dtype = None
-
+    np_dtype = _numpy_dtype(pandera_dtype)
     if np_dtype is None or np_dtype.kind in {"U", "S", "O"}:
         return _random_string(constraints, rng)
 
@@ -195,14 +211,39 @@ def np_iinfo(np_dtype):
     return np.iinfo(np_dtype)
 
 
+def _numpy_dtype(pandera_dtype: Any):
+    """Return a numpy dtype for ``pandera_dtype``, or ``None`` if unsupported.
+
+    Accepts an already-``np.dtype``, a pandera engine dtype (via its ``.type``
+    or string form) so the engine-agnostic sampler can serve every backend.
+    """
+    import numpy as np
+
+    if hasattr(pandera_dtype, "kind"):  # already an np.dtype
+        return pandera_dtype
+    dt = getattr(pandera_dtype, "type", pandera_dtype)
+    try:
+        return np.dtype(dt)
+    except TypeError:
+        try:
+            return np.dtype(str(pandera_dtype))
+        except TypeError:
+            return None
+
+
 def _random_string(constraints: FieldConstraints, rng) -> str:
     """A random printable string honouring length / regex constraints."""
     if constraints.regex_fullmatch or constraints.regex_search:
         # Generate a regex-matching string via hypothesis to avoid an endless
         # rejection loop from naive random sampling. Best-effort determinism.
         try:
+            import hypothesis
             import hypothesis.strategies as _hst
 
+            # Seed hypothesis so regex generation is reproducible from ``rng``
+            # (itself seeded from the sampler seed), keeping the deterministic
+            # ``seed=`` contract on the regex path too.
+            hypothesis.seed(rng.randrange(0, 2**31))
             pattern = (
                 constraints.regex_fullmatch[0] or constraints.regex_search[0]
             )
@@ -265,6 +306,31 @@ def _make_checker(constraints: FieldConstraints):
 
     def check(value: Any) -> bool:
         if constraints.eq is not _UNS and value != constraints.eq:
+            return False
+        # numeric / orderable bounds
+        if constraints.min_value is not _UNS:
+            cmp = operator.gt if constraints.exclude_min else operator.ge
+            if not cmp(value, constraints.min_value):
+                return False
+        if constraints.max_value is not _UNS:
+            cmp = operator.lt if constraints.exclude_max else operator.le
+            if not cmp(value, constraints.max_value):
+                return False
+        # string length
+        if (
+            constraints.str_exact_len is not None
+            and len(str(value)) != constraints.str_exact_len
+        ):
+            return False
+        if (
+            constraints.str_min_len is not None
+            and len(str(value)) < constraints.str_min_len
+        ):
+            return False
+        if (
+            constraints.str_max_len is not None
+            and len(str(value)) > constraints.str_max_len
+        ):
             return False
         if constraints.isin is not None and value not in constraints.isin:
             return False
