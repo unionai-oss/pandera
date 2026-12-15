@@ -176,6 +176,7 @@ def test_infer_schema_empty_object_dataframe() -> None:
         }
     )
     schema = infer_schema(df)
+    assert isinstance(schema, pa.DataFrameSchema)
     assert schema.columns["a"].dtype == OBJECT
     assert schema.columns["b"].dtype == INT64
     pd.testing.assert_frame_equal(schema.validate(df), df)
@@ -191,6 +192,7 @@ def test_infer_schema_zero_rows_object_columns_with_object_index() -> None:
     ).iloc[:0]
     df = df.astype({"a": object}).set_axis(pd.Index([], dtype=object))
     schema = infer_schema(df)
+    assert isinstance(schema, pa.DataFrameSchema)
     assert schema.columns["a"].dtype == OBJECT
     assert schema.index.dtype == OBJECT
     pd.testing.assert_frame_equal(schema.validate(df), df)
