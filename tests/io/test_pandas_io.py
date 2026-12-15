@@ -2186,6 +2186,28 @@ def test_to_script_dataframe_level_checks():
         schema.validate(pd.DataFrame({"a": [-1]}))
 
 
+def test_to_script_minimal_drop_invalid_rows_written_once():
+    """``to_script(minimal=True)`` writes ``drop_invalid_rows`` only once.
+
+    Regression test for #2782: the minimal script builder emitted the
+    argument twice, so the generated script failed with ``SyntaxError``.
+    """
+    schema_to_write = pandera.DataFrameSchema(
+        {"a": pandera.Column(int)},
+        drop_invalid_rows=True,
+    )
+
+    script = schema_to_write.to_script(minimal=True)
+    assert script.count("drop_invalid_rows") == 1
+
+    namespace: dict = {}
+    exec(script, namespace)  # pylint: disable=exec-used
+    schema = namespace["schema"]
+
+    assert schema == schema_to_write
+    assert schema.drop_invalid_rows is True
+
+
 def test_to_script_lambda_check():
     """Test writing DataFrameSchema to a script with lambda check."""
     schema1 = pandera.DataFrameSchema(
