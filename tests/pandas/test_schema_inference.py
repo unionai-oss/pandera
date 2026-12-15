@@ -7,6 +7,7 @@ import pandas as pd
 import pytest
 
 import pandera.pandas as pa
+from pandera.engines import pandas_engine
 from pandera.errors import SchemaError
 from pandera.schema_inference.pandas import (
     infer_dataframe_schema,
@@ -151,3 +152,72 @@ def test_infer_series_schema_preserves_large_integer_bounds(
         schema.validate(pd.Series([lo - 1], dtype=dtype))
     with pytest.raises(SchemaError, match="less_than_or_equal_to"):
         schema.validate(pd.Series([hi + 1], dtype=dtype))
+
+
+OBJECT = pandas_engine.Engine.dtype("object")
+INT64 = pandas_engine.Engine.dtype("int64")
+FLOAT64 = pandas_engine.Engine.dtype("float64")
+
+
+def test_infer_schema_empty_object_series() -> None:
+    """Empty object series infer as ``object`` instead of raising."""
+    series = pd.Series([], dtype=object)
+    schema = infer_schema(series)
+    assert schema.dtype == OBJECT
+    pd.testing.assert_series_equal(schema.validate(series), series)
+
+
+def test_infer_schema_empty_object_dataframe() -> None:
+    """Empty object columns, alone or mixed with others, are inferred."""
+    df = pd.DataFrame(
+        {
+            "a": pd.Series([], dtype=object),
+            "b": pd.Series([], dtype="int64"),
+        }
+    )
+    schema = infer_schema(df)
+    assert schema.columns["a"].dtype == OBJECT
+    assert schema.columns["b"].dtype == INT64
+    pd.testing.assert_frame_equal(schema.validate(df), df)
+
+    only_object = pd.DataFrame({"a": pd.Series([], dtype=object)})
+    infer_schema(only_object).validate(only_object)
+
+
+def test_infer_schema_zero_rows_object_columns_with_object_index() -> None:
+    """Object columns of a zero-row frame are inferred along with its index."""
+    df = pd.DataFrame(
+        {"a": ["x", "y"], "b": [1.0, 2.0]}, index=pd.Index(["i", "j"])
+    ).iloc[:0]
+    df = df.astype({"a": object}).set_axis(pd.Index([], dtype=object))
+    schema = infer_schema(df)
+    assert schema.columns["a"].dtype == OBJECT
+    assert schema.index.dtype == OBJECT
+    pd.testing.assert_frame_equal(schema.validate(df), df)
+
+
+@pytest.mark.parametrize(
+    "index",
+    [
+        pd.Index([], dtype=object, name="idx"),
+        pd.MultiIndex.from_arrays(
+            [
+                pd.Index([], dtype=object),
+                pd.Index([], dtype="int64"),
+            ],
+            names=["a", "b"],
+        ),
+    ],
+)
+def test_infer_schema_empty_object_index(index: pd.Index) -> None:
+    """Empty object Index and MultiIndex levels are inferred."""
+    df = pd.DataFrame({"x": pd.Series([], dtype="int64")}, index=index)
+    schema = infer_schema(df)
+    pd.testing.assert_frame_equal(schema.validate(df), df)
+
+
+def test_infer_schema_non_empty_object_unchanged() -> None:
+    """Non-empty object data still infers its granular dtype."""
+    assert infer_schema(pd.Series(["a", "b"], dtype=object)).dtype == OBJECT
+    assert infer_schema(pd.Series(["a", 1], dtype=object)).dtype == OBJECT
+    assert infer_schema(pd.Series([1.5, 2.5], dtype=object)).dtype == FLOAT64
