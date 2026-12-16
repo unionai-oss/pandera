@@ -908,6 +908,18 @@ def test_sample_dataframe_schema(df_basic, ldf_basic, ldf_schema_basic):
     assert validated_data.equals(df_basic)
 
 
+@pytest.mark.xfail(
+    condition=CONFIG.use_narwhals_backend,
+    reason="sample= parameter not supported in Narwhals backend",
+    strict=True,
+)
+def test_sample_larger_than_dataframe(df_basic, ldf_schema_basic):
+    validated_data = ldf_schema_basic.validate(
+        df_basic, sample=df_basic.height + 100, random_state=1
+    )
+    assert validated_data.equals(df_basic)
+
+
 @pytest.mark.parametrize("arg", ["exclude_first", "exclude_last"])
 def test_report_duplicates(arg):
     with pytest.warns(
