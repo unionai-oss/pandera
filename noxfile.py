@@ -22,6 +22,11 @@ nox.options.sessions = (
 
 PYTHON_VERSIONS = ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
 PANDAS_VERSIONS = ["2.3.3", "3.0.0"]
+# pandas 2.3.3 and 3.0.0 ship no cp315 wheels; built from source against the
+# Python 3.15 ABI they segfault inside their C extensions (e.g. in
+# date_range / Timestamp.now). 3.0.6 is the first release with cp315 wheels,
+# so Python 3.15 sessions use it.
+PANDAS_315_VERSION = "3.0.6"
 PYDANTIC_VERSIONS = ["1.10.11", "2.12.3"]
 # pydantic reached Python 3.15 support in 2.14.0 (pydantic-core 2.50.0); the
 # older pinned cores (2.41.x / 2.46.x) cannot be built or installed on Python
@@ -161,8 +166,12 @@ def _testing_requirements(
     pydantic: str | None = None,
     polars: str | None = None,
 ) -> list[str]:
-    # pandas 3.0.0 requires Python >= 3.11, so use 2.3.3 for Python 3.10
-    if pandas is None:
+    # pandas 3.0.0 requires Python >= 3.11, so use 2.3.3 for Python 3.10.
+    # The pinned pandas releases cannot run on Python 3.15 (no cp315 wheels),
+    # so Python 3.15 always uses the first release with cp315 wheels.
+    if session.python == "3.15":
+        pandas = PANDAS_315_VERSION
+    elif pandas is None:
         if session.python == "3.10":
             pandas = PANDAS_VERSIONS[0]  # Use 2.3.3 for Python 3.10
         else:
