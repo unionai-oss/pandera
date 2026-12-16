@@ -1,5 +1,7 @@
 """Tests for :mod:`pandera.io.polars_io`."""
 
+import datetime
+
 import polars as pl
 import pytest
 
@@ -190,3 +192,24 @@ def test_polars_unsortable_set_statistic_survives_serialization(fmt):
 
     (check,) = loaded.columns["a"].checks
     assert check.statistics == {"values": frozenset({1, "x"})}
+
+
+def test_polars_to_script_datetime_check_values():
+    """A script for datetime check values imports ``datetime``."""
+    schema = pa.DataFrameSchema(
+        {
+            "a": pa.Column(
+                pl.Datetime("us"),
+                checks=[pa.Check.ge(datetime.datetime(2020, 1, 1))],
+            )
+        }
+    )
+
+    local_dict: dict = {}
+    # pylint: disable=exec-used
+    exec(schema.to_script(), {}, local_dict)
+    loaded = local_dict["schema"]
+
+    loaded.validate(pl.DataFrame({"a": [datetime.datetime(2020, 1, 2)]}))
+    with pytest.raises(SchemaError):
+        loaded.validate(pl.DataFrame({"a": [datetime.datetime(2019, 1, 1)]}))
