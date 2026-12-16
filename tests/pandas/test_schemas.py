@@ -2470,6 +2470,48 @@ def test_reset_index_level(
     assert set(test_schema.columns.keys()) == columns
 
 
+def test_set_and_reset_index_keep_options() -> None:
+    """Moving a column into the index and back keeps all its options."""
+    options: dict[str, Any] = {
+        "checks": [Check.ge(0)],
+        "parsers": [Parser(lambda series: series.abs())],
+        "nullable": True,
+        "unique": True,
+        "report_duplicates": "exclude_first",
+        "coerce": True,
+        "title": "Key",
+        "description": "Row id",
+        "default": 0,
+        "metadata": {"pii": True},
+        "drop_invalid_rows": True,
+    }
+
+    def options_of(component) -> dict[str, Any]:
+        # The schema is deep-copied on each edit, and a copied check or parser
+        # is not equal to the original, so compare them by name.
+        found = {name: getattr(component, name) for name in options}
+        for name in ("checks", "parsers"):
+            found[name] = [item.name for item in found[name]]
+        return found
+
+    schema = DataFrameSchema(
+        {"key": Column(int, **options), "value": Column(int)}
+    )
+    expected = options_of(schema.columns["key"])
+
+    indexed = schema.set_index(["key"])
+    assert options_of(indexed.index) == expected
+    # The parser runs before the check, as it does for the column.
+    data = pd.DataFrame({"key": [-1, 2], "value": [1, 2]})
+    validated = indexed.validate(data.set_index("key"), lazy=True)
+    assert validated.index.tolist() == [1, 2]
+
+    assert options_of(indexed.reset_index().columns["key"]) == expected
+
+    multi = schema.set_index(["key", "value"]).reset_index(level=["key"])
+    assert options_of(multi.columns["key"]) == expected
+
+
 def test_invalid_keys(schema_simple: DataFrameSchema) -> None:
     """Test that re/set_index raises expected exceptions."""
     with pytest.raises(errors.SchemaInitError):
