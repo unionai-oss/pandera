@@ -136,6 +136,62 @@ def test_polars_roundtrip_parametrized_dtypes(dtype, fmt):
 
 
 @pytest.mark.parametrize(
+    "dtype",
+    [
+        pl.Categorical,
+        pl.Time,
+        pl.Enum(["mint", "point"]),
+        pl.List(pl.Int64),
+        pl.List(pl.String),
+        pl.Array(pl.Int64, 3),
+        pl.Struct({"a": pl.Int64, "b": pl.List(pl.String)}),
+        pl.List(
+            pl.Struct({"a": pl.Datetime("us", "UTC"), "b": pl.Decimal(10, 2)})
+        ),
+    ],
+    ids=str,
+)
+def test_polars_model_script_keeps_nested_dtypes(dtype):
+    """Model scripts rebuild nested and parametrized dtypes exactly.
+
+    The annotation was picked by keyword-matching the dtype text, so
+    ``List(Int64)`` or ``Enum(categories=['mint', 'point'])`` became
+    ``int``, ``List(String)`` became ``str``, and ``Categorical`` became
+    ``Any``, which a polars model cannot use.
+    """
+    from pandera.io import polars_io
+
+    schema = pa.DataFrameSchema({"a": pa.Column(dtype)})
+    script = polars_io.to_script(schema, script_type="model")
+    ns: dict = {"__builtins__": __builtins__}
+    exec(script, ns)
+    restored = ns["GeneratedModel"].to_schema()
+    assert str(restored.columns["a"].dtype) == str(schema.columns["a"].dtype)
+
+
+def test_polars_model_script_validates_inferred_nested_data():
+    """A model inferred from nested columns accepts the data it came from."""
+    from pandera.io import polars_io
+    from pandera.schema_inference.polars import infer_schema
+
+    df = pl.DataFrame(
+        {
+            "tags": [["a"], ["b", "c"]],
+            "point": [{"x": 1}, {"x": 2}],
+            "kind": pl.Series(
+                ["mint", "point"], dtype=pl.Enum(["mint", "point"])
+            ),
+            "label": pl.Series(["a", "b"], dtype=pl.Categorical),
+        }
+    )
+    script = polars_io.to_script(infer_schema(df), script_type="model")
+    ns: dict = {"__builtins__": __builtins__}
+    exec(script, ns)
+    validated = ns["GeneratedModel"].validate(df)
+    assert validated.schema == df.schema
+
+
+@pytest.mark.parametrize(
     "text",
     [
         "__import__('os').getcwd()",
