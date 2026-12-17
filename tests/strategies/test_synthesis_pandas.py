@@ -16,6 +16,7 @@ import pandera.pandas as pa
 from pandera.api.synthesis.registry import _reset_registry_for_tests
 from pandera.config import config_context
 from pandera.errors import (
+    SchemaDefinitionError,
     SchemaError,
     SchemaInitError,
     SynthesisBackendNotFoundError,
@@ -179,14 +180,79 @@ class TestSemanticDtypes:
         df = schema.example(size=5)
         assert df.shape == (5, 1)
         assert isinstance(schema.index.dtype, pa.City)
-        df = schema.example(size=5, synthesis_backend="faker")
-        assert schema.validate(df).shape == (5, 1)
+        realistic = schema.example(size=5, synthesis_backend="faker", seed=1)
+        assert schema.validate(realistic).shape == (5, 1)
+        assert all(city[:1].isupper() for city in realistic.index)
 
     def test_model_index_semantic(self):
         class Model(pa.DataFrameModel):
             city: Index[pa.City]
             x: Series[int] = pa.Field(ge=0)
 
-        df = Model.example(size=3, synthesis_backend="faker")
+        df = Model.example(size=3, synthesis_backend="faker", seed=1)
         assert isinstance(Model.to_schema().index.dtype, pa.City)
         assert Model.validate(df).shape == (3, 1)
+
+
+class TestSeededIndex:
+    """``example(seed=...)`` generates the index from its schema."""
+
+    def test_index_follows_schema(self):
+        schema = pa.DataFrameSchema(
+            {"x": pa.Column(int, checks=pa.Check.ge(0))},
+            index=pa.Index(int, checks=pa.Check.in_range(100, 200), name="i"),
+        )
+        df = schema.example(size=6, seed=3)
+        assert df.index.name == "i"
+        assert df.index.to_series().between(100, 200).all()
+        assert schema.validate(df).shape == (6, 1)
+        pd.testing.assert_frame_equal(df, schema.example(size=6, seed=3))
+
+    def test_unique_index(self):
+        schema = pa.DataFrameSchema(
+            {"x": pa.Column(int)},
+            index=pa.Index(int, checks=pa.Check.in_range(0, 20), unique=True),
+        )
+        df = schema.example(size=10, seed=4)
+        assert df.index.is_unique
+        assert schema.validate(df).shape == (10, 1)
+
+    def test_unique_index_infeasible(self):
+        schema = pa.DataFrameSchema(
+            {"x": pa.Column(int)},
+            index=pa.Index(int, checks=pa.Check.isin([1, 2]), unique=True),
+        )
+        with pytest.raises(SchemaDefinitionError, match="unique values"):
+            schema.example(size=5, seed=1)
+
+    def test_multiindex(self):
+        schema = pa.DataFrameSchema(
+            {"x": pa.Column(float)},
+            index=pa.MultiIndex(
+                [
+                    pa.Index(int, checks=pa.Check.ge(0), name="a"),
+                    pa.Index(pa.City, name="b"),
+                ]
+            ),
+        )
+        df = schema.example(size=4, synthesis_backend="faker", seed=5)
+        assert list(df.index.names) == ["a", "b"]
+        assert schema.validate(df).shape == (4, 1)
+        pd.testing.assert_frame_equal(
+            df, schema.example(size=4, synthesis_backend="faker", seed=5)
+        )
+
+    def test_index_only_schema(self):
+        schema = pa.DataFrameSchema(index=pa.Index(str, name="key"))
+        df = schema.example(size=3, seed=6)
+        assert df.shape == (3, 0)
+        assert schema.validate(df).shape == (3, 0)
+
+    def test_columns_unchanged_by_index(self):
+        columns = {"x": pa.Column(int, checks=pa.Check.ge(0))}
+        with_index = pa.DataFrameSchema(columns, index=pa.Index(str))
+        without_index = pa.DataFrameSchema(columns)
+        assert (
+            with_index.example(size=5, seed=7)["x"].tolist()
+            == without_index.example(size=5, seed=7)["x"].tolist()
+        )
