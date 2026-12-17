@@ -113,7 +113,7 @@ schema.validate(t).execute()
 
 ## Synthesizing data for testing
 
-*new in 0.36.0*
+*new in 0.37.0*
 
 `DataFrameSchema.strategy()` and `DataFrameSchema.example()` are supported for
 Ibis and return an `ibis.Table`, so generated data drops straight into a test
