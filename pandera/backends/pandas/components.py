@@ -221,8 +221,8 @@ class ColumnBackend(ArraySchemaBackend):
                 data=columns,
                 message=(
                     f"Column regex name='{schema.name}' did not match any "
-                    "columns in the dataframe. Update the regex pattern so "
-                    f"that it matches at least one column:\n{columns.tolist()}",
+                    "columns in the dataframe. Expected at least one column "
+                    f"name to match the regex pattern:\n{columns.tolist()}"
                 ),
                 failure_cases=str(columns.tolist()),
                 check=f"no_regex_column_match('{schema.name}')",
