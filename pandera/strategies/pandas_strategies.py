@@ -31,7 +31,7 @@ import numpy as np
 import pandas as pd
 
 from pandera.api.synthesis import get_synthesis_backend
-from pandera.api.synthesis.semantic import SemanticType
+from pandera.api.synthesis.semantic import SemanticType, resolve_semantic
 from pandera.dtypes import (
     DataType,
     is_category,
@@ -855,6 +855,7 @@ def compile_field_strategy(
         get_synthesis_backend(synthesis_backend) if HAS_HYPOTHESIS else None
     )
     if backend is not None:
+        semantic = resolve_semantic(semantic, pandera_dtype)
         try:
             base = backend.field_generator().generate(
                 pandera_dtype,
@@ -1821,7 +1822,9 @@ def _seeded_dataframe_strategy(
         sampler = deterministic_column_sampler(
             col.dtype,
             col.checks,
-            semantic=getattr(col, "semantic", None),
+            semantic=resolve_semantic(
+                getattr(col, "semantic", None), col.dtype
+            ),
             synthesis_backend=synthesis_backend,
             seed=(seed + zlib.crc32(name.encode("utf-8"))) & 0xFFFFFFFF,
         )
@@ -1984,7 +1987,9 @@ def dataframe_strategy(
                 strategy = compile_field_strategy(
                     col.dtype,
                     constraint_acc,
-                    semantic=getattr(col, "semantic", None),
+                    semantic=resolve_semantic(
+                        getattr(col, "semantic", None), col.dtype
+                    ),
                     synthesis_backend=synthesis_backend,
                     seed=seed,
                 )

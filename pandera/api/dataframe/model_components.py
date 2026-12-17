@@ -75,7 +75,6 @@ class FieldInfo(BaseFieldInfo):
             regex=self.regex,
             required=required,
             name=name,
-            semantic=self.semantic,
             checks=checks,
             parsers=parsers,
             title=self.title,
@@ -101,7 +100,6 @@ class FieldInfo(BaseFieldInfo):
             unique=self.unique,
             coerce=self.coerce,
             name=name,
-            semantic=self.semantic,
             checks=checks,
             parsers=parsers,
             title=self.title,
@@ -276,10 +274,6 @@ def Field(
         ``"warn"`` a :class:`~pandera.errors.SchemaWarning` is emitted. This
         overrides the schema-wide ``on_missing_columns`` config option. Only
         supported by the pandas backend for now.
-    :param semantic: optional semantic tag (e.g. ``"email"``, ``"name"``)
-        driving realistic data synthesis with a ``synthesis_backend``. Pure
-        metadata: it has no validation semantics and does not affect
-        ``validate()``.
     :param kwargs: Specify custom checks that have been registered with the
         :class:`~pandera.extensions.register_check_method` decorator.
     """

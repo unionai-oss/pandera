@@ -18,7 +18,7 @@ from typing import Any
 
 import numpy as np
 
-from pandera.api.synthesis.semantic import SemanticType
+from pandera.api.synthesis.semantic import SemanticType, resolve_semantic
 from pandera.strategies._values import compile_constraints_to_sampler
 from pandera.strategies.pandas_strategies import (
     _aggregate_constraints_for_sampler,
@@ -104,7 +104,9 @@ def dataframe_strategy(
             pdf[name] = _column_values(
                 spark_dtype_to_numpy(spark_dtypes[name]),
                 col.checks,
-                semantic=getattr(col, "semantic", None),
+                semantic=resolve_semantic(
+                    getattr(col, "semantic", None), col.dtype
+                ),
                 synthesis_backend=synthesis_backend,
                 seed=col_seed,
                 size=size if size is not None else 5,

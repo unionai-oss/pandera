@@ -26,7 +26,7 @@ from collections.abc import Iterator
 from typing import Any
 
 from pandera.api.synthesis import get_synthesis_backend
-from pandera.api.synthesis.semantic import SemanticType
+from pandera.api.synthesis.semantic import SemanticType, resolve_semantic
 from pandera.strategies.constraints import UNSET as _UNS
 from pandera.strategies.constraints import FieldConstraints
 
@@ -59,6 +59,7 @@ def compile_constraints_to_sampler(
     checker = _make_checker(constraints)
 
     if backend is not None:
+        semantic = resolve_semantic(semantic, pandera_dtype)
         try:
             generator = backend.field_generator()
             base = generator.generate(

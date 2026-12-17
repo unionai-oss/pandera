@@ -163,7 +163,6 @@ class Column(ArraySchema[pd.DataFrame]):
             "unique": self.unique,
             "report_duplicates": self.report_duplicates,
             "coerce": self.coerce,
-            "semantic": self.semantic,
             "required": self.required,
             "name": self.name,
             "regex": self.regex,

@@ -200,6 +200,29 @@ class _FieldsDescriptor(_ClassDescriptor):
         return self.cache[cls]
 
 
+def _copy_deprecated_semantic(cls, schema) -> None:
+    """Copy each field's deprecated ``semantic`` onto its schema component.
+
+    ``Field(semantic=...)`` already warned, so the components are built
+    without it and the value is set here instead of warning a second time.
+    """
+    fields = getattr(cls, "__fields__", None) or {}
+    columns = getattr(schema, "columns", None) or {}
+    index = getattr(schema, "index", None)
+    indexes = getattr(index, "indexes", None) or (
+        [index] if index is not None else []
+    )
+    components = {
+        **{getattr(idx, "name", None): idx for idx in indexes},
+        **columns,
+    }
+    for _, field in fields.values():
+        semantic = getattr(field, "semantic", None)
+        component = components.get(getattr(field, "name", None))
+        if semantic is not None and component is not None:
+            component.semantic = semantic
+
+
 class _SchemaDescriptor:
     def __get__(self, obj, cls):
         thread_id = threading.get_ident()
@@ -229,7 +252,9 @@ class _SchemaDescriptor:
                 kwargs = {}
 
             try:
-                MODEL_CACHE[(cls, thread_id)] = cls.build_schema_(**kwargs)
+                schema = cls.build_schema_(**kwargs)
+                _copy_deprecated_semantic(cls, schema)
+                MODEL_CACHE[(cls, thread_id)] = schema
             except NotImplementedError as e:
                 # Raise AttributeError to signal that this attribute is not available
                 # for abstract/incomplete model classes. This allows introspection tools

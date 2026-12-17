@@ -445,8 +445,9 @@ is **byte-for-byte unchanged** — synthesis stays pure-`hypothesis` unless you
 ask for a backend.
 
 - `synthesis_backend=` selects a backend: `schema.example(synthesis_backend="faker")`.
-- `semantic=` tags a column/index/field with its *meaning* so a backend knows
-  it is a name rather than a zip code (a bare `str` dtype alone is ambiguous).
+- Semantic string dtypes such as `pa.Name`, `pa.Email` or `pa.ZipCode` say
+  what a string column *means*, so a backend knows it holds names rather than
+  zip codes (a bare `str` dtype alone is ambiguous).
 - `seed=` makes generation reproducible.
 - `PANDERA_SYNTHESIS_BACKEND` selects a default backend globally, so you don't
   have to pass `synthesis_backend=` at every call site.
@@ -456,7 +457,7 @@ Backend support was introduced incrementally, one pull request per layer:
 | Change | Pull request |
 | :----- | :----------- |
 | Engine-agnostic value core, `SynthesisBackend` protocol, registry and the built-in Faker backend | [#2579](https://github.com/pandera-dev/pandera/pull/2579) |
-| pandas integration, `semantic=` metadata, `seed=` reproducibility, `PANDERA_SYNTHESIS_BACKEND` | [#2580](https://github.com/pandera-dev/pandera/pull/2580) |
+| pandas integration, semantic metadata, `seed=` reproducibility, `PANDERA_SYNTHESIS_BACKEND` | [#2580](https://github.com/pandera-dev/pandera/pull/2580) |
 | Native polars `strategy()` / `example()` | [#2581](https://github.com/pandera-dev/pandera/pull/2581) |
 | Native ibis and datafusion `strategy()` / `example()` | [#2582](https://github.com/pandera-dev/pandera/pull/2582) |
 | Native PySpark `strategy()` / `example()` | [#2583](https://github.com/pandera-dev/pandera/pull/2583) |
@@ -473,15 +474,16 @@ pip install 'pandera[strategies,strategy-faker]'
 
 ```python
 import pandera.pandas as pa
+from pandera.typing import Series
 
 EMAIL_RE = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
 
 class CustomerSchema(pa.DataFrameModel):
-    name:    str = pa.Field(semantic="name",   str_length={"min_value": 2, "max_value": 80})
-    email:   str = pa.Field(semantic="email",  str_matches=EMAIL_RE)
-    phone:   str = pa.Field(semantic="phone",  str_length={"min_value": 7, "max_value": 20})
-    country: str = pa.Field(semantic="country", isin=["US", "CA", "GB", "MX"])
-    age:     int = pa.Field(ge=18, le=99)
+    name:    Series[pa.Name]        = pa.Field(str_length={"min_value": 2, "max_value": 80})
+    email:   Series[pa.Email]       = pa.Field(str_matches=EMAIL_RE)
+    phone:   Series[pa.PhoneNumber] = pa.Field(str_length={"min_value": 7, "max_value": 20})
+    country: Series[pa.Country]     = pa.Field(isin=["US", "CA", "GB", "MX"])
+    age:     Series[int]            = pa.Field(ge=18, le=99)
 
 # Opt-in; the default remains pure-hypothesis.
 df = CustomerSchema.example(size=5, synthesis_backend="faker", seed=42)
@@ -489,15 +491,15 @@ df[["name", "email", "country", "age"]]
 ```
 
 `name`/`email`/`phone`/`country` now hold realistic values that still pass
-their constraints; `age` has no Faker semantic and falls back to hypothesis
+their constraints; `age` has no semantic dtype and falls back to hypothesis
 (unchanged). Dropping `synthesis_backend="faker"` reproduces the default
 behaviour.
 
-Two details are worth calling out. A `semantic` can always be set explicitly,
-but the Faker backend also infers one narrow case: a `str_matches` check whose
-pattern is *exactly* the canonical email regex
-(`^[^@\s]+@[^@\s]+\.[^@\s]+$`) is treated as `semantic="email"` without you
-having to tag it. An explicit `semantic=` always wins over the inference. An
+Two details are worth calling out. A semantic dtype is the explicit way to
+ask for realistic values, but the Faker backend also infers one narrow case: a
+plain `str` column with a `str_matches` check whose pattern is *exactly* the
+canonical email regex (`^[^@\s]+@[^@\s]+\.[^@\s]+$`) is treated as an
+`pa.Email` column. A semantic dtype always wins over the inference. An
 `eq=` check on the field disables Faker for that field, since a provider cannot
 honour an arbitrary fixed value.
 
@@ -558,43 +560,55 @@ call. Until this is fixed, use an explicit `isin=` set or a realistic backend
 if you need a reproducible string column.
 ```
 
-### `semantic=` reference { #semantic-reference }
+### Semantic dtypes reference { #semantic-reference }
 
-`semantic` is **pure metadata** — it has no validation semantics and never
-affects `validate()`. It may be attached to a `Column`, an `Index`, or a
-`Field` in a `DataFrameModel`.
+A semantic dtype is a string dtype that also says what its values represent.
+It validates exactly like `str`: the meaning only matters for synthesis, and
+never affects `validate()`. Use it as the `dtype` of a `Column` or `Index`, or
+as the annotation of a `DataFrameModel` field. The dtypes live in
+`pandera.dtypes` and work with every backend; the pandas and PySpark APIs
+also export them, e.g. `pa.Name`.
 
-| `semantic`   | Faker provider   |
-|--------------|------------------|
-| `name`       | `f.name()`       |
-| `first_name` | `f.first_name()` |
-| `last_name`  | `f.last_name()`  |
-| `email`      | `f.email()`      |
-| `phone`      | `f.phone_number()` |
-| `address`    | `f.address()`    |
-| `city`       | `f.city()`       |
-| `state`      | `f.state()`      |
-| `postal_code`| `f.postcode()`   |
-| `country`    | `f.country()`    |
-| `company`    | `f.company()`    |
-| `job`        | `f.job()`        |
-| `boolean`    | `f.boolean()`    |
-| `uuid`       | `f.uuid4()`      |
-| `currency`   | `f.pricetag()`   |
-| `date` / `datetime` | `f.date_object()` / `f.date_time()` |
+| Semantic dtype | Faker provider     |
+|----------------|--------------------|
+| `Name`         | `f.name()`         |
+| `FirstName`    | `f.first_name()`   |
+| `LastName`     | `f.last_name()`    |
+| `Email`        | `f.email()`        |
+| `PhoneNumber`  | `f.phone_number()` |
+| `Address`      | `f.address()`      |
+| `City`         | `f.city()`         |
+| `State`        | `f.state()`        |
+| `ZipCode`      | `f.postcode()`     |
+| `Country`      | `f.country()`      |
+| `Company`      | `f.company()`      |
+| `Job`          | `f.job()`          |
+| `Currency`     | `f.pricetag()`     |
+| `UUID`         | `f.uuid4()`        |
 
-The full list is defined by
-[`SemanticType`](./reference/generated/pandera.api.synthesis.semantic.SemanticType.html). If a `semantic` is
-untranslatable or infeasible for the schema's constraints, generation silently
-falls back to hypothesis. An invalid `semantic` string raises `ValueError` at
-schema-definition time, so a typo fails fast rather than quietly producing
-unrealistic data:
+If a semantic dtype is untranslatable or infeasible for the column's
+constraints, generation silently falls back to hypothesis. The object-based
+API works the same way, and with the other backends too:
 
 ```python
-try:
-    pa.Column(str, semantic="emial")  # not a SemanticType
-except ValueError as error:
-    print(error)
+schema = pa.DataFrameSchema(
+    {
+        "customer": pa.Column(pa.Name),
+        "zip_code": pa.Column(pa.ZipCode),
+    }
+)
+schema.example(size=3, synthesis_backend="faker", seed=7)
+```
+
+```python
+import pandera.polars as pl_pa
+from pandera import dtypes
+
+class Customer(pl_pa.DataFrameModel):
+    customer: dtypes.Name
+    zip_code: dtypes.ZipCode
+
+Customer.example(size=3, synthesis_backend="faker", seed=7)
 ```
 
 ### Per-backend synthesis { #synthesis-per-backend }
@@ -680,6 +694,8 @@ from pandera.api.synthesis import register_synthesis_backend, FieldGenerator
 
 class MyGenerator(FieldGenerator):
     def generate(self, pandera_dtype, constraints, *, semantic=None, seed=None):
+        # ``semantic`` is the SemanticType of a semantic dtype, e.g.
+        # SemanticType.NAME for a ``pa.Name`` column, otherwise None.
         ...  # return a SearchStrategy, a candidate sequence, or None
 
 class MyBackend:
@@ -714,8 +730,8 @@ When writing a backend:
   opinion — use the default path", and pandera falls back gracefully.
 - **Honour `seed` for reproducibility.** Seed whatever RNG or generator you use
   from the `seed` argument.
-- **Don't override an explicit `semantic`** with your own inference; treat
-  `semantic=` as authoritative.
+- **Don't override an explicit `semantic`** with your own inference: it
+  comes from the column's semantic dtype, so treat it as authoritative.
 
 A backend is a structural (duck-typed) protocol, so you never have to inherit
 from anything — implement `name` plus the
@@ -731,7 +747,7 @@ implement it simply aren't used for it.
 | :----- | :------ |
 | [`SynthesisBackend`](./reference/generated/pandera.api.synthesis.protocol.SynthesisBackend.html) | Protocol for a named, registered backend |
 | [`FieldGenerator`](./reference/generated/pandera.api.synthesis.protocol.FieldGenerator.html)  | Protocol for a field-level realistic generator |
-| [`SemanticType`](./reference/generated/pandera.api.synthesis.semantic.SemanticType.html)    | The `semantic=` categories backends understand |
+| [`SemanticType`](./reference/generated/pandera.api.synthesis.semantic.SemanticType.html)    | The semantic categories backends receive |
 | [`register_synthesis_backend`](./reference/generated/pandera.api.synthesis.register_synthesis_backend.html) | Register a backend by name |
 | [`get_synthesis_backend`](./reference/generated/pandera.api.synthesis.get_synthesis_backend.html)     | Resolve a backend by name |
 | [`FakerBackend`](./reference/generated/pandera.strategies.faker_strategies.FakerBackend.html) | The built-in `"faker"` backend |

@@ -10,7 +10,7 @@ from typing import (
 
 from pandera.api.checks import Check
 from pandera.api.parsers import Parser
-from pandera.api.synthesis.semantic import SemanticType, coerce_semantic
+from pandera.api.synthesis.semantic import SemanticType, deprecated_semantic
 
 CheckArg = Union[Check, list[Check]]
 ParserArg = Union[Parser, list[Parser]]
@@ -94,7 +94,9 @@ class BaseFieldInfo:
         self.default = default
         self.metadata = metadata
         self.on_missing = on_missing
-        self.semantic = coerce_semantic(semantic)
+        # ``semantic`` is deprecated: use a semantic dtype instead, e.g.
+        # ``pandera.dtypes.Name``.
+        self.semantic = deprecated_semantic(semantic)
 
     @property
     def name(self) -> str:

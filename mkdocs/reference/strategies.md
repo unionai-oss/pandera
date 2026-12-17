@@ -13,7 +13,7 @@ pluggable synthesis layer that produces realistic values. See the
 | API | Description |
 | --- | --- |
 | [`pandas_strategies`](./generated/pandera.strategies.pandas_strategies.html) | Data synthesis for the pandas backend, and the module-level entry points (`dataframe_strategy`, `series_strategy`, `column_strategy`, ...) the other backends build on. |
-| [`faker_strategies`](./generated/pandera.strategies.faker_strategies.html) | The built-in `"faker"` backend, mapping `semantic=` tags to [Faker](https://faker.readthedocs.io/) providers. Opt in with `pandera[strategy-faker]`. |
+| [`faker_strategies`](./generated/pandera.strategies.faker_strategies.html) | The built-in `"faker"` backend, mapping semantic dtypes such as `Name` or `ZipCode` to [Faker](https://faker.readthedocs.io/) providers. Opt in with `pandera[strategy-faker]`. |
 
 ## Constraints
 
@@ -36,7 +36,7 @@ duck-typed, so you never inherit from these.
 | --- | --- |
 | [`SynthesisBackend`](./generated/pandera.api.synthesis.protocol.SynthesisBackend.html) | Protocol for a named, registered backend. |
 | [`FieldGenerator`](./generated/pandera.api.synthesis.protocol.FieldGenerator.html) | Protocol for a field-level realistic value generator. |
-| [`SemanticType`](./generated/pandera.api.synthesis.semantic.SemanticType.html) | The `semantic=` categories backends understand. |
+| [`SemanticType`](./generated/pandera.api.synthesis.semantic.SemanticType.html) | The semantic categories backends receive from semantic dtypes. |
 | [`register_synthesis_backend`](./generated/pandera.api.synthesis.registry.register_synthesis_backend.html) | Register a backend under a name. |
 | [`get_synthesis_backend`](./generated/pandera.api.synthesis.registry.get_synthesis_backend.html) | Resolve a backend by name, falling back to installed entry points. |
 

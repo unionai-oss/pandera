@@ -15,7 +15,7 @@ from __future__ import annotations
 import zlib
 from typing import Any
 
-from pandera.api.synthesis.semantic import SemanticType
+from pandera.api.synthesis.semantic import SemanticType, resolve_semantic
 from pandera.strategies._values import compile_constraints_to_sampler
 from pandera.strategies.pandas_strategies import (
     _aggregate_constraints_for_sampler,
@@ -121,7 +121,9 @@ def dataframe_strategy(
             series[name] = _column_values(
                 datafusion_to_numpy_dtype(col.dtype),
                 col.checks,
-                semantic=getattr(col, "semantic", None),
+                semantic=resolve_semantic(
+                    getattr(col, "semantic", None), col.dtype
+                ),
                 synthesis_backend=synthesis_backend,
                 seed=col_seed,
                 size=n,
