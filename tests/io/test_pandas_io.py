@@ -2235,6 +2235,28 @@ def test_to_script_model_roundtrip():
 @pytest.mark.parametrize(
     "columns",
     [
+        {"unit price": int, "unit_price": float},
+        {"unit_price": float, "unit price": int},
+        {"a b": int, "a-b": float, "a_b": str},
+    ],
+)
+def test_to_script_model_colliding_attribute_names(columns):
+    """Labels that sanitize to the same attribute name keep every column."""
+    schema = pandera.DataFrameSchema(
+        {name: pandera.Column(dtype) for name, dtype in columns.items()}
+    )
+    script = io.to_script(schema, script_type="model", minimal=True)
+    ns: dict = {"__builtins__": __builtins__}
+    exec(script, ns)
+    restored = ns["GeneratedModel"].to_schema()
+    assert {
+        name: str(column.dtype) for name, column in restored.columns.items()
+    } == {name: str(column.dtype) for name, column in schema.columns.items()}
+
+
+@pytest.mark.parametrize(
+    "columns",
+    [
         {"2024 sales": int, "region": str},
         {"0": int, "a": str},
         {"": int, "a": str},
