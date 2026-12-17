@@ -552,33 +552,24 @@ def _check_decimal(
     if not is_decimal.any():
         return is_decimal
 
-    decimals = pandas_obj[is_decimal]
-    # fix for modin unnamed series raises KeyError
-    # https://github.com/modin-project/modin/issues/4317
-    decimals.name = "decimals"  # type: ignore
+    def _fits(value: Any) -> bool:
+        if not isinstance(value, decimal.Decimal) or value.is_nan():
+            # nulls, and non-decimals, which is_decimal already rejects
+            return True
+        if value.is_infinite():
+            return False
+        # Count digits from the decimal's tuple rather than its string, which
+        # can contain a sign, a leading zero or an exponent ("-1.5", "0.5",
+        # "1E-7").
+        _, digits, exponent = value.as_tuple()
+        exponent = cast(int, exponent)
+        value_scale = max(-exponent, 0)
+        value_precision = max(len(digits) + max(exponent, 0), value_scale)
+        return (precision is None or value_precision <= precision) and (
+            scale is None or value_scale <= scale
+        )
 
-    splitted = decimals.astype("string").str.split(".", n=1, expand=True)  # type: ignore
-    if splitted.shape[1] < 2:
-        splitted[1] = ""
-    len_left = splitted[0].str.len().fillna(0)
-    len_right = splitted[1].str.len().fillna(0)
-    precisions = len_left + len_right
-
-    scales = series_cls(
-        np.full_like(decimals, np.nan),
-        dtype=np.object_,
-        index=decimals.index,  # type: ignore
-    )
-    pos_left = len_left > 0
-    scales[pos_left] = len_right[pos_left]
-    scales[~pos_left] = 0
-
-    is_valid = is_decimal
-    if precision is not None:
-        is_valid &= precisions <= precision
-    if scale is not None:
-        is_valid &= scales <= scale
-    return is_valid
+    return is_decimal & pandas_obj.apply(_fits).astype("bool")
 
 
 @Engine.register_dtype(
