@@ -14,11 +14,20 @@ from mypy.nodes import (
 from mypy.plugin import (
     AttributeContext,
     ClassDefContext,
+    FunctionContext,
     FunctionSigContext,
     MethodSigContext,
     Plugin,
 )
-from mypy.types import CallableType, Instance, UnionType
+from mypy.types import (
+    AnyType,
+    CallableType,
+    Instance,
+    Type,
+    TypeOfAny,
+    UnionType,
+    get_proper_type,
+)
 
 DATAFRAMEMODEL_FULLNAMES = {
     "pandera.api.dataframe.model.DataFrameModel",
@@ -32,6 +41,9 @@ DATAFRAMEMODEL_FULLNAMES = {
     "pandera._pandas_deprecated.DataFrameModel",
 }
 PANDERA_PANDAS_DATAFRAME_FULLNAME = "pandera.typing.pandas.DataFrame"
+PANDERA_POLARS_DATAFRAME_FULLNAME = "pandera.typing.polars.DataFrame"
+PANDERA_POLARS_LAZYFRAME_FULLNAME = "pandera.typing.polars.LazyFrame"
+PANDERA_GEOPANDAS_DATAFRAME_FULLNAME = "pandera.typing.geopandas.GeoDataFrame"
 PANDERA_PANDAS_SERIES_FULLNAME = "pandera.typing.pandas.Series"
 PANDERA_PANDAS_INDEX_FULLNAME = "pandera.typing.pandas.Index"
 PANDERA_POLARS_SERIES_FULLNAME = "pandera.typing.polars.Series"
@@ -119,6 +131,96 @@ class PanderaPlugin(Plugin):
         if self._is_dataframe_model_field_attribute(fullname):
             return self._dataframe_model_class_attr_callback
         return None
+
+    def get_function_hook(
+        self, fullname: str
+    ) -> "Callable[[FunctionContext], Type] | None":
+        if fullname in DATAFRAMEMODEL_FULLNAMES:
+            return None
+
+        sym = self.lookup_fully_qualified(fullname)
+        if not sym or not isinstance(sym.node, TypeInfo):
+            return None
+
+        class_info = sym.node
+        mro_fullnames = {get_fullname(base) for base in class_info.mro}
+        if not (mro_fullnames & DATAFRAMEMODEL_FULLNAMES):
+            return None
+
+        if mro_fullnames & {
+            "pandera.api.geopandas.GeoDataFrameModel",
+            "pandera.api.geopandas.model.GeoDataFrameModel",
+            "pandera.geopandas.GeoDataFrameModel",
+        }:
+            return self._make_model_constructor_callback(
+                class_info, PANDERA_GEOPANDAS_DATAFRAME_FULLNAME
+            )
+        if mro_fullnames & {
+            "pandera.api.pandas.model.DataFrameModel",
+            "pandera.pandas.DataFrameModel",
+            "pandera._pandas_deprecated.DataFrameModel",
+        }:
+            return self._make_model_constructor_callback(
+                class_info, PANDERA_PANDAS_DATAFRAME_FULLNAME
+            )
+        if mro_fullnames & {
+            "pandera.api.polars.model.DataFrameModel",
+            "pandera.polars.DataFrameModel",
+        }:
+            return self._make_polars_model_constructor_callback(class_info)
+        return None
+
+    @staticmethod
+    def _build_model_instance(class_info: TypeInfo) -> Instance:
+        return Instance(
+            class_info,
+            [
+                AnyType(TypeOfAny.from_omitted_generics)
+                for _ in class_info.type_vars
+            ],
+        )
+
+    def _build_container_instance(
+        self,
+        class_info: TypeInfo,
+        container_fullname: str,
+        fallback: Type,
+    ) -> Type:
+        container_sym = self.lookup_fully_qualified(container_fullname)
+        if container_sym is None or not isinstance(
+            container_sym.node, TypeInfo
+        ):
+            return fallback
+        model_type = self._build_model_instance(class_info)
+        return Instance(container_sym.node, [model_type])
+
+    def _make_model_constructor_callback(
+        self, class_info: TypeInfo, container_fullname: str
+    ) -> "Callable[[FunctionContext], Type]":
+        def _callback(ctx: FunctionContext) -> Type:
+            return self._build_container_instance(
+                class_info, container_fullname, ctx.default_return_type
+            )
+
+        return _callback
+
+    def _make_polars_model_constructor_callback(
+        self, class_info: TypeInfo
+    ) -> "Callable[[FunctionContext], Type]":
+        def _callback(ctx: FunctionContext) -> Type:
+            container_fullname = PANDERA_POLARS_DATAFRAME_FULLNAME
+            if ctx.arg_types and ctx.arg_types[0]:
+                arg_type = get_proper_type(ctx.arg_types[0][0])
+                if isinstance(arg_type, Instance) and any(
+                    get_fullname(base) == "polars.lazyframe.frame.LazyFrame"
+                    for base in arg_type.type.mro
+                ):
+                    container_fullname = PANDERA_POLARS_LAZYFRAME_FULLNAME
+            return self._build_container_instance(
+                class_info, container_fullname, ctx.default_return_type
+            )
+
+        return _callback
 
     def _is_dataframe_model_field_attribute(self, fullname: str) -> bool:
         class_fullname, _, attr_name = fullname.rpartition(".")
