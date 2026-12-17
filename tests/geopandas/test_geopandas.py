@@ -461,6 +461,11 @@ def test_geopandas_module_exports():
     assert pgeo.errors is pa.errors
 
 
+def test_public_api_names_resolve() -> None:
+    """Every name in ``__all__`` resolves (e.g. ``set_config``)."""
+    assert [name for name in pg.__all__ if not hasattr(pg, name)] == []
+
+
 def test_geometry_check_dtype_passes_without_failure_cases():
     """A passing geometry dtype check builds no failure cases or message."""
     gdf = gpd.GeoDataFrame({"geometry": [Point(0, 0), Point(1, 1)]})
