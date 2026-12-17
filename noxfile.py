@@ -20,10 +20,25 @@ nox.options.sessions = (
     "docs",
 )
 
-PYTHON_VERSIONS = ["3.10", "3.11", "3.12", "3.13", "3.14"]
+PYTHON_VERSIONS = ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
 PANDAS_VERSIONS = ["2.3.3", "3.0.0"]
+# pandas 2.3.3 and 3.0.0 ship no cp315 wheels; built from source against the
+# Python 3.15 ABI they segfault inside their C extensions (e.g. in
+# date_range / Timestamp.now). 3.0.6 is the first release with cp315 wheels,
+# so Python 3.15 sessions use it.
+PANDAS_315_VERSION = "3.0.6"
 PYDANTIC_VERSIONS = ["1.10.11", "2.12.3"]
+# pydantic reached Python 3.15 support in 2.14.0 (pydantic-core 2.50.0); the
+# older pinned cores (2.41.x / 2.46.x) cannot be built or installed on Python
+# 3.15, so only this version is usable there.
+PYDANTIC_315_VERSION = "2.14.0"
 POLARS_VERSIONS = ["1.20.0", "1.33.1", "1.42.1"]
+# polars 1.42.1's Series/DataFrame construction path returns None for
+# datetime values on Python 3.15 (`'NoneType' object has no attribute '_s'`
+# in sequence_to_pyseries). The fix (pola-rs/polars#29699, properly assign
+# Timestamp unit on ingest) first shipped in polars 2.2.0, so Python 3.15
+# sessions use that version.
+POLARS_315_VERSION = "2.2.0"
 PACKAGE = "pandera"
 SOURCE_PATHS = PACKAGE, "tests", "noxfile.py"
 REQUIREMENT_PATH = "requirements.txt"
@@ -151,14 +166,28 @@ def _testing_requirements(
     pydantic: str | None = None,
     polars: str | None = None,
 ) -> list[str]:
-    # pandas 3.0.0 requires Python >= 3.11, so use 2.3.3 for Python 3.10
-    if pandas is None:
+    # pandas 3.0.0 requires Python >= 3.11, so use 2.3.3 for Python 3.10.
+    # The pinned pandas releases cannot run on Python 3.15 (no cp315 wheels),
+    # so Python 3.15 always uses the first release with cp315 wheels.
+    if session.python == "3.15":
+        pandas = PANDAS_315_VERSION
+    elif pandas is None:
         if session.python == "3.10":
             pandas = PANDAS_VERSIONS[0]  # Use 2.3.3 for Python 3.10
         else:
             pandas = PANDAS_VERSIONS[-1]  # Use 3.0.0 for Python >= 3.11
-    pydantic = pydantic or PYDANTIC_VERSIONS[-1]
-    polars = polars or POLARS_VERSIONS[-1]
+    # The pinned pydantic cores predate Python 3.15 and cannot be installed
+    # there, so Python 3.15 always uses the first 3.15-capable pydantic.
+    if session.python == "3.15":
+        pydantic = PYDANTIC_315_VERSION
+    else:
+        pydantic = pydantic or PYDANTIC_VERSIONS[-1]
+    # polars < 2.2 cannot construct datetime Series on Python 3.15
+    # (pola-rs/polars#29699); use a version with the ingest fix there.
+    if session.python == "3.15" and polars in (None, POLARS_VERSIONS[-1]):
+        polars = POLARS_315_VERSION
+    else:
+        polars = polars or POLARS_VERSIONS[-1]
 
     _requirements = [
         *PYPROJECT["project"]["dependencies"],
@@ -287,6 +316,10 @@ for extra in OPTIONAL_DEPENDENCIES:
             ]
         )
     elif extra == "polars":
+        # Python 3.15 uses the polars version with the datetime-ingest fix
+        # (pola-rs/polars#29699); the version-parameterized sessions below
+        # cover 3.10-3.14, and the 3.15 polars job is added via the CI
+        # include mapping with POLARS_315_VERSION.
         EXTRA_PYTHON_PYDANTIC.extend(
             [
                 (extra, pandas, PYDANTIC_VERSIONS[-1], polars)
@@ -294,6 +327,15 @@ for extra in OPTIONAL_DEPENDENCIES:
                 for pandas in PANDAS_VERSIONS[:-1]
             ]
         )
+        if PYTHON_VERSIONS[-1] == "3.15":
+            EXTRA_PYTHON_PYDANTIC.append(
+                (
+                    extra,
+                    PANDAS_VERSIONS[0],
+                    PYDANTIC_VERSIONS[-1],
+                    POLARS_315_VERSION,
+                )
+            )
     elif extra == "narwhals":
         # Use pandas=None so the session ID matches CI invocation and
         # _testing_requirements auto-selects the version-appropriate pandas.
@@ -418,8 +460,13 @@ def tests_narwhals_backend(session: Session, extra: str) -> None:
     ]
     # pin polars to its latest tested version when installing polars
     if extra == "polars":
+        polars_version = (
+            POLARS_315_VERSION
+            if session.python == "3.15"
+            else POLARS_VERSIONS[-1]
+        )
         requirements = [
-            f"polars=={POLARS_VERSIONS[-1]}" if _is_polars_req(r) else r
+            f"polars=={polars_version}" if _is_polars_req(r) else r
             for r in requirements
         ]
     if extra == "ibis":
