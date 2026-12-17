@@ -1555,33 +1555,45 @@ class PydanticModel(DataType):
                 "export SILENCE_WARNING_PYDANTIC_MODEL=true"
             )
 
-        def _coerce_row(row):
+        def _extract_failure_case(
+            row: dict[Any, Any], exc: ValidationError
+        ) -> dict[Any, Any]:
+            failed: dict[Any, Any] = {}
+            for err in exc.errors():
+                loc = err.get("loc")
+                if loc:
+                    key = loc[0]
+                    failed[key] = row.get(key, "<missing>")
+                else:
+                    failed["__root__"] = err.get("msg", str(exc))
+            return failed
+
+        coerced_rows: list[dict[Any, Any]] = []
+        failure_positions: list[int] = []
+        failure_values: list[str] = []
+
+        records = data_container.to_dict(orient="records")  # type: ignore
+        for pos, row in enumerate(records):
             try:
                 if PYDANTIC_V2:
-                    row = self.type.model_validate(row).model_dump(
+                    coerced_row = self.type.model_validate(row).model_dump(
                         by_alias=True
                     )
                 else:
-                    row = self.type.parse_obj(row).dict(by_alias=True)
-                row["failure_cases"] = np.nan
+                    coerced_row = self.type.parse_obj(row).dict(by_alias=True)
+                coerced_rows.append(coerced_row)
             except ValidationError as exc:
-                row["failure_cases"] = {
-                    k: row[k] for k in (x["loc"][0] for x in exc.errors())
-                }
-
-            return row
-
-        records = data_container.to_dict(orient="records")  # type: ignore
-        coerced_df = type(data_container).from_records(  # type: ignore
-            [_coerce_row(row) for row in records]
-        )
+                failure_positions.append(pos)
+                failure_values.append(str(_extract_failure_case(row, exc)))
 
         # raise a ParserError with failure cases where each case is a
         # dictionary containing the failed elements in the pydantic record
-        if coerced_df["failure_cases"].any():
-            failure_cases = coerced_df["failure_cases"][
-                coerced_df["failure_cases"].notna()
-            ].astype(str)
+        if failure_values:
+            failure_cases = pd.Series(
+                failure_values,
+                index=data_container.index[failure_positions],
+                name="failure_cases",
+            )
             raise errors.ParserError(
                 f"Could not coerce {type(data_container)} data_container "
                 f"into type {self.type}",
@@ -1589,7 +1601,9 @@ class PydanticModel(DataType):
                     failure_cases, ignore_na=False
                 ),
             )
-        return coerced_df.drop(columns="failure_cases")
+        return type(data_container).from_records(  # type: ignore
+            coerced_rows, index=data_container.index
+        )
 
 
 ###############################################################################

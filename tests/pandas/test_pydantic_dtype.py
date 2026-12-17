@@ -11,7 +11,7 @@ from pandera.engines.pandas_engine import PydanticModel
 
 PYDANTIC_V2 = pydantic_version().release >= (2, 0, 0)
 if PYDANTIC_V2:
-    from pydantic import ConfigDict
+    from pydantic import ConfigDict, model_validator
 
 
 class Record(BaseModel):
@@ -198,3 +198,87 @@ def test_pydantic_model_preserves_serialization_aliases():
     ):
         validated_empty = schema.validate(empty)
     assert validated_empty.columns.tolist() == ["dashLength"]
+
+
+def test_pydantic_model_preserves_failure_cases_column():
+    """A Pydantic model field literally named ``failure_cases`` must not be
+    overwritten or dropped during coercion.
+    """
+
+    class AuditRow(BaseModel):
+        rule_id: str
+        failure_cases: int
+
+    schema = pa.DataFrameSchema(dtype=PydanticModel(AuditRow), coerce=True)
+    data = pd.DataFrame({"rule_id": ["R1", "R2"], "failure_cases": [0, 3]})
+
+    validated = schema.validate(data)
+    assert validated.columns.tolist() == ["rule_id", "failure_cases"]
+    assert validated["failure_cases"].tolist() == [0, 3]
+
+
+def test_pydantic_model_missing_required_field_raises_parser_error():
+    """Missing required fields should raise ParserError instead of KeyError."""
+    dtype = PydanticModel(Record)
+    data = pd.DataFrame({"name": ["foo"], "xcoord": [1]})
+
+    with pytest.raises(pa.errors.ParserError) as exc_info:
+        dtype.coerce(data)
+
+    failure_cases = exc_info.value.failure_cases
+    assert failure_cases["index"].tolist() == [0]
+    assert "ycoord" in failure_cases["failure_case"].iloc[0]
+    assert "<missing>" in failure_cases["failure_case"].iloc[0]
+
+
+@pytest.mark.skipif(
+    not PYDANTIC_V2,
+    reason="model_validator is only available in Pydantic v2",
+)
+def test_pydantic_model_validator_error_reports_only_failing_rows():
+    """Model-level validators with empty error ``loc`` should not raise
+    IndexError and should only report the failing rows.
+    """
+
+    class RangeRow(BaseModel):
+        low: int
+        high: int
+
+        @model_validator(mode="after")
+        def check_bounds(self):
+            if self.low > self.high:
+                raise ValueError("low must be <= high")
+            return self
+
+    dtype = PydanticModel(RangeRow)
+    data = pd.DataFrame({"low": [1, 10], "high": [5, 2]})
+
+    with pytest.raises(pa.errors.ParserError) as exc_info:
+        dtype.coerce(data)
+
+    failure_cases = exc_info.value.failure_cases
+    assert failure_cases["index"].tolist() == [1]
+    assert "__root__" in failure_cases["failure_case"].iloc[0]
+
+
+def test_pydantic_model_preserves_custom_index():
+    """Coercion preserves non-default DataFrame index labels on valid data and
+    reports actual index labels in failure_cases.
+    """
+    schema = pa.DataFrameSchema(dtype=PydanticModel(Record), coerce=True)
+    valid = pd.DataFrame(
+        {"name": ["foo", "bar"], "xcoord": [1, 2], "ycoord": [3, 4]},
+        index=pd.Index(["row_a", "row_b"], name="row_id"),
+    )
+    validated = schema.validate(valid)
+    pd.testing.assert_index_equal(validated.index, valid.index)
+
+    invalid = pd.DataFrame(
+        {"name": ["foo", "bar"], "xcoord": [1, "bad"], "ycoord": [3, 4]},
+        index=pd.Index(["row_a", "row_b"], name="row_id"),
+    )
+    with pytest.raises(pa.errors.SchemaErrors) as exc_info:
+        schema.validate(invalid)
+    assert exc_info.value.schema_errors[0].failure_cases["index"].tolist() == [
+        "row_b"
+    ]
