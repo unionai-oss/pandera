@@ -3420,3 +3420,23 @@ def test_unsortable_set_statistic_survives_serialization(
     loaded = deserialize(serialize(schema))
     (check,) = loaded.columns["a"].checks
     assert check.statistics == {"values": frozenset({1, "x"})}
+
+
+@pytest.mark.parametrize(
+    "serialize, deserialize",
+    [
+        [io.to_yaml, io.from_yaml],
+        [io.to_json, io.from_json],
+    ],
+)
+@pytest.mark.parametrize("dtype", [int, pandera.Decimal(10, 2)])
+@pytest.mark.parametrize("minimal", [True, False])
+def test_schema_level_dtype_roundtrip(serialize, deserialize, dtype, minimal):
+    """Schema-level ``dtype`` serializes as a string and round-trips."""
+    schema = DataFrameSchema({"a": pandera.Column()}, dtype=dtype)
+    serialized = io.serialize_schema(schema, minimal=minimal)
+    assert serialized["dtype"] == str(schema.dtype)
+
+    loaded = deserialize(serialize(schema, minimal=minimal))
+    assert loaded == schema
+    assert loaded.dtype == schema.dtype

@@ -190,3 +190,21 @@ def test_polars_unsortable_set_statistic_survives_serialization(fmt):
 
     (check,) = loaded.columns["a"].checks
     assert check.statistics == {"values": frozenset({1, "x"})}
+
+
+@pytest.mark.parametrize("fmt", ["yaml", "json"])
+@pytest.mark.parametrize("dtype", [pl.Int64, pl.Decimal(10, 2)])
+@pytest.mark.parametrize("minimal", [True, False])
+def test_polars_schema_level_dtype_roundtrip(fmt, dtype, minimal):
+    """Schema-level ``dtype`` serializes as a string and round-trips."""
+    from pandera.io import polars_io
+
+    schema = pa.DataFrameSchema({"a": pa.Column()}, dtype=dtype)
+    serialized = polars_io.serialize_schema(schema, minimal=minimal)
+    assert serialized["dtype"] == str(schema.dtype)
+
+    serialize = getattr(polars_io, f"to_{fmt}")
+    deserialize = getattr(polars_io, f"from_{fmt}")
+    loaded = deserialize(serialize(schema, minimal=minimal))
+    assert loaded == schema
+    assert loaded.dtype == schema.dtype
