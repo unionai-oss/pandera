@@ -184,8 +184,7 @@ def str_matches(
     :param pattern: Regular expression pattern to use for matching.
     """
     pattern = pattern.pattern if isinstance(pattern, re.Pattern) else pattern
-    if not pattern.startswith("^"):
-        pattern = f"^{pattern}"
+    pattern = f"^(?:{pattern})"
     return col_expr.str.contains(pattern)
 
 

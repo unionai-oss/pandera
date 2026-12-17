@@ -605,3 +605,29 @@ def test_polars_notin_mixed_numeric_dtypes(
         # An ``is_in`` dtype crash must not masquerade as an expected
         # schema failure (the narwhals backend raises it on polars 2.x).
         assert "InvalidOperationError" not in str(exc_info.value)
+
+
+@pytest.mark.parametrize(
+    "pattern, value, passes",
+    [
+        ("foo|bar", "fooxxx", True),
+        ("foo|bar", "barxxx", True),
+        ("foo|bar", "xxxbar", False),
+        ("^foo|bar", "barxxx", True),
+        ("^foo|bar", "xxxbar", False),
+        ("(?i)foo|bar", "BARxxx", True),
+        ("(?i)foo|bar", "xxxBAR", False),
+    ],
+)
+def test_polars_str_matches_anchors_alternation(pattern, value, passes):
+    """``Check.str_matches`` anchors the full pattern at the start of the
+    string, including every branch of a top-level alternation."""
+    schema = pa.DataFrameSchema(
+        {"a": pa.Column(str, checks=pa.Check.str_matches(pattern))}
+    )
+    df = pl.DataFrame({"a": [value]})
+    if passes:
+        schema.validate(df)
+    else:
+        with pytest.raises(pa.errors.SchemaError):
+            schema.validate(df)
