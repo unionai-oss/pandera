@@ -17,7 +17,6 @@ from pandera.api.base.model_components import (
     to_parserlist,
 )
 from pandera.api.checks import Check
-from pandera.api.synthesis.semantic import SemanticType
 from pandera.errors import SchemaInitError
 
 AnyCallable = Callable[..., Any]
@@ -123,7 +122,6 @@ class FieldInfo(BaseFieldInfo):
             "description": self.description,
             "metadata": self.metadata,
             "on_missing": self.on_missing,
-            "semantic": self.semantic,
         }
 
 
@@ -207,7 +205,6 @@ def Field(
     default: Any | None = None,
     metadata: dict[str, Any] | None = None,
     on_missing: str | None = None,
-    semantic: "SemanticType | str | None" = None,
     **kwargs: Any,
 ) -> Any:
     """Column or index field specification of a DataFrameModel.
@@ -323,7 +320,6 @@ def Field(
         dtype_kwargs=dtype_kwargs,
         metadata=metadata,
         on_missing=on_missing,
-        semantic=semantic,
     )
 
 

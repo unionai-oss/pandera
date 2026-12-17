@@ -568,7 +568,7 @@ class Email(SemanticString):
 class PhoneNumber(SemanticString):
     """A phone number."""
 
-    semantic: ClassVar[str] = "phone"
+    semantic: ClassVar[str] = "phone_number"
 
 
 @immutable
@@ -596,7 +596,7 @@ class State(SemanticString):
 class ZipCode(SemanticString):
     """A zip or postal code."""
 
-    semantic: ClassVar[str] = "postal_code"
+    semantic: ClassVar[str] = "zip_code"
 
 
 @immutable

@@ -655,9 +655,6 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
         new_column = column_copy.__class__(
             **{**column_copy.properties, **kwargs}
         )
-        if "semantic" not in kwargs:
-            # carry the deprecated ``semantic`` over without warning again
-            new_column.semantic = getattr(column_copy, "semantic", None)
         schema_copy.columns.update({column_name: new_column})
         return cast(Self, schema_copy)
 
@@ -745,11 +742,6 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
             else:
                 new_columns[col] = new_schema.columns[col].__class__(
                     **original_properties
-                )
-            if "semantic" not in (update_dict.get(col) or {}):
-                # carry the deprecated ``semantic`` over without warning again
-                new_columns[col].semantic = getattr(
-                    new_schema.columns[col], "semantic", None
                 )
 
         new_schema.columns = new_columns

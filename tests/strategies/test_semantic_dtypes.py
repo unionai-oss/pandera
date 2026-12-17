@@ -1,22 +1,15 @@
 """Tests for semantic string dtypes (``pandera.dtypes.Name``, ``ZipCode``...).
 
 Covers dtype resolution in each engine, validation (a semantic dtype
-validates like ``str``), DataFrameModel annotations, realistic synthesis and
-the deprecated ``semantic=`` keyword they replace.
+validates like ``str``), DataFrameModel annotations and realistic synthesis.
 """
-
-import warnings
 
 import pandas as pd
 import pytest
 
 import pandera.pandas as pa
 from pandera import dtypes
-from pandera.api.synthesis.semantic import (
-    SemanticType,
-    resolve_semantic,
-    semantic_from_dtype,
-)
+from pandera.api.synthesis.semantic import SemanticType, semantic_from_dtype
 from pandera.engines import pandas_engine
 from pandera.typing import Index, Series
 
@@ -138,12 +131,6 @@ def test_polars_model_annotation_keeps_semantic_dtype():
         Customer.validate(pl.DataFrame({"name": [1], "zip_code": ["94105"]}))
 
 
-def test_resolve_semantic_prefers_explicit_value():
-    assert resolve_semantic(None, pa.Name()) is SemanticType.NAME
-    assert resolve_semantic("email", pa.Name()) is SemanticType.EMAIL
-    assert resolve_semantic(None, dtypes.String()) is None
-
-
 @requires_faker
 def test_pandas_semantic_dtype_synthesis():
     schema = pa.DataFrameSchema(
@@ -164,18 +151,6 @@ def test_pandas_semantic_dtype_synthesis():
 
 
 @requires_faker
-def test_semantic_dtype_matches_deprecated_semantic_output():
-    """Switching from ``semantic=`` to a dtype keeps the generated data."""
-    with pytest.warns(FutureWarning):
-        old = pa.DataFrameSchema({"x": pa.Column(str, semantic="postal_code")})
-    new = pa.DataFrameSchema({"x": pa.Column(pa.ZipCode)})
-    pd.testing.assert_frame_equal(
-        old.example(size=4, synthesis_backend="faker", seed=11),
-        new.example(size=4, synthesis_backend="faker", seed=11),
-    )
-
-
-@requires_faker
 def test_polars_semantic_dtype_synthesis():
     pytest.importorskip("polars")
     import pandera.polars as pl_pa
@@ -189,52 +164,3 @@ def test_polars_semantic_dtype_synthesis():
     assert df.equals(
         Customer.example(size=3, synthesis_backend="faker", seed=5)
     )
-
-
-class TestDeprecatedSemanticKeyword:
-    """``semantic=`` still works, but warns and points to the dtype."""
-
-    def test_column_warns_with_replacement(self):
-        with pytest.warns(FutureWarning, match=r"pandera\.dtypes\.ZipCode"):
-            column = pa.Column(str, semantic="postal_code")
-        assert column.semantic is SemanticType.POSTAL_CODE
-
-    def test_warning_points_at_caller(self):
-        with pytest.warns(FutureWarning) as record:
-            pa.Index(str, semantic="city")
-        assert record[0].filename == __file__
-
-    def test_semantic_without_dtype_replacement(self):
-        with pytest.warns(FutureWarning, match="no semantic data type"):
-            pa.Column("datetime64[ns]", semantic="datetime")
-
-    def test_field_warns_once(self):
-        with warnings.catch_warnings(record=True) as record:
-            warnings.simplefilter("always")
-
-            class Model(pa.DataFrameModel):
-                name: Series[str] = pa.Field(semantic="name")
-
-            schema = Model.to_schema()
-        messages = [w for w in record if issubclass(w.category, FutureWarning)]
-        assert len(messages) == 1
-        assert "pandera.dtypes.Name" in str(messages[0].message)
-        assert schema.columns["name"].semantic is SemanticType.NAME
-
-    def test_update_column_keeps_semantic_without_warning(self):
-        with pytest.warns(FutureWarning):
-            schema = pa.DataFrameSchema(
-                {"x": pa.Column(str, semantic="email")}
-            )
-        with warnings.catch_warnings():
-            warnings.simplefilter("error")
-            updated = schema.update_column("x", nullable=True)
-            updated_many = schema.update_columns({"x": {"nullable": True}})
-        assert updated.columns["x"].semantic is SemanticType.EMAIL
-        assert updated_many.columns["x"].semantic is SemanticType.EMAIL
-
-    def test_no_warning_without_semantic(self):
-        with warnings.catch_warnings():
-            warnings.simplefilter("error")
-            pa.Column(pa.Name)
-            pa.Field()

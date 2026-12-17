@@ -1,6 +1,6 @@
 """Tests for pandas data-synthesis integration.
 
-Covers the ``synthesis_backend`` / ``seed`` / ``semantic`` plumbing through
+Covers the ``synthesis_backend`` / ``seed`` / semantic dtype plumbing through
 ``Schema.strategy()`` / ``Schema.example()`` and model equivalents, plus
 backward-compatibility guarantees of the default (no backend) path.
 """
@@ -15,8 +15,13 @@ import pytest
 import pandera.pandas as pa
 from pandera.api.synthesis.registry import _reset_registry_for_tests
 from pandera.config import config_context
-from pandera.errors import SchemaError, SynthesisBackendNotFoundError
+from pandera.errors import (
+    SchemaError,
+    SchemaInitError,
+    SynthesisBackendNotFoundError,
+)
 from pandera.strategies.faker_strategies import faker_backend
+from pandera.typing import Index, Series
 
 from .test_synthesis_values import EMAIL_RE
 
@@ -34,12 +39,12 @@ def _clean_registry():
 
 
 class _CustomerSchema(pa.DataFrameModel):
-    name: str = pa.Field(
-        semantic="name", str_length={"min_value": 3, "max_value": 40}
+    name: Series[pa.Name] = pa.Field(
+        str_length={"min_value": 3, "max_value": 40}
     )
-    email: str = pa.Field(semantic="email", str_matches=EMAIL_RE)
-    country: str = pa.Field(semantic="country", isin=["US", "CA", "GB", "MX"])
-    age: int = pa.Field(ge=18, le=99)
+    email: Series[pa.Email] = pa.Field(str_matches=EMAIL_RE)
+    country: Series[pa.Country] = pa.Field(isin=["US", "CA", "GB", "MX"])
+    age: Series[int] = pa.Field(ge=18, le=99)
 
 
 class TestFakerPandasIntegration:
@@ -74,14 +79,10 @@ class TestFakerPandasIntegration:
         assert _CustomerSchema.validate(df).shape == df.shape
 
     def test_unsatisfiable_constraint_still_valid(self):
-        # An isin the country provider cannot honour + explicit semantic:
+        # An isin the country provider cannot honour + a semantic dtype:
         # for tractability use an empty-ish target that still must validate.
         schema = pa.DataFrameSchema(
-            {
-                "c": pa.Column(
-                    str, semantic="country", checks=[pa.Check.isin(["US"])]
-                )
-            }
+            {"c": pa.Column(pa.Country, checks=[pa.Check.isin(["US"])])}
         )
         df = schema.example(size=5, synthesis_backend="faker", seed=1)
         assert set(df["c"]) <= {"US"}
@@ -120,7 +121,7 @@ class TestGlobalConfigBackend:
         assert all(re.fullmatch(EMAIL_RE, e) for e in df["email"])
 
     def test_explicit_overrides_config(self):
-        schema = pa.DataFrameSchema({"name": pa.Column(str, semantic="name")})
+        schema = pa.DataFrameSchema({"name": pa.Column(pa.Name)})
         with config_context(synthesis_backend="faker"):
             # explicit None -> falls back to config -> faker
             df = schema.example(size=5, seed=1, synthesis_backend=None)
@@ -151,23 +152,41 @@ class TestUnknownBackend:
         assert _CustomerSchema.validate(df).shape == df.shape
 
 
-class TestSemanticMetadata:
-    def test_semantic_no_validation_effect(self):
-        schema = pa.DataFrameSchema({"x": pa.Column(str, semantic="name")})
-        # validate ignores semantic (None metadata only)
+class TestSemanticDtypes:
+    def test_semantic_dtype_validates_like_str(self):
+        schema = pa.DataFrameSchema({"x": pa.Column(pa.Name)})
         assert schema.validate(pd.DataFrame({"x": ["a", "b"]})).shape == (2, 1)
+        with pytest.raises(SchemaError):
+            schema.validate(pd.DataFrame({"x": [1, 2]}))
 
-    def test_invalid_semantic_raises_at_definition(self):
-        with pytest.raises(ValueError):
-            pa.DataFrameSchema(
-                {"x": pa.Column(str, semantic="not-a-real-semantic")}
-            )
+    @pytest.mark.parametrize(
+        "component", [pa.Column, pa.Index, pa.SeriesSchema]
+    )
+    def test_semantic_keyword_removed(self, component):
+        with pytest.raises(TypeError, match="semantic"):
+            component(str, semantic="name")
+
+    def test_field_semantic_keyword_removed(self):
+        with pytest.raises(SchemaInitError, match="semantic"):
+            pa.Field(semantic="name")
 
     def test_index_semantic(self):
         schema = pa.DataFrameSchema(
             {"x": pa.Column(int, checks=pa.Check.ge(0))},
-            index=pa.Index(str, semantic="city"),
+            index=pa.Index(pa.City),
         )
         # default path: index still generated validly
         df = schema.example(size=5)
         assert df.shape == (5, 1)
+        assert isinstance(schema.index.dtype, pa.City)
+        df = schema.example(size=5, synthesis_backend="faker")
+        assert schema.validate(df).shape == (5, 1)
+
+    def test_model_index_semantic(self):
+        class Model(pa.DataFrameModel):
+            city: Index[pa.City]
+            x: Series[int] = pa.Field(ge=0)
+
+        df = Model.example(size=3, synthesis_backend="faker")
+        assert isinstance(Model.to_schema().index.dtype, pa.City)
+        assert Model.validate(df).shape == (3, 1)

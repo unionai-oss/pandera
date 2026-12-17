@@ -12,7 +12,6 @@ from pandera.api.pandas.array import ArraySchema
 from pandera.api.pandas.container import DataFrameSchema
 from pandera.api.pandas.types import PandasDtypeInputTypes
 from pandera.api.parsers import ParseContext, Parser
-from pandera.api.synthesis.semantic import SemanticType
 from pandera.constants import ON_MISSING_ACTIONS
 from pandera.dtypes import UniqueSettings
 from pandera.import_utils import strategy_import_error
@@ -40,7 +39,6 @@ class Column(ArraySchema[pd.DataFrame]):
         metadata: dict | None = None,
         drop_invalid_rows: bool = False,
         on_missing: str | None = None,
-        semantic: "SemanticType | str | None" = None,
     ) -> None:
         """Create column validator object.
 
@@ -104,7 +102,6 @@ class Column(ArraySchema[pd.DataFrame]):
             report_duplicates=report_duplicates,
             coerce=coerce,
             name=name,
-            semantic=semantic,
             title=title,
             description=description,
             default=default,
@@ -233,7 +230,6 @@ class Column(ArraySchema[pd.DataFrame]):
             checks=self.checks,
             unique=self.unique,
             name=self.name,
-            semantic=self.semantic,
             synthesis_backend=synthesis_backend,
             seed=seed,
         )
@@ -308,7 +304,6 @@ class Index(ArraySchema[pd.Index]):
             unique=self.unique,
             name=self.name,
             size=size,
-            semantic=self.semantic,
             synthesis_backend=synthesis_backend,
             seed=seed,
         )
@@ -325,7 +320,6 @@ class Index(ArraySchema[pd.Index]):
             checks=self.checks,
             unique=self.unique,
             name=self.name,
-            semantic=self.semantic,
             synthesis_backend=synthesis_backend,
             seed=seed,
         )

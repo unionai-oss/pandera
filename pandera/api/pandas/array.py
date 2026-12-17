@@ -95,7 +95,6 @@ class ArraySchema(ComponentSchema[TDataObject]):
             unique=self.unique,
             name=self.name,
             size=size,
-            semantic=self.semantic,
             synthesis_backend=synthesis_backend,
             seed=seed,
         )

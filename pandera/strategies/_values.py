@@ -26,7 +26,10 @@ from collections.abc import Iterator
 from typing import Any
 
 from pandera.api.synthesis import get_synthesis_backend
-from pandera.api.synthesis.semantic import SemanticType, resolve_semantic
+from pandera.api.synthesis.semantic import (
+    SemanticType,
+    semantic_from_dtype,
+)
 from pandera.strategies.constraints import UNSET as _UNS
 from pandera.strategies.constraints import FieldConstraints
 
@@ -49,7 +52,9 @@ def compile_constraints_to_sampler(
     :param pandera_dtype: a pandera dtype (engine-agnostic, numpy-compatible
         for the default path).
     :param constraints: merged ``FieldConstraints`` for the field.
-    :param semantic: optional explicit semantic tag driving realism.
+    :param semantic: semantic category of the field, for callers whose
+        ``pandera_dtype`` no longer carries it (e.g. a converted numpy
+        dtype). Defaults to the category of ``pandera_dtype``.
     :param synthesis_backend: optional backend name; ``None`` is the default
         pure-hypothesis path.
     :param seed: deterministic seed.
@@ -59,7 +64,8 @@ def compile_constraints_to_sampler(
     checker = _make_checker(constraints)
 
     if backend is not None:
-        semantic = resolve_semantic(semantic, pandera_dtype)
+        if semantic is None:
+            semantic = semantic_from_dtype(pandera_dtype)
         try:
             generator = backend.field_generator()
             base = generator.generate(

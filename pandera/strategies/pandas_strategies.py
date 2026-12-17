@@ -31,7 +31,7 @@ import numpy as np
 import pandas as pd
 
 from pandera.api.synthesis import get_synthesis_backend
-from pandera.api.synthesis.semantic import SemanticType, resolve_semantic
+from pandera.api.synthesis.semantic import semantic_from_dtype
 from pandera.dtypes import (
     DataType,
     is_category,
@@ -812,7 +812,6 @@ def compile_field_strategy(
     pandera_dtype: DataType,
     constraints: FieldConstraints,
     *,
-    semantic: SemanticType | None = None,
     synthesis_backend: str | None = None,
     seed: int | None = None,
 ) -> SearchStrategy:
@@ -824,7 +823,7 @@ def compile_field_strategy(
     aggregated constraints into the appropriate kwargs and parent
     strategy.
 
-    Optional ``synthesis_backend`` / ``semantic`` / ``seed`` enable realistic
+    Optional ``synthesis_backend`` / ``seed`` enable realistic
     Mode A base-value enrichment (see ``specs/pluggable-data-synthesis.md``
     §5.5): the opted-in backend supplies a better-informed *base* and the
     merged constraints are still enforced downstream, preserving the schema
@@ -833,7 +832,6 @@ def compile_field_strategy(
     :param pandera_dtype: the field's dtype.
     :param constraints: merged ``FieldConstraints`` produced by
         bucketing every check on the field.
-    :param semantic: optional explicit semantic tag for realistic generation.
     :param synthesis_backend: optional backend name; ``None`` is the default
         pure-hypothesis path.
     :param seed: deterministic seed forwarded to the backend.
@@ -855,12 +853,11 @@ def compile_field_strategy(
         get_synthesis_backend(synthesis_backend) if HAS_HYPOTHESIS else None
     )
     if backend is not None:
-        semantic = resolve_semantic(semantic, pandera_dtype)
         try:
             base = backend.field_generator().generate(
                 pandera_dtype,
                 constraints,
-                semantic=semantic,
+                semantic=semantic_from_dtype(pandera_dtype),
                 seed=seed,
             )
         except Exception:
@@ -1443,7 +1440,6 @@ def deterministic_column_sampler(
     pandera_dtype: DataType,
     checks: Sequence | None = None,
     *,
-    semantic: SemanticType | None = None,
     synthesis_backend: str | None = None,
     seed: int | None = None,
 ):
@@ -1463,7 +1459,6 @@ def deterministic_column_sampler(
     return compile_constraints_to_sampler(
         pandera_dtype,
         constraint_acc,
-        semantic=semantic,
         synthesis_backend=synthesis_backend,
         seed=seed,
     )
@@ -1474,7 +1469,6 @@ def field_element_strategy(
     strategy: SearchStrategy | None = None,
     *,
     checks: Sequence | None = None,
-    semantic: SemanticType | None = None,
     synthesis_backend: str | None = None,
     seed: int | None = None,
 ) -> SearchStrategy:
@@ -1498,7 +1492,6 @@ def field_element_strategy(
         a non-``None`` value raises :class:`BaseStrategyOnlyError`.
     :param checks: sequence of :class:`~pandera.api.checks.Check` s to
         constrain the values of the data in the column/index.
-    :param semantic: optional explicit semantic tag for realistic generation.
     :param synthesis_backend: optional backend name; ``None`` is the default
         pure-hypothesis path.
     :param seed: deterministic seed forwarded to the backend.
@@ -1520,7 +1513,6 @@ def field_element_strategy(
             elements = compile_field_strategy(
                 pandera_dtype,
                 constraint_acc,
-                semantic=semantic,
                 synthesis_backend=synthesis_backend,
                 seed=seed,
             )
@@ -1621,7 +1613,6 @@ def series_strategy(
     unique: bool = False,
     name: str | None = None,
     size: int | None = None,
-    semantic: SemanticType | None = None,
     synthesis_backend: str | None = None,
     seed: int | None = None,
 ) -> SearchStrategy:
@@ -1636,7 +1627,6 @@ def series_strategy(
     :param unique: whether or not generated Series contains unique values.
     :param name: name of the Series.
     :param size: number of elements in the Series.
-    :param semantic: optional explicit semantic tag for realistic generation.
     :param synthesis_backend: optional backend name.
     :param seed: deterministic seed.
     :returns: ``hypothesis`` strategy.
@@ -1645,7 +1635,6 @@ def series_strategy(
         pandera_dtype,
         strategy,
         checks=checks,
-        semantic=semantic,
         synthesis_backend=synthesis_backend,
         seed=seed,
     )
@@ -1708,7 +1697,6 @@ def column_strategy(
     checks: Sequence | None = None,
     unique: bool = False,
     name: str | None = None,
-    semantic: SemanticType | None = None,
     synthesis_backend: str | None = None,
     seed: int | None = None,
 ):
@@ -1728,7 +1716,6 @@ def column_strategy(
         pandera_dtype,
         strategy,
         checks=checks,
-        semantic=semantic,
         synthesis_backend=synthesis_backend,
         seed=seed,
     )
@@ -1749,7 +1736,6 @@ def index_strategy(
     unique: bool = False,
     name: str | None = None,
     size: int | None = None,
-    semantic: SemanticType | None = None,
     synthesis_backend: str | None = None,
     seed: int | None = None,
 ):
@@ -1771,7 +1757,6 @@ def index_strategy(
         pandera_dtype,
         strategy,
         checks=checks,
-        semantic=semantic,
         synthesis_backend=synthesis_backend,
         seed=seed,
     )
@@ -1822,9 +1807,6 @@ def _seeded_dataframe_strategy(
         sampler = deterministic_column_sampler(
             col.dtype,
             col.checks,
-            semantic=resolve_semantic(
-                getattr(col, "semantic", None), col.dtype
-            ),
             synthesis_backend=synthesis_backend,
             seed=(seed + zlib.crc32(name.encode("utf-8"))) & 0xFFFFFFFF,
         )
@@ -1987,9 +1969,6 @@ def dataframe_strategy(
                 strategy = compile_field_strategy(
                     col.dtype,
                     constraint_acc,
-                    semantic=resolve_semantic(
-                        getattr(col, "semantic", None), col.dtype
-                    ),
                     synthesis_backend=synthesis_backend,
                     seed=seed,
                 )
