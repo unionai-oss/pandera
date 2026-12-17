@@ -494,9 +494,9 @@ except pa.errors.SchemaError as exc:
 
 To control how unique errors are reported, the `report_duplicates` argument accepts:
 
-- `exclude_first`: (default) report all duplicates except first occurrence
+- `exclude_first`: report all duplicates except first occurrence
 - `exclude_last`: report all duplicates except last occurrence
-- `all`: report all duplicates
+- `all`: (default) report all duplicates
 
 ```python
 import pandas as pd
@@ -517,6 +517,16 @@ try:
 except pa.errors.SchemaError as exc:
     print(exc)
 ```
+
+With `drop_invalid_rows=False` (the default), the reporting mode changes only
+which rows appear in the validation error; it does not choose the correct observation.
+For example, in an [archived CSV of Cary's food-waste drop-off observations](https://spreadsheettoapp.ai/examples/cary-food-waste-audit/source.csv)
+([original CC0 dataset](https://data.townofcary.org/explore/assets/food-waste-recycling-participation/)),
+two dates each occur in two rows with different counts. After excluding
+the undated row, a schema with `unique=["date"]` reports four row indices with
+the default `"all"`, but only two with either exclusion mode. Reporting both
+rows is helpful when reviewing conflicting observations; neither mode makes
+the underlying data unique.
 
 ### Adding missing columns
 
