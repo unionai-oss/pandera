@@ -266,7 +266,8 @@ def test_dtype_coercion(from_dtype, to_dtype, data):
                     to_dtype(x)
         return
 
-    # strings are not coerced to the numpy bool dtype, see #2666
+    # strings are never coerced to bool: numpy would map every non-empty
+    # string (including "False" and "0") to True, so pandera rejects them
     if from_dtype is str and to_dtype is bool:
         with pytest.raises((pa.errors.SchemaError, pa.errors.SchemaErrors)):
             to_schema(sample)
