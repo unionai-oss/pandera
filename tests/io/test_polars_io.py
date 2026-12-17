@@ -190,3 +190,39 @@ def test_polars_unsortable_set_statistic_survives_serialization(fmt):
 
     (check,) = loaded.columns["a"].checks
     assert check.statistics == {"values": frozenset({1, "x"})}
+
+
+@pytest.mark.parametrize("minimal", [True, False])
+@pytest.mark.parametrize("script_type", ["schema", "model"])
+def test_polars_to_script_non_finite_floats(minimal, script_type):
+    """Polars scripts emit valid float(...) expressions for non-finite bounds."""
+    from pandera.io import polars_io
+
+    schema = pa.DataFrameSchema(
+        {
+            "a": pa.Column(
+                pl.Float64,
+                checks=[
+                    pa.Check.ge(float("-inf")),
+                    pa.Check.le(float("inf")),
+                    pa.Check.isin([1.0, float("inf"), float("nan")]),
+                ],
+                nullable=True,
+            )
+        }
+    )
+    script = polars_io.to_script(
+        schema, minimal=minimal, script_type=script_type
+    )
+    assert 'float("inf")' in script
+    assert 'float("-inf")' in script
+    assert 'float("nan")' in script
+
+    ns: dict = {"__builtins__": __builtins__}
+    exec(script, ns)  # pylint: disable=exec-used
+    restored = (
+        ns["schema"]
+        if script_type == "schema"
+        else ns["GeneratedModel"].to_schema()
+    )
+    restored.validate(pl.DataFrame({"a": [1.0, float("inf")]}))
