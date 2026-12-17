@@ -63,7 +63,9 @@ class PandasSchemaBackend(BaseSchemaBackend):
             pandas_obj_subsample.append(check_obj.tail(tail))
         if sample is not None:
             pandas_obj_subsample.append(
-                check_obj.sample(sample, random_state=random_state)
+                check_obj.sample(
+                    min(sample, len(check_obj)), random_state=random_state
+                )
             )
         return (
             check_obj
