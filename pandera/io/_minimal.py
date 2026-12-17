@@ -2,9 +2,44 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from pandera.api.checks import Check
+
+
+def _safe_repr(value: Any) -> str:
+    """``repr`` that renders non-finite floats as valid Python literals.
+
+    ``repr(float("inf"))`` is ``inf`` and ``repr(float("nan"))`` is ``nan``,
+    neither of which is a Python literal, so a script that embeds them
+    raises ``NameError`` on import. Render them as ``float("inf")`` and
+    ``float("nan")`` instead, recursing into containers so nested values
+    are covered too.
+    """
+    if isinstance(value, float):
+        if math.isnan(value):
+            return 'float("nan")'
+        if math.isinf(value):
+            return 'float("inf")' if value > 0 else 'float("-inf")'
+        return repr(value)
+    if isinstance(value, dict):
+        items = ", ".join(
+            f"{_safe_repr(k)}: {_safe_repr(v)}" for k, v in value.items()
+        )
+        return "{" + items + "}"
+    if isinstance(value, (list, tuple)):
+        inner = ", ".join(_safe_repr(v) for v in value)
+        if isinstance(value, tuple):
+            return "(" + inner + ("," if len(value) == 1 else "") + ")"
+        return "[" + inner + "]"
+    if isinstance(value, (set, frozenset)):
+        inner = ", ".join(_safe_repr(v) for v in value)
+        if isinstance(value, frozenset):
+            return f"frozenset({{{inner}}})" if inner else "frozenset()"
+        return "{" + inner + "}" if inner else "set()"
+    return repr(value)
+
 
 # --- DataFrameSchema (api.dataframe.container.DataFrameSchema) -------------
 DF_SCHEMA_DEFAULTS: dict[str, Any] = {

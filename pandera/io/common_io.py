@@ -9,7 +9,11 @@ from pathlib import Path
 from typing import Literal
 
 from pandera.engines import pandas_engine
-from pandera.io._minimal import COLUMN_DEFAULTS, DF_SCHEMA_DEFAULTS
+from pandera.io._minimal import (
+    COLUMN_DEFAULTS,
+    DF_SCHEMA_DEFAULTS,
+    _safe_repr,
+)
 
 _FORMAT_SCRIPT_WARNING_MESSAGE = (
     "Schema script formatting requires 'black' to be installed. "
@@ -273,16 +277,16 @@ def _format_checks(checks_list, *, qual: str = ""):
 
         if isinstance(check_kwargs, dict):
             args = ", ".join(
-                f"{k}={v.__repr__()}" for k, v in check_kwargs.items()
+                f"{k}={_safe_repr(v)}" for k, v in check_kwargs.items()
             )
         else:
-            args = check_kwargs.__repr__()
+            args = _safe_repr(check_kwargs)
 
         if options:
             if args:
                 args += ", "
             args += ", ".join(
-                f"{k}={v.__repr__()}" for k, v in options.items()
+                f"{k}={_safe_repr(v)}" for k, v in options.items()
             )
 
         checks.append(f"{qual}Check.{check_name}({args})")
@@ -323,7 +327,8 @@ def _format_index(
         return index[0]
 
     options = "".join(
-        f", {key}={val!r}" for key, val in (multiindex_options or {}).items()
+        f", {key}={_safe_repr(val)}"
+        for key, val in (multiindex_options or {}).items()
     )
     return MULTIINDEX_TEMPLATE.format(
         qual=qual, indexes=",".join(index), options=options
@@ -348,9 +353,9 @@ def _format_column_minimal(column, *, qual: str = "", backend: str = "pandas"):
         val = getattr(column, attr)
         if val == COLUMN_DEFAULTS[attr]:
             continue
-        parts.append(f"{attr}={val!r}")
+        parts.append(f"{attr}={_safe_repr(val)}")
     if column.metadata:
-        parts.append(f"metadata={column.metadata!r}")
+        parts.append(f"metadata={_safe_repr(column.metadata)}")
     if not parts:
         return f"{qual}Column()"
     inner = ",\n    ".join(parts)
@@ -389,12 +394,12 @@ def _to_script_minimal(dataframe_schema, *, backend: str = "pandas"):
         if key == "dtype" and val is not None:
             parts.append(f"dtype={_dtype_expr(val, backend)}")
         else:
-            parts.append(f"{key}={val!r}")
+            parts.append(f"{key}={_safe_repr(val)}")
     if getattr(dataframe_schema, "metadata", None):
-        parts.append(f"metadata={dataframe_schema.metadata!r}")
+        parts.append(f"metadata={_safe_repr(dataframe_schema.metadata)}")
     if getattr(dataframe_schema, "drop_invalid_rows", False):
         parts.append(
-            f"drop_invalid_rows={dataframe_schema.drop_invalid_rows!r}"
+            f"drop_invalid_rows={_safe_repr(dataframe_schema.drop_invalid_rows)}"
         )
     inner = ",\n    ".join(parts)
     body = f"schema = {qual}DataFrameSchema(\n    {inner}\n)"
@@ -495,7 +500,7 @@ def to_script(
         dtype=dataframe_schema.dtype,
         coerce=dataframe_schema.coerce,
         strict=dataframe_schema.strict,
-        name=dataframe_schema.name.__repr__(),
+        name=_safe_repr(dataframe_schema.name),
         ordered=dataframe_schema.ordered,
         unique=dataframe_schema.unique,
         report_duplicates=f'"{dataframe_schema.report_duplicates}"',
