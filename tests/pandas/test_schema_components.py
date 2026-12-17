@@ -314,6 +314,47 @@ def test_multi_index_failure_cases_with_nulls() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    "checks",
+    [
+        [],
+        [Check.ge(0)],
+    ],
+)
+def test_multi_index_level_unique(checks) -> None:
+    """Test that unique=True on a MultiIndex level rejects duplicate values,
+    also when the level is validated on its unique values only."""
+    schema = DataFrameSchema(
+        columns={"col": Column(int)},
+        index=MultiIndex(
+            indexes=[
+                Index(Int, name="level0", unique=True, checks=checks),
+                Index(String, name="level1"),
+            ]
+        ),
+    )
+    df = pd.DataFrame(
+        {"col": [1, 2, 3]},
+        index=pd.MultiIndex.from_arrays(
+            [[1, 2, 3], ["a", "b", "a"]], names=["level0", "level1"]
+        ),
+    )
+    assert isinstance(schema.validate(df), pd.DataFrame)
+
+    df_fail = pd.DataFrame(
+        {"col": [1, 2, 3]},
+        index=pd.MultiIndex.from_arrays(
+            [[1, 1, 2], ["a", "b", "a"]], names=["level0", "level1"]
+        ),
+    )
+    with pytest.raises(errors.SchemaErrors) as exc_info:
+        schema.validate(df_fail, lazy=True)
+
+    failure_cases = exc_info.value.failure_cases
+    assert failure_cases["check"].tolist() == ["field_uniqueness"] * 2
+    assert sorted(failure_cases["index"]) == ["(1, 'a')", "(1, 'b')"]
+
+
 def test_single_index_multi_index_mismatch() -> None:
     """Tests the failure case that attempting to validate a MultiIndex DataFrame
     against a single index schema raises a SchemaError with a constructive error
