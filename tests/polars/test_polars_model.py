@@ -91,6 +91,32 @@ def test_empty_no_columns() -> None:
     assert df.shape == (0, 0)
 
 
+@pytest.mark.xfail(
+    condition=CONFIG.use_narwhals_backend,
+    reason="coerce_dtype not implemented in Narwhals backend (used by DataFrameModel.empty())",
+    strict=True,
+)
+def test_empty_attaches_schema() -> None:
+    """The empty DataFrame is tied to its model, like DataFrame[Model](...)."""
+
+    class Schema(DataFrameModel):
+        a: int
+
+    df = Schema.empty()
+    assert df.__orig_class__.__args__ == (Schema,)  # type: ignore [attr-defined]
+
+    class NonEmpty(DataFrameModel):
+        a: int
+
+        @dataframe_check
+        @classmethod
+        def has_rows(cls, data) -> bool:
+            return data.lazyframe.collect().height > 0
+
+    with pytest.raises(SchemaError):
+        NonEmpty.empty()
+
+
 @pytest.fixture
 def ldf_model_with_custom_column_checks():
     class ModelWithCustomColumnChecks(DataFrameModel):
