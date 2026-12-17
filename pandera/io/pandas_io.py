@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+import decimal
 import enum
 import json
 import re
@@ -85,7 +86,29 @@ def _serialize_check_stats(check_stats, dtype=None):
         elif pandas_engine.Engine.dtype(dtypes.Timedelta).check(dtype):
             # try serializing stat into an int in nanoseconds if it's
             # timedelta-like, otherwise return original value
+            if isinstance(stat, datetime.timedelta) and not hasattr(
+                stat, "value"
+            ):
+                # python timedeltas have no ``value``: convert them like
+                # pd.Timedelta.value
+                return (
+                    stat.days * 86_400 + stat.seconds
+                ) * 10**9 + stat.microseconds * 1_000
             return getattr(stat, "value", stat)
+        # dates and decimals are not json serializable, and pyyaml cannot
+        # represent decimals, so store comparison bounds as strings. Like
+        # datetimes above, statistics of other checks keep their values.
+        elif check_options.get("check_name") in _DATETIME_COMPARISON_CHECKS:
+            if (
+                isinstance(dtype, pandas_engine.Date)
+                and isinstance(stat, datetime.date)
+                and not isinstance(stat, datetime.datetime)
+            ):
+                return stat.isoformat()
+            if isinstance(dtype, dtypes.Decimal) and isinstance(
+                stat, decimal.Decimal
+            ):
+                return str(stat)
 
         return stat
 
@@ -317,7 +340,14 @@ def _deserialize_check_stats(check, serialized_check_stats, dtype=None):
             elif pandas_engine.Engine.dtype(dtypes.Timedelta).check(dtype):
                 # serialize to int in nanoseconds
                 return pd.to_timedelta(stat, unit="ns")
-        except (TypeError, ValueError):
+            elif options.get(
+                "check_name"
+            ) in _DATETIME_COMPARISON_CHECKS and isinstance(stat, str):
+                if isinstance(dtype, pandas_engine.Date):
+                    return datetime.date.fromisoformat(stat)
+                if isinstance(dtype, dtypes.Decimal):
+                    return decimal.Decimal(stat)
+        except (TypeError, ValueError, decimal.InvalidOperation):
             return stat
         return stat
 
