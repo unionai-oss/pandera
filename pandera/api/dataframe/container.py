@@ -589,6 +589,15 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
         for col in cols_to_remove:
             schema_copy.columns.pop(col)
 
+        index_names = (
+            {name for name in schema_copy.index.names if name is not None}
+            if schema_copy.index is not None
+            else set()
+        )
+        schema_copy._unique = _prune_unique(
+            schema_copy._unique, set(cols_to_remove) - index_names
+        )
+
         return cast(Self, schema_copy)
 
     def update_column(self, column_name: str, **kwargs) -> Self:
@@ -838,6 +847,7 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
         }
 
         new_schema.columns = new_columns
+        new_schema._unique = _rename_unique(new_schema._unique, rename_dict)
         return cast(Self, new_schema)
 
     def update_index(self, index_name: str, **kwargs) -> Self:
@@ -1009,11 +1019,20 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
                 f"Keys {not_in_cols} not found in schema columns!"
             )
 
+        removed_cols = set(new_schema.columns.keys()) - set(columns)
         new_columns = {
             col_name: new_schema.columns[col_name] for col_name in columns
         }
 
         new_schema.columns = new_columns
+        index_names = (
+            {name for name in new_schema.index.names if name is not None}
+            if new_schema.index is not None
+            else set()
+        )
+        new_schema._unique = _prune_unique(
+            new_schema._unique, removed_cols - index_names
+        )
         return cast(Self, new_schema)
 
     def set_index(
@@ -1374,3 +1393,34 @@ def _columns_renamed(
         column_name: renamed(column, column_name)
         for column_name, column in columns.items()
     }
+
+
+def _rename_unique(unique: Any, rename_dict: dict[Any, Any]) -> Any:
+    """Update schema-level ``unique`` column references after renaming."""
+    if not isinstance(unique, (list, tuple)) or not unique:
+        return unique
+    if any(isinstance(x, list) for x in unique):
+        return type(unique)(
+            type(group)(rename_dict.get(col, col) for col in group)
+            if isinstance(group, (list, tuple))
+            else rename_dict.get(group, group)
+            for group in unique
+        )
+    return type(unique)(rename_dict.get(col, col) for col in unique)
+
+
+def _prune_unique(unique: Any, removed_cols: set[Any]) -> Any:
+    """Drop schema-level ``unique`` groups referencing removed columns."""
+    if not isinstance(unique, (list, tuple)) or not unique or not removed_cols:
+        return unique
+    if any(isinstance(x, list) for x in unique):
+        kept = [
+            list(group)
+            for group in unique
+            if isinstance(group, (list, tuple))
+            and not any(col in removed_cols for col in group)
+        ]
+        return kept if kept else None
+    if any(col in removed_cols for col in unique):
+        return None
+    return unique
