@@ -328,9 +328,10 @@ def _get_array_check_statistics(
     elif np.issubdtype(dtype, np.number) and not np.issubdtype(
         dtype, np.bool_
     ):
+        cast_bound = int if np.issubdtype(dtype, np.integer) else float
         check_stats = {
-            "greater_than_or_equal_to": float(da.min().values),
-            "less_than_or_equal_to": float(da.max().values),
+            "greater_than_or_equal_to": cast_bound(da.min().values),
+            "less_than_or_equal_to": cast_bound(da.max().values),
         }
     elif _xarray_should_infer_str_length(da):
         bounds = _xarray_string_length_bounds(da)

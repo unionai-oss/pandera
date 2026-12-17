@@ -8,6 +8,7 @@ import xarray as xr
 import pandera.xarray as pa
 from pandera.api.xarray.components import Coordinate, DataVar
 from pandera.api.xarray.container import DataArraySchema, DatasetSchema
+from pandera.errors import SchemaError
 from pandera.schema_inference.xarray import (
     infer_data_array_schema,
     infer_dataset_schema,
@@ -86,6 +87,27 @@ class TestInferDataArraySchema:
         result = schema.validate(da)
         assert isinstance(result, xr.DataArray)
 
+    @pytest.mark.parametrize("dtype", [np.int64, np.uint64])
+    def test_preserves_large_integer_bounds(self, dtype):
+        lo, hi = 2**53 + 1, 2**53 + 3
+        da = xr.DataArray(np.array([lo, hi], dtype=dtype), dims=("x",))
+        schema = infer_data_array_schema(da)
+
+        assert schema.checks is not None
+        stats = {c.name: c.statistics for c in schema.checks}
+        min_value = stats["greater_than_or_equal_to"]["min_value"]
+        max_value = stats["less_than_or_equal_to"]["max_value"]
+        assert type(min_value) is int
+        assert type(max_value) is int
+        assert (min_value, max_value) == (lo, hi)
+
+        schema.validate(da)
+        for outside in (lo - 1, hi + 1):
+            with pytest.raises(SchemaError):
+                schema.validate(
+                    xr.DataArray(np.array([outside], dtype=dtype), dims=("x",))
+                )
+
 
 class TestInferDatasetSchema:
     def test_basic(self):
@@ -140,6 +162,25 @@ class TestInferDatasetSchema:
         schema = infer_schema(ds)
         result = schema.validate(ds)
         assert result is not None
+
+    def test_preserves_large_integer_bounds(self):
+        lo, hi = 2**53 + 1, 2**53 + 3
+        values = np.array([lo, hi], dtype=np.int64)
+        ds = xr.Dataset({"v": (("x",), values)}, coords={"x": values})
+        schema = infer_dataset_schema(ds)
+
+        data_var = schema.data_vars["v"]
+        coord = schema.coords["x"]  # type: ignore[index]
+        assert isinstance(data_var, DataVar)
+        assert isinstance(coord, Coordinate)
+        for component in (data_var, coord):
+            assert component.checks is not None
+            stats = {c.name: c.statistics for c in component.checks}
+            min_value = stats["greater_than_or_equal_to"]["min_value"]
+            max_value = stats["less_than_or_equal_to"]["max_value"]
+            assert type(min_value) is int
+            assert type(max_value) is int
+            assert (min_value, max_value) == (lo, hi)
 
 
 class TestInferSchemaDispatch:
