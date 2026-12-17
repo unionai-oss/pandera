@@ -1,6 +1,9 @@
 """Test pandas engine."""
 
 import datetime as dt
+import importlib.abc
+import importlib.util
+import sys
 import warnings
 import zoneinfo
 from typing import Any, Optional
@@ -1026,3 +1029,37 @@ def test_platform_alias_numpy_dtype_still_normalized(alias, expected_alias_of):
     assert pandas_engine.Engine.dtype(alias).type == np.dtype(
         expected_alias_of
     )
+
+
+@pytest.mark.skipif(
+    importlib.util.find_spec("geopandas") is not None,
+    reason="checks the behavior when geopandas is not installed",
+)
+def test_missing_geopandas_import_not_retried(monkeypatch):
+    """Without geopandas, resolving dtypes doesn't try to import it each time.
+
+    Python doesn't cache a failed import, so every attempt went through the
+    import machinery again. See
+    https://github.com/unionai-oss/pandera/issues/2756
+    """
+    lookups: list[str] = []
+
+    class _RecordGeopandasLookups(importlib.abc.MetaPathFinder):
+        def find_spec(self, fullname, path, target=None):
+            if fullname.split(".", 1)[0] == "geopandas":
+                lookups.append(fullname)
+            return None
+
+    schema = pa.DataFrameSchema(
+        {"a": pa.Column(str), "b": pa.Column(str), "c": pa.Column(float)}
+    )
+    df = pd.DataFrame({"a": ["x", "y"], "b": ["x", "y"], "c": [1.0, 2.0]})
+    # the first validation does pandera's one-off lazy imports
+    schema.validate(df)
+
+    monkeypatch.setattr(
+        sys, "meta_path", [_RecordGeopandasLookups(), *sys.meta_path]
+    )
+    schema.validate(df)
+    assert not pandas_engine.is_geopandas_dtype("geometry")
+    assert lookups == []
