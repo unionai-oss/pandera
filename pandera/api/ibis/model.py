@@ -10,6 +10,7 @@ from typing import (
 import ibis
 import ibis.expr.datatypes as dt
 
+from pandera import dtypes
 from pandera.api.base.schema import BaseSchema
 from pandera.api.checks import Check
 from pandera.api.dataframe.model import (
@@ -73,6 +74,10 @@ class DataFrameModel(_DataFrameModel[ibis.Table, DataFrameSchema]):
                     # use the raw annotation as the dtype if it's a native
                     # pandera Ibis datatype
                     dtype = annotation.raw_annotation
+                elif isinstance(engine_dtype, dtypes.SemanticString):
+                    # keep the semantic dtype (e.g. ``dtypes.Name``) instead
+                    # of collapsing it to the native string type.
+                    dtype = engine_dtype  # type: ignore[assignment]
                 else:
                     dtype = engine_dtype.type
             except (TypeError, ValueError) as exc:
