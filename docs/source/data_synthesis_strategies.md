@@ -453,7 +453,7 @@ for PyTorch `tensordict` and `tensorclass` objects; see the
 
 (synthesis-backends)=
 
-*new in 0.36.0
+*new in 0.37.0
 ([#2579](https://github.com/pandera-dev/pandera/pull/2579),
 [#2580](https://github.com/pandera-dev/pandera/pull/2580))*
 
