@@ -400,6 +400,35 @@ assert schema.columns["price"].checks
 
     Use with caution.
 
+## Synthesizing data for testing
+
+*new in 0.36.0*
+
+`DataFrameSchema.strategy()` and `DataFrameSchema.example()` are supported for
+PySpark SQL and return a `pyspark.sql.DataFrame`. See
+[per-backend synthesis](./data_synthesis_strategies.html#synthesis-per-backend)
+for the cross-backend contract.
+
+```python
+import pandera.pyspark as pa
+
+schema = pa.DataFrameSchema(
+    {
+        "a": pa.Column(int, pa.Check.in_range(1, 5)),
+        "b": pa.Column(str),
+    }
+)
+
+schema.example(size=3)
+```
+
+!!! note
+
+    Because Spark is distributed, synthesis happens on the driver and the result
+    is materialised with `spark.createDataFrame`. That is what makes `seed=`
+    reproducible for this backend. An active `SparkSession` is reused when one
+    exists; otherwise a local single-threaded session is created for the call.
+
 
 ## Supported and Unsupported Functionality
 

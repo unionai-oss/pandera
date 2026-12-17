@@ -113,14 +113,31 @@ schema.validate(t).execute()
 
 ## Synthesizing data for testing
 
-!!! warning
+*new in 0.36.0*
 
-    The [data synthesis strategies](./data_synthesis_strategies.html) functionality is not yet supported in
-    the Ibis integration. At this time, you can use other frameworks to generate
-    test data for Ibis. For example, you can use the polars-native
-    [parametric testing](https://docs.pola.rs/py-polars/html/reference/testing.html#parametric-testing)
-    functions to producing Polars DataFrames or LazyFrames, from which you can
-    construct `ibis.memtable` objects.
+`DataFrameSchema.strategy()` and `DataFrameSchema.example()` are supported for
+Ibis and return an `ibis.Table`, so generated data drops straight into a test
+fixture. See
+[per-backend synthesis](./data_synthesis_strategies.html#synthesis-per-backend)
+for the cross-backend contract.
+
+```python
+import pandera.ibis as pa
+
+schema = pa.DataFrameSchema(
+    {
+        "city": pa.Column(str),
+        "price": pa.Column(int, pa.Check.in_range(min_value=5, max_value=20)),
+    }
+)
+
+schema.example(size=3).execute()
+```
+
+!!! note
+
+    Synthesis is a separate capability from validation: the generated table is a
+    materialised in-memory table, not a lazy query over your own data source.
 
 ## How it works
 
