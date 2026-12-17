@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import sys
 import warnings
+from collections.abc import Callable
 from pathlib import Path
 from typing import (
     Any,
@@ -840,6 +841,16 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
         new_schema.columns = new_columns
         return cast(Self, new_schema)
 
+    def _transform_index(
+        self, names: list[str], transform: Callable[[Self], Self]
+    ) -> Self:
+        # Resetting the index on the full schema would overwrite data
+        # columns that share a name with an index level.
+        levels = self.__class__(index=self.index).reset_index()
+        result = copy.deepcopy(self)
+        result.index = transform(levels).set_index(names).index
+        return result
+
     def update_index(self, index_name: str, **kwargs) -> Self:
         """
         Create copy of a :class:`~pandera.api.dataframe.container.DataFrameSchema`
@@ -869,12 +880,10 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
                 f"index '{index_name}' not in {schema}"
             )
 
-        tmp_index_cols = schema.index.names
-        schema = schema.reset_index()
-        schema = schema.update_column(index_name, **kwargs)
-        schema = schema.set_index(tmp_index_cols)
-
-        return cast(Self, schema)
+        return self._transform_index(
+            schema.index.names,
+            lambda levels: levels.update_column(index_name, **kwargs),
+        )
 
     def update_indexes(self, update_dict: dict[str, dict[str, Any]]) -> Self:
         """
@@ -901,12 +910,10 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
                 f"Keys {not_in_cols} not found in schema indexes!"
             )
 
-        tmp_index_cols = schema.index.names
-        schema = schema.reset_index()
-        schema = schema.update_columns(update_dict)
-        schema = schema.set_index(tmp_index_cols)
-
-        return cast(Self, schema)
+        return self._transform_index(
+            schema.index.names,
+            lambda levels: levels.update_columns(update_dict),
+        )
 
     def rename_indexes(self, rename_dict: dict[str, str]) -> Self:
         """Rename indexes using a dictionary of key-value pairs.
@@ -925,32 +932,22 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
         .. seealso:: :func:`update_index`
 
         """
-        new_schema = copy.deepcopy(self)
-
-        if new_schema.index is None:
+        if self.index is None:
             raise errors.SchemaInitError("index not in schema")
 
         # ensure all specified keys are present in the index
         not_in_cols: list[str] = [
-            x for x in rename_dict.keys() if x not in new_schema.index.names
+            x for x in rename_dict.keys() if x not in self.index.names
         ]
         if not_in_cols:
             raise errors.SchemaInitError(
                 f"Keys {not_in_cols} not found in schema indexes!"
             )
 
-        tmp_index_cols = new_schema.index.names
-        new_schema = new_schema.reset_index()
-
-        new_schema = new_schema.rename_columns(rename_dict)
-
-        new_schema = new_schema.set_index(
-            # Use the new name in the rename_dict if it exists
-            # otherwise use the original name
-            [cast(str, rename_dict.get(n, n)) for n in tmp_index_cols]
+        return self._transform_index(
+            [rename_dict.get(n, n) for n in self.index.names],
+            lambda levels: levels.rename_columns(rename_dict),
         )
-
-        return cast(Self, new_schema)
 
     def select_columns(self, columns: list[Any]) -> Self:
         """Select subset of columns in the schema.
