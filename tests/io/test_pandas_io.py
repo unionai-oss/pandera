@@ -1,5 +1,6 @@
 """Unit tests for io module"""
 
+import datetime as dt
 import platform
 import tempfile
 from io import StringIO
@@ -1201,6 +1202,46 @@ def test_yaml_roundtrip_without_default_is_unchanged():
     SKIP_YAML_TESTS,
     reason="pyyaml >= 5.1.0 required",
 )
+@pytest.mark.parametrize("fmt", ["yaml", "json"])
+def test_roundtrip_parametrized_pyarrow_dtypes(fmt):
+    """Parametrized pyarrow dtypes are serialized as string aliases such as
+    "timestamp[us][pyarrow]" and must load back into the same schema."""
+    pyarrow = pytest.importorskip("pyarrow")
+    arrow_dtypes = {
+        "timestamp": pd.ArrowDtype(pyarrow.timestamp("us")),
+        "timestamp_tz": pd.ArrowDtype(pyarrow.timestamp("ns", tz="UTC")),
+        "duration": pd.ArrowDtype(pyarrow.duration("ms")),
+        "time": pd.ArrowDtype(pyarrow.time64("us")),
+    }
+    schema = pandera.DataFrameSchema(
+        {name: pandera.Column(dtype) for name, dtype in arrow_dtypes.items()}
+    )
+    values = {
+        "timestamp": dt.datetime(2026, 1, 1, 12),
+        "timestamp_tz": dt.datetime(2026, 1, 1, 12, tzinfo=dt.timezone.utc),
+        "duration": dt.timedelta(seconds=1.5),
+        "time": dt.time(1, 0),
+    }
+    df = pd.DataFrame(
+        {
+            name: pd.Series([value], dtype=arrow_dtypes[name])
+            for name, value in values.items()
+        }
+    )
+
+    if fmt == "yaml":
+        restored = pandera.DataFrameSchema.from_yaml(schema.to_yaml())
+    else:
+        restored = pandera.DataFrameSchema.from_json(schema.to_json())
+
+    assert restored == schema
+    restored.validate(df)
+
+
+@pytest.mark.skipif(
+    SKIP_YAML_TESTS,
+    reason="pyyaml >= 5.1.0 required",
+)
 def test_yaml_roundtrip_preserves_column_report_duplicates():
     """A column ``report_duplicates`` must survive a YAML round trip.
 
@@ -1672,6 +1713,32 @@ def test_io_roundtrip_preserves_nested_tuple_column_labels(fmt, minimal, name):
 
     serialized = getattr(schema, f"to_{fmt}")(minimal=minimal)
     restored = getattr(pandera.DataFrameSchema, f"from_{fmt}")(serialized)
+
+    assert restored == schema
+    pd.testing.assert_frame_equal(restored.validate(dataframe), dataframe)
+
+
+@pytest.mark.parametrize("fmt", ["json", "yaml"])
+@pytest.mark.parametrize("multiindex", [False, True])
+def test_io_roundtrip_preserves_tuple_index_names(fmt, multiindex):
+    name = ("group", "value")
+    if multiindex:
+        index = pandera.MultiIndex(
+            [pandera.Index(int, name=name), pandera.Index(int, name="other")]
+        )
+        data_index = pd.MultiIndex.from_tuples(
+            [(1, 1), (2, 2)], names=[name, "other"]
+        )
+    else:
+        index = pandera.Index(int, name=name)
+        data_index = pd.Index([1, 2], name=name)
+    schema = pandera.DataFrameSchema({"a": pandera.Column(int)}, index=index)
+    dataframe = pd.DataFrame({"a": [1, 2]}, index=data_index)
+    schema.validate(dataframe)
+
+    restored = getattr(pandera.DataFrameSchema, f"from_{fmt}")(
+        getattr(schema, f"to_{fmt}")()
+    )
 
     assert restored == schema
     pd.testing.assert_frame_equal(restored.validate(dataframe), dataframe)
@@ -2163,6 +2230,71 @@ def test_to_script_model_roundtrip():
     restored = model_cls.to_schema()
     assert restored.columns["a"].checks is not None
     assert restored.strict is True
+
+
+@pytest.mark.parametrize(
+    "columns",
+    [
+        {"2024 sales": int, "region": str},
+        {"0": int, "a": str},
+        {"": int, "a": str},
+        {"---": int, "a": str},
+        {" sales": int, "a": str},
+        {"_id": int, "a": str},
+        {"Config": int, "a": str},
+        {"a\u00b2": int, "a": str},
+    ],
+)
+def test_to_script_model_non_field_column_labels(columns):
+    """Labels starting with digits/underscores or reserved names survive model script roundtrip."""
+    schema = pandera.DataFrameSchema(
+        {name: pandera.Column(dtype) for name, dtype in columns.items()},
+        strict=True,
+    )
+    script = io.to_script(schema, script_type="model", minimal=True)
+    ns: dict = {"__builtins__": __builtins__}
+    exec(script, ns)
+    restored = ns["GeneratedModel"].to_schema()
+    assert {
+        name: str(col.dtype) for name, col in restored.columns.items()
+    } == {name: str(col.dtype) for name, col in schema.columns.items()}
+    assert restored.strict is True
+
+
+def test_to_script_model_keeps_notin_and_str_affix_checks():
+    """Model scripts keep ``notin``, ``str_endswith`` and ``str_startswith``.
+
+    Regression test for #2663: ``_field_kwarg_for_check`` read the wrong
+    statistic keys for these checks (``allowed_values``/``values`` instead
+    of ``forbidden_values``, ``pattern`` instead of ``string``), so the
+    generated ``Field`` carried ``None`` and the regenerated model lost
+    the check entirely.
+    """
+    schema = pandera.DataFrameSchema(
+        {
+            "code": pandera.Column(
+                str,
+                checks=[
+                    pandera.Check.notin(["banned"]),
+                    pandera.Check.str_endswith("_v2"),
+                    pandera.Check.str_startswith("tmp_"),
+                ],
+            )
+        }
+    )
+    script = io.to_script(schema, script_type="model", minimal=True)
+    assert 'notin=["banned"]' in script
+    assert 'str_endswith="_v2"' in script
+    assert 'str_startswith="tmp_"' in script
+    ns: dict = {"__builtins__": __builtins__}
+    exec(script, ns)
+    restored = ns["GeneratedModel"].to_schema()
+    names = [check.name for check in restored.columns["code"].checks]
+    assert names == ["notin", "str_endswith", "str_startswith"]
+    with pytest.raises(pandera.errors.SchemaError):
+        restored.validate(pd.DataFrame({"code": ["banned"]}))
+    with pytest.raises(pandera.errors.SchemaError):
+        restored.validate(pd.DataFrame({"code": ["tmp_x"]}))
 
 
 def test_to_yaml_lambda_check():
@@ -3136,6 +3268,104 @@ def test_named_check_survives_to_script():
     script = io.to_script(schema)
     assert "Check.greater_than" in script
     assert 'name="positive"' in script
+
+
+@pytest.mark.skipif(
+    SKIP_YAML_TESTS,
+    reason="pyyaml >= 5.1.0 required",
+)
+@pytest.mark.parametrize(
+    "serialize, deserialize",
+    [
+        [io.to_yaml, io.from_yaml],
+        [io.to_json, io.from_json],
+    ],
+)
+def test_check_title_and_description_survive_serialization(
+    serialize, deserialize
+):
+    """A check's ``title`` and ``description`` are read back on reload."""
+    schema = DataFrameSchema(
+        {
+            "a": pandera.Column(
+                int,
+                checks=[
+                    pandera.Check.gt(
+                        0, title="Positive", description="must be > 0"
+                    )
+                ],
+            )
+        },
+        checks=[
+            pandera.Check.lt(100, title="Small", description="must be < 100")
+        ],
+    )
+    loaded = deserialize(serialize(schema))
+    assert loaded == schema
+
+    (column_check,) = loaded.columns["a"].checks
+    assert column_check.title == "Positive"
+    assert column_check.description == "must be > 0"
+    assert column_check.statistics == {"min_value": 0}
+
+    (dataframe_check,) = loaded.checks
+    assert dataframe_check.title == "Small"
+    assert dataframe_check.description == "must be < 100"
+
+    with pytest.raises(SchemaError):
+        loaded.validate(pd.DataFrame({"a": [-1]}))
+    loaded.validate(pd.DataFrame({"a": [1]}))
+
+
+def test_check_title_and_description_survive_to_script():
+    """``to_script`` writes a check's ``title`` and ``description``."""
+    schema = DataFrameSchema(
+        {
+            "a": pandera.Column(
+                int,
+                checks=[
+                    pandera.Check.gt(
+                        0, title="Positive", description="must be > 0"
+                    )
+                ],
+            )
+        }
+    )
+    script = io.to_script(schema)
+    assert 'title="Positive"' in script
+    assert 'description="must be > 0"' in script
+
+
+@pytest.mark.skipif(
+    SKIP_YAML_TESTS,
+    reason="pyyaml >= 5.1.0 required",
+)
+@pytest.mark.parametrize(
+    "serialize, deserialize",
+    [
+        [io.to_yaml, io.from_yaml],
+        [io.to_json, io.from_json],
+    ],
+)
+@mock.patch("pandera.Check.REGISTERED_CUSTOM_CHECKS", new_callable=dict)
+def test_check_statistic_named_like_option_survives_serialization(
+    _, serialize, deserialize
+):
+    """A custom check statistic called ``title`` stays a statistic."""
+
+    @pa_ext.register_check_method(statistics=["title", "n"])
+    def has_title(pandas_obj, *, title, n):
+        return pandas_obj >= n
+
+    schema = DataFrameSchema(
+        {"a": pandera.Column(int, pandera.Check.has_title(title="x", n=1))}
+    )
+    loaded = deserialize(serialize(schema))
+    assert loaded == schema
+    (check,) = loaded.columns["a"].checks
+    assert check.statistics == {"title": "x", "n": 1}
+    assert check.title is None
+    loaded.validate(pd.DataFrame({"a": [1]}))
 
 
 @pytest.mark.skipif(
