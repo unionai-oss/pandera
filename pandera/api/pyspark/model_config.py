@@ -36,6 +36,10 @@ class BaseConfig(BaseModelConfig):
     #: make sure dataframe column names are unique
     unique_column_names: bool = False
 
+    #: reorder columns to match the order of the schema fields. Can't be
+    #: combined with ``ordered=True``.
+    reorder_columns: bool = False
+
     #: data format before validation. This option only applies to
     #: schemas used in the context of the pandera type constructor
     #: ``pa.typing.DataFrame[Schema](data)``. If None, assumes a data structure

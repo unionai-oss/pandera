@@ -64,6 +64,7 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
         description: str | None = None,
         metadata: dict | None = None,
         drop_invalid_rows: bool = False,
+        reorder_columns: bool = False,
     ) -> None:
         """Library-agnostic base class for DataFrameSchema definitions.
 
@@ -88,7 +89,8 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
             dataframe. If set to filter and columns defined in the schema
             are not present in the dataframe, will throw an error.
         :param name: name of the schema.
-        :param ordered: whether or not to validate the columns order.
+        :param ordered: whether or not to validate the columns order. Can't
+            be combined with ``reorder_columns=True``.
         :param unique: a list of columns that should be jointly unique.
         :param report_duplicates: how to report unique errors
             - `exclude_first`: report all duplicates except first occurrence
@@ -108,6 +110,9 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
         :param description: An arbitrary textual description of the schema.
         :param metadata: An optional key-value data.
         :param drop_invalid_rows: if True, drop invalid rows on validation.
+        :param reorder_columns: if True, return columns in schema order,
+            followed by columns not in the schema. Can't be combined with
+            ``ordered=True``.
 
         :raises SchemaInitError: if impossible to build schema from parameters
 
@@ -187,6 +192,7 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
         self.add_missing_columns = add_missing_columns
         self.on_missing_columns = on_missing_columns
         self.drop_invalid_rows = drop_invalid_rows
+        self.reorder_columns = reorder_columns
 
         self.metadata = metadata
 
@@ -202,6 +208,12 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
                 "on_missing_columns must be one of "
                 f"{(None, *ON_MISSING_ACTIONS)}, got "
                 f"{self.on_missing_columns!r}."
+            )
+        if self.ordered and self.reorder_columns:
+            raise errors.SchemaInitError(
+                "ordered=True and reorder_columns=True can't be used "
+                "together: ordered validates the input column order, while "
+                "reorder_columns changes it."
             )
 
     def infer_columns(self, column_names: list) -> list:
@@ -373,6 +385,7 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
             f"description={self.description}, "
             f"metadata={self.metadata}, "
             f"drop_invalid_rows={self.drop_invalid_rows}"
+            f"{', reorder_columns=True' if self.reorder_columns else ''}"
             ")>"
         )
 
@@ -419,6 +432,10 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
                 x if i == 0 else f"{indent}{x}" for i, x in enumerate(index_)
             )
 
+        reorder_columns_str = (
+            f",\n{indent}reorder_columns=True" if self.reorder_columns else ""
+        )
+
         return (
             f"<Schema {self.__class__.__name__}(\n"
             f"{columns_str},\n"
@@ -433,7 +450,8 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
             f"{indent}unique_column_names={self.unique_column_names},\n"
             f"{indent}metadata={self.metadata}, \n"
             f"{indent}add_missing_columns={self.add_missing_columns},\n"
-            f"{indent}on_missing_columns={self.on_missing_columns}\n"
+            f"{indent}on_missing_columns={self.on_missing_columns}"
+            f"{reorder_columns_str}\n"
             ")>"
         )
 
