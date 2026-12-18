@@ -701,3 +701,14 @@ def test_pyspark_read(
             )
         else:
             raise
+
+
+@pytest.mark.parametrize("nullable", [True, False])
+def test_schema_nullable_not_supported(spark_session, nullable):
+    """The schema-wide nullable default is rejected, not ignored."""
+    with pytest.raises(
+        pandera.errors.SchemaInitError,
+        match="not supported by the pyspark backend",
+    ):
+        DataFrameSchema({"a": Column(T.DoubleType())}, nullable=nullable)
+    assert DataFrameSchema({"a": Column(T.DoubleType())}).nullable is None

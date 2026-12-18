@@ -190,3 +190,16 @@ def test_field_type_metadata_no_dedup():
     assert schema_b.columns["value"].title == "ID"
     # ModelB should not have inherited ModelA's range checks.
     assert schema_b.columns["value"].checks == []
+
+
+def test_config_nullable_not_supported():
+    class Model(DataFrameModel):
+        a: float
+
+        class Config:
+            nullable = True
+
+    with pytest.raises(
+        pa.errors.SchemaInitError, match="not supported by the ibis backend"
+    ):
+        Model.to_schema()

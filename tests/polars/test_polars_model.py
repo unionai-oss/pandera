@@ -740,3 +740,35 @@ def test_polars_model_field_parser_runs():
 
     out = ModelWithParser.validate(pl.DataFrame({"a": ["x", "y"]}))
     assert out["a"].to_list() == ["X", "Y"]
+
+
+@pytest.mark.parametrize("config_nullable", [None, True, False])
+def test_config_nullable(config_nullable):
+    """Field(nullable=...) overrides Config.nullable."""
+
+    class Schema(DataFrameModel):
+        a: float
+        b: float = Field(nullable=False)
+        c: float = Field(nullable=True)
+
+        class Config:
+            nullable = config_nullable
+
+    schema = Schema.to_schema()
+    assert schema.nullable is config_nullable
+    assert {name: col.nullable for name, col in schema.columns.items()} == {
+        "a": bool(config_nullable),
+        "b": False,
+        "c": True,
+    }
+
+    df = pl.DataFrame({"a": [1.0, None], "b": [1.0, 2.0], "c": [None, 1.0]})
+    if config_nullable:
+        Schema.validate(df)
+    else:
+        with pytest.raises(SchemaError, match="non-nullable column 'a'"):
+            Schema.validate(df)
+    with pytest.raises(SchemaError, match="non-nullable column 'b'"):
+        Schema.validate(
+            df.with_columns(a=pl.lit(1.0), b=pl.lit(None, dtype=pl.Float64))
+        )

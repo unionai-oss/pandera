@@ -7,6 +7,7 @@ import pandas as pd
 
 from pandera import dtypes
 from pandera.engines import pandas_engine
+from pandera.io._minimal import serialized_nullable
 from pandera.schema_statistics.common import (
     parse_check_statistics,  # noqa: F401  (re-exported for compatibility)
     parse_checks,
@@ -102,7 +103,7 @@ def get_dataframe_schema_statistics(dataframe_schema):
         "columns": {
             col_name: {
                 "dtype": column.dtype,
-                "nullable": column.nullable,
+                "nullable": serialized_nullable(column, dataframe_schema)[0],
                 "coerce": column.coerce,
                 "required": column.required,
                 "regex": column.regex,
@@ -128,7 +129,9 @@ def get_dataframe_schema_statistics(dataframe_schema):
         "index": (
             None
             if dataframe_schema.index is None
-            else get_index_schema_statistics(dataframe_schema.index)
+            else get_index_schema_statistics(
+                dataframe_schema.index, dataframe_schema
+            )
         ),
         "coerce": dataframe_schema.coerce,
     }
@@ -159,17 +162,21 @@ def _get_series_base_schema_statistics(series_schema_base):
     }
 
 
-def get_index_schema_statistics(index_schema_component):
+def get_index_schema_statistics(index_schema_component, dataframe_schema=None):
     """Get statistical properties of index schema component."""
     try:
         # get index components from MultiIndex
         index_components = index_schema_component.indexes
     except AttributeError:
         index_components = [index_schema_component]
-    return [
-        _get_series_base_schema_statistics(index_component)
-        for index_component in index_components
-    ]
+    statistics = []
+    for index_component in index_components:
+        stats = _get_series_base_schema_statistics(index_component)
+        stats["nullable"], _ = serialized_nullable(
+            index_component, dataframe_schema
+        )
+        statistics.append(stats)
+    return statistics
 
 
 def get_series_schema_statistics(series_schema):
