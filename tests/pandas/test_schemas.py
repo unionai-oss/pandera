@@ -3213,6 +3213,79 @@ def test_drop_invalid_for_column(col, obj, expected_obj):
         col.validate(obj, lazy=False)
 
 
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize("values", [[0, 1], [0, 1, -1]])
+def test_drop_invalid_rows_parses_column_once(nested, values):
+    """Reapplying the parser would change valid rows and rescue -1."""
+    column = Column(
+        int,
+        Check.gt(0),
+        name="x",
+        parsers=Parser(lambda s: s + 1),
+        drop_invalid_rows=True,
+    )
+    schema = DataFrameSchema({"x": column}) if nested else column
+    df = pd.DataFrame({"x": values})
+
+    result = schema.validate(df, lazy=True)
+
+    pd.testing.assert_frame_equal(result, pd.DataFrame({"x": [1, 2]}))
+    pd.testing.assert_frame_equal(df, pd.DataFrame({"x": values}))
+
+
+@pytest.mark.parametrize("head", [None, 2])
+def test_nested_regex_column_parses_each_match_once(head):
+    """Parse before sampling, and keep both parsed columns after filtering."""
+    schema = DataFrameSchema(
+        {
+            "^cost_": Column(
+                int,
+                Check.gt(0),
+                parsers=Parser(lambda s: s + 1),
+                regex=True,
+                drop_invalid_rows=True,
+            )
+        }
+    )
+    df = pd.DataFrame({"cost_a": [-1, 1, -2], "cost_b": [2, 3, 4]})
+
+    result = schema.validate(df, head=head, lazy=True)
+
+    expected = df.iloc[[1]] if head is None else df.iloc[1:]
+    pd.testing.assert_frame_equal(result, expected + 1)
+
+
+def test_frame_checks_see_parsed_sample_for_nested_drop():
+    schema = DataFrameSchema(
+        {
+            "x": Column(
+                int, parsers=Parser(lambda s: s + 1), drop_invalid_rows=True
+            )
+        },
+        checks=Check(lambda df: df["x"] > 0),
+    )
+    df = pd.DataFrame({"x": [0, 0, 0]})
+
+    result = schema.validate(df, sample=2, random_state=42, lazy=True)
+
+    pd.testing.assert_frame_equal(result, df + 1)
+
+
+def test_nested_drop_invalid_rows_respects_head():
+    """Each column can drop sampled rows, leaving unchecked rows intact."""
+    schema = DataFrameSchema(
+        {
+            "x": Column(int, Check.gt(0), drop_invalid_rows=True),
+            "y": Column(int, Check.gt(0), drop_invalid_rows=True),
+        }
+    )
+    df = pd.DataFrame({"x": [-1, 2, 3, -4], "y": [1, -2, 3, 4]})
+
+    result = schema.validate(df, head=3, lazy=True)
+
+    pd.testing.assert_frame_equal(result, df.iloc[2:])
+
+
 def test_drop_invalid_for_column_within_dataframe_schema():
     """A column's own drop_invalid_rows must take effect when the column is
     validated as part of a DataFrameSchema, even if the DataFrameSchema

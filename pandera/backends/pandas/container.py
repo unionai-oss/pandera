@@ -7,10 +7,12 @@ import warnings
 from collections.abc import Callable
 from typing import Any, TypeVar
 
+import numpy as np
 import pandas as pd
 from pydantic import BaseModel
 
 from pandera.api.base.error_handler import ErrorHandler, get_error_category
+from pandera.api.pandas.components import Column
 from pandera.api.pandas.types import is_table
 from pandera.api.parsers import compile_column_parsers
 from pandera.backends.base import ColumnInfo, CoreCheckResult, CoreParserResult
@@ -130,7 +132,7 @@ class DataFrameSchemaBackend(PandasSchemaBackend):
             check_obj, schema, column_info
         )
 
-        # run the checks
+        dropped_rows: list[pd.Index] = []
         error_handler = self.run_checks_and_handle_errors(
             error_handler,
             schema,
@@ -142,6 +144,7 @@ class DataFrameSchemaBackend(PandasSchemaBackend):
             head,
             tail,
             random_state,
+            dropped_rows,
         )
 
         if error_handler.collected_errors:
@@ -166,12 +169,10 @@ class DataFrameSchemaBackend(PandasSchemaBackend):
                     data=check_obj,
                 )
 
-        # Propagate nested Column drop_invalid_rows to the container output
-        # (non-mutating, see _apply_nested_drop_invalid_rows).
-        if any(getattr(c, "drop_invalid_rows", False) for c in components):
-            check_obj = self._apply_nested_drop_invalid_rows(
-                check_obj, components, lazy
-            )
+        # Only remove rows rejected in the original sample. Revalidating the
+        # full frame here would also run non-idempotent parsers a second time.
+        for index in dropped_rows:
+            check_obj = check_obj.loc[~check_obj.index.isin(index)]
 
         return check_obj
 
@@ -187,11 +188,42 @@ class DataFrameSchemaBackend(PandasSchemaBackend):
         head,
         tail,
         random_state,
+        dropped_rows: list[pd.Index] | None = None,
     ) -> ErrorHandler:
         """Run checks on schema"""
 
-        # subsample the check object if head, tail, or sample are specified
-        sample = self.subsample(check_obj, head, tail, sample, random_state)
+        # A column with its own drop policy parses the full frame, then
+        # samples for checks. Use the same rows for every component.
+        if (
+            sample is not None
+            and random_state is None
+            and any(getattr(c, "drop_invalid_rows", False) for c in components)
+        ):
+            random_state = int(np.random.randint(2**31))
+        sampling = dict(
+            head=head, tail=tail, sample=sample, random_state=random_state
+        )
+        sample = self.subsample(check_obj, **sampling)
+
+        def validate_and_record_drops(component):
+            result = component.validate(
+                check_obj, lazy=lazy, inplace=True, **sampling
+            )
+            # Dataframe checks must see the same parsed values when the
+            # sample is a separate frame. Keep edits from other components.
+            if sample is not check_obj and getattr(component, "parsers", None):
+                keys = (
+                    component.get_regex_columns(check_obj)
+                    if getattr(component, "regex", False)
+                    else [component.name]
+                )
+                for key in keys:
+                    sample[key] = self.subsample(check_obj[key], **sampling)
+            if dropped_rows is not None and len(result) < len(check_obj):
+                dropped_rows.append(
+                    check_obj.index.difference(result.index, sort=False)
+                )
+            return result
 
         # check the container metadata, e.g. field names
         core_checks = [
@@ -200,7 +232,7 @@ class DataFrameSchemaBackend(PandasSchemaBackend):
             (self.check_column_values_are_unique, (sample, schema)),
             (
                 self.run_schema_component_checks,
-                (sample, schema, components, lazy),
+                (sample, schema, components, lazy, validate_and_record_drops),
             ),
             (self.run_checks, (sample, schema)),
         ]
@@ -241,6 +273,7 @@ class DataFrameSchemaBackend(PandasSchemaBackend):
         schema,
         schema_components: list,
         lazy: bool,
+        validate_and_record_drops: Callable | None = None,
     ) -> list[CoreCheckResult]:
         """Run checks for all schema components."""
         check_results: list[CoreCheckResult] = []
@@ -269,10 +302,16 @@ class DataFrameSchemaBackend(PandasSchemaBackend):
                     # dataframe-level schema already coerced it.
                     schema_component.coerce = False  # type: ignore
 
-                result = schema_component.validate(
-                    check_obj, lazy=lazy, inplace=True
-                )
-
+                if (
+                    validate_and_record_drops is not None
+                    and isinstance(schema_component, Column)
+                    and schema_component.drop_invalid_rows
+                ):
+                    result = validate_and_record_drops(schema_component)
+                else:
+                    result = schema_component.validate(
+                        check_obj, lazy=lazy, inplace=True
+                    )
                 check_passed.append(is_table(result))
             except SchemaError as err:
                 check_results.append(
@@ -297,33 +336,6 @@ class DataFrameSchemaBackend(PandasSchemaBackend):
                 )
         assert all(check_passed)
         return check_results
-
-    def _apply_nested_drop_invalid_rows(
-        self,
-        check_obj: pd.DataFrame,
-        components: list,
-        lazy: bool,
-    ) -> pd.DataFrame:
-        """Non-mutating propagation of nested Column drop_invalid_rows.
-
-        A ``drop_invalid_rows`` component returns a filtered frame *instead of*
-        raising. ``run_schema_component_checks`` discards that frame, so rebind
-        the container's local ``check_obj`` to it here. Unlike the earlier
-        pandas fix (PR #2521), the caller's frame is never mutated — the drop
-        is propagated through a plain frame assignment.
-        """
-        for schema_component in components:
-            if not getattr(schema_component, "drop_invalid_rows", False):
-                continue
-            try:
-                result = schema_component.validate(
-                    check_obj, lazy=lazy, inplace=True
-                )
-            except (SchemaError, SchemaErrors):
-                continue
-            if is_table(result):
-                check_obj = result
-        return check_obj
 
     @validate_scope(scope=ValidationScope.DATA)
     def run_checks(
@@ -485,8 +497,6 @@ class DataFrameSchemaBackend(PandasSchemaBackend):
         ):
             # NOTE: this is hack: the dataframe-level data type check should
             # be its own check function.
-
-            from pandera.api.pandas.components import Column
 
             columns = {}
             for col in check_obj.columns:

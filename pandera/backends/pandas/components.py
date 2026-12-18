@@ -1,7 +1,6 @@
 """Backend implementation for pandas schema components."""
 
 import traceback
-from collections.abc import Iterable
 from copy import deepcopy
 from typing import Any, Optional, Union
 
@@ -73,7 +72,7 @@ class ColumnBackend(ArraySchemaBackend):
                 reason_code=SchemaErrorReason.INVALID_COLUMN_NAME,
             )
 
-        def validate_column(check_obj, column_name, return_check_obj=False):
+        def validate_column(check_obj, column_name):
             try:
                 # make sure the schema component mutations are reverted after
                 # validation
@@ -86,13 +85,12 @@ class ColumnBackend(ArraySchemaBackend):
                     sample=sample,
                     random_state=random_state,
                     lazy=lazy,
-                    inplace=inplace,
+                    inplace=True,
                 )
                 # revert the schema component mutations
                 schema.name = _orig_name
 
-                if return_check_obj:
-                    return validated_check_obj
+                return validated_check_obj
 
             except SchemaErrors as errs:
                 for err in errs.schema_errors:
@@ -114,6 +112,9 @@ class ColumnBackend(ArraySchemaBackend):
             else [schema.name]
         )
 
+        # Every regex match needs to parse the same frame. Defer filtering
+        # until all matched columns have written their parsed values.
+        dropped_rows = []
         for column_name in column_keys_to_check:
             if pd.notna(schema.default):
                 check_obj[column_name] = check_obj[column_name].fillna(
@@ -142,31 +143,24 @@ class ColumnBackend(ArraySchemaBackend):
                     validated_column = validate_column(
                         check_obj[column_name].iloc[:, [i]],
                         column_name,
-                        return_check_obj=True,
                     )
                     if schema.parsers:
                         check_obj[column_name] = validated_column
             else:
-                if getattr(schema, "drop_invalid_rows", False):
-                    # replace the check_obj with the validated
-                    validated_obj = validate_column(
-                        check_obj, column_name, return_check_obj=True
+                validated_column = validate_column(check_obj, column_name)
+                if validated_column is None:
+                    # Validation errors were collected for lazy reporting.
+                    continue
+                if not schema.drop_invalid_rows:
+                    continue
+                if len(column_keys_to_check) == 1:
+                    check_obj = validated_column
+                elif len(validated_column) < len(check_obj):
+                    dropped_rows.append(
+                        check_obj.index.difference(
+                            validated_column.index, sort=False
+                        )
                     )
-                    if validated_obj is None:
-                        # the errors were collected instead of dropping rows
-                        continue
-                    check_obj = validated_obj
-
-                validated_column = validate_column(
-                    check_obj,
-                    column_name,
-                    return_check_obj=True,
-                )
-                if schema.parsers and validated_column is not None:
-                    if is_table(validated_column):
-                        check_obj[column_name] = validated_column[column_name]
-                    else:
-                        check_obj[column_name] = validated_column
 
         if lazy and error_handler.collected_errors:
             raise SchemaErrors(
@@ -175,9 +169,11 @@ class ColumnBackend(ArraySchemaBackend):
                 data=check_obj,
             )
 
+        for index in dropped_rows:
+            check_obj = check_obj.loc[~check_obj.index.isin(index)]
         return check_obj
 
-    def get_regex_columns(self, schema, check_obj) -> Iterable:
+    def get_regex_columns(self, schema, check_obj) -> pd.Index:
         """Get matching column names based on regex column name pattern.
 
         :param schema: schema specification to use
