@@ -12,7 +12,8 @@ Public API:
 - :func:`register_synthesis_backend` — programmatically register a backend.
 - :func:`get_synthesis_backend` — resolve a backend by name.
 - :class:`SynthesisBackend` / :class:`FieldGenerator` — structural protocols.
-- :class:`SemanticType` — semantic categories driving realistic generation.
+- :class:`SemanticType` — semantic categories (from semantic dtypes) that
+  drive realistic generation.
 """
 
 from pandera.api.synthesis.protocol import FieldGenerator, SynthesisBackend
@@ -20,13 +21,12 @@ from pandera.api.synthesis.registry import (
     get_synthesis_backend,
     register_synthesis_backend,
 )
-from pandera.api.synthesis.semantic import SemanticType, coerce_semantic
+from pandera.api.synthesis.semantic import SemanticType
 
 __all__ = [
     "FieldGenerator",
     "SynthesisBackend",
     "SemanticType",
-    "coerce_semantic",
     "get_synthesis_backend",
     "register_synthesis_backend",
 ]
