@@ -2675,6 +2675,30 @@ def test_schema_level_unique_missing_columns():
         )
 
 
+def test_schema_level_unique_unknown_column_names():
+    """Names in unique that match no schema column or data column raise.
+
+    A misspelled name used to be dropped from the uniqueness check, which
+    either turned the check off or checked fewer columns than written.
+    """
+    df = pd.DataFrame({"room": ["A", "A"], "hour": [9, 9]})
+
+    all_unknown = DataFrameSchema(
+        columns={"room": Column(str), "hour": Column(int)},
+        unique=["Room", "Hour"],
+    )
+    with pytest.raises(errors.SchemaError, match="Room"):
+        all_unknown.validate(df)
+
+    one_unknown = DataFrameSchema(
+        columns={"room": Column(str), "hour": Column(int)},
+        unique=["room", "hours"],
+    )
+    ok = pd.DataFrame({"room": ["A", "A"], "hour": [9, 10]})
+    with pytest.raises(errors.SchemaError, match="hours"):
+        one_unknown.validate(ok)
+
+
 def test_schema_level_unique_non_string_column_labels():
     """Integer column labels are valid pandas column names and must work with unique."""
     test_schema = DataFrameSchema(

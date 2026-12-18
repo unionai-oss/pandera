@@ -1014,6 +1014,25 @@ class DataFrameSchemaBackend(PandasSchemaBackend):
             else schema.unique
         )
         for lst in temp_unique:
+            # A name that is neither a schema column nor present in the
+            # data can only be a mistake (e.g. a typo). Dropping it would
+            # silently change which columns are checked for uniqueness.
+            # Schema columns absent from the data keep the previous
+            # behaviour, since they may be optional.
+            unknown = [
+                x
+                for x in lst
+                if x not in check_obj and x not in schema.columns
+            ]
+            if unknown:
+                passed = False
+                message = (
+                    f"unique columns {unknown} are not in the schema "
+                    f"or the dataframe. Columns in dataframe: "
+                    f"{check_obj.columns.tolist()}"
+                )
+                failure_cases = unknown
+                break
             subset = [x for x in lst if x in check_obj]
             if not subset:
                 continue
