@@ -9,6 +9,7 @@ import pytest
 
 pa: Any = pytest.importorskip("pandera.datafusion")
 
+from pandera import dtypes
 from pandera.api.synthesis.registry import _reset_registry_for_tests
 from pandera.strategies.faker_strategies import faker_backend
 
@@ -28,10 +29,8 @@ def _clean_registry():
 
 
 class _DataFusionModel(pa.DataFrameModel):
-    name: str = pa.Field(
-        semantic="name", str_length={"min_value": 3, "max_value": 30}
-    )
-    email: str = pa.Field(semantic="email", str_matches=EMAIL_RE)
+    name: dtypes.Name = pa.Field(str_length={"min_value": 3, "max_value": 30})
+    email: dtypes.Email = pa.Field(str_matches=EMAIL_RE)
     age: int = pa.Field(ge=18, le=99)
 
 

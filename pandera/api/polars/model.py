@@ -7,6 +7,7 @@ from typing import Optional, Union, cast, overload
 import polars as pl
 from typing_extensions import Self
 
+from pandera import dtypes
 from pandera.api.base.schema import BaseSchema
 from pandera.api.checks import Check
 from pandera.api.dataframe.model import (
@@ -96,6 +97,10 @@ class DataFrameModel(_DataFrameModel[pl.LazyFrame, DataFrameSchema]):
                     # resolved engine dtype object (not just its raw
                     # pl.Struct .type) so the nested schema is preserved for
                     # validation, instead of collapsing to a plain struct.
+                    dtype = engine_dtype  # type: ignore[assignment]
+                elif isinstance(engine_dtype, dtypes.SemanticString):
+                    # keep the semantic dtype (e.g. ``dtypes.Name``) instead
+                    # of collapsing it to the native string type.
                     dtype = engine_dtype  # type: ignore[assignment]
                 else:
                     dtype = engine_dtype.type

@@ -20,6 +20,7 @@ from pyspark.sql import DataFrame
 from pandera import dtypes, errors
 from pandera.dtypes import immutable
 from pandera.engines import engine
+from pandera.engines.semantic import register_semantic_dtypes
 
 PysparkObject = Union[DataFrame]
 
@@ -181,6 +182,10 @@ class String(DataType, dtypes.String):  # type: ignore
     """Semantic representation of a :class:`pyspark.sql.types.StringType`."""
 
     type = pst.StringType()  # type: ignore
+
+
+# Semantic string types (``pandera.dtypes.Name``, ``ZipCode``, ...).
+globals().update(register_semantic_dtypes(Engine, String, __name__))
 
 
 ###############################################################################

@@ -17,6 +17,7 @@ from pandera.api.narwhals.types import NarwhalsData
 from pandera.api.narwhals.utils import _materialize, _to_native
 from pandera.dtypes import immutable
 from pandera.engines import engine
+from pandera.engines.semantic import register_semantic_dtypes
 
 NarwhalsDataContainer = Any  # Union[nw.LazyFrame, NarwhalsData]
 
@@ -281,6 +282,10 @@ class String(DataType, dtypes.String):
     """Narwhals string data type."""
 
     type = nw.String
+
+
+# Semantic string types (``pandera.dtypes.Name``, ``ZipCode``, ...).
+globals().update(register_semantic_dtypes(Engine, String, __name__))
 
 
 @Engine.register_dtype(
