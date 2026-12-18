@@ -1,5 +1,7 @@
 """Tests for :mod:`pandera.io.polars_io`."""
 
+import datetime
+
 import polars as pl
 import pytest
 
@@ -133,6 +135,50 @@ def test_polars_roundtrip_parametrized_dtypes(dtype, fmt):
     restored_dtype = restored.columns["a"].dtype.type
     assert type(restored_dtype) is type(schema.columns["a"].dtype.type)
     assert str(restored_dtype) == str(schema.columns["a"].dtype.type)
+
+
+@pytest.mark.parametrize(
+    "dtype",
+    [
+        pl.Datetime("us"),
+        pl.Datetime("ms"),
+        pl.Datetime("ns"),
+        pl.Datetime("us", "America/New_York"),
+        pl.Datetime("ms", "Asia/Kolkata"),
+    ],
+    ids=str,
+)
+@pytest.mark.parametrize("fmt", ["yaml", "json"])
+def test_polars_datetime_bounds_survive_serialization(dtype, fmt):
+    """Datetime bounds round-trip for every time unit and time zone, keep
+    their subseconds, and the reloaded schema accepts the original data."""
+    start = datetime.datetime(2026, 1, 1, 9, 30, 0, 500_000)
+    values = pl.Series("a", [start, start + datetime.timedelta(days=1)])
+    values = values.cast(pl.Datetime(dtype.time_unit))
+    if dtype.time_zone:
+        values = values.dt.replace_time_zone(dtype.time_zone)
+    df = values.to_frame()
+    schema = pa.DataFrameSchema(
+        {
+            "a": pa.Column(
+                dtype,
+                checks=[
+                    pa.Check.ge(values.min()),
+                    pa.Check.le(values.max()),
+                ],
+            )
+        }
+    )
+
+    serialized = getattr(schema, f"to_{fmt}")()
+    loaded = getattr(pa.DataFrameSchema, f"from_{fmt}")(serialized)
+
+    loaded.validate(df)
+    too_early = df.with_columns(
+        pl.col("a") - pl.duration(milliseconds=250)
+    ).head(1)
+    with pytest.raises(SchemaError):
+        loaded.validate(too_early)
 
 
 @pytest.mark.parametrize(
