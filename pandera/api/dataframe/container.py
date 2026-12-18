@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import re
 import sys
 import warnings
 from pathlib import Path
@@ -203,6 +204,53 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
                 f"{(None, *ON_MISSING_ACTIONS)}, got "
                 f"{self.on_missing_columns!r}."
             )
+        self._validate_unique_columns()
+
+    def _is_declared_column(self, column_name: Any) -> bool:
+        """Whether ``column_name`` is declared in this schema's columns."""
+        if column_name in self.columns:
+            return True
+        for name, column in self.columns.items():
+            if not getattr(column, "regex", False):
+                continue
+            patterns = name if isinstance(name, tuple) else (name,)
+            values = (
+                column_name
+                if isinstance(column_name, tuple)
+                else (column_name,)
+            )
+            if len(patterns) != len(values):
+                continue
+            try:
+                if all(
+                    re.match(str(pattern), str(value))
+                    for pattern, value in zip(patterns, values)
+                ):
+                    return True
+            except re.error:
+                continue
+        return False
+
+    def _validate_unique_columns(self) -> None:
+        """Ensure names in ``unique`` are declared schema columns."""
+        if not self.unique:
+            return
+        unique_groups = (
+            self.unique
+            if any(isinstance(x, list) for x in self.unique)
+            else [self.unique]
+        )
+        unknown = [
+            column_name
+            for unique_group in unique_groups
+            for column_name in unique_group
+            if not self._is_declared_column(column_name)
+        ]
+        if unknown:
+            raise errors.SchemaInitError(
+                f"unique columns {unknown} not found in schema columns: "
+                f"{list(self.columns)}"
+            )
 
     def infer_columns(self, column_names: list) -> list:
         """Return Column instances for the given column names using this schema's Column type.
@@ -259,6 +307,7 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
     def unique(self, value: Union[str, list[str]] | None) -> None:
         """Set unique attribute."""
         self._unique = [value] if isinstance(value, str) else value
+        self._validate_unique_columns()
 
     @property
     def dtypes(self) -> dict[str, DataType]:

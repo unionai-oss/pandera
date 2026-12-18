@@ -1189,6 +1189,21 @@ def test_config() -> None:
     assert expected == Child.to_schema()
 
 
+def test_dataframe_model_unique_unknown_column_raises() -> None:
+    """Config.unique must reference columns declared on the model."""
+
+    class Bookings(pa.DataFrameModel):
+        room: Series[str]
+        hour: Series[int]
+
+        class Config:
+            unique = ["Room", "Hour"]
+
+    df = pd.DataFrame({"room": ["A", "A"], "hour": [9, 9]})
+    with pytest.raises(SchemaInitError, match="Room"):
+        Bookings.validate(df)
+
+
 def test_multiindex_unique() -> None:
     class Base(pa.DataFrameModel):
         a: Series[int]
