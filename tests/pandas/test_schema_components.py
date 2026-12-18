@@ -483,6 +483,19 @@ def test_column_regex() -> None:
         dataframe_schema.validate(data)
 
 
+@pytest.mark.parametrize("lazy", [False, True])
+def test_reuse_regex_column_after_failure(lazy: bool) -> None:
+    """A failed match must not narrow the pattern for the next batch."""
+    column = Column(int, Check.gt(0), name="^cost_", regex=True)
+    error = errors.SchemaErrors if lazy else errors.SchemaError
+
+    for a, b in [(-1, 2), (1, -2)]:
+        data = pd.DataFrame({"cost_a": [a], "cost_b": [b]})
+        with pytest.raises(error):
+            column.validate(data, lazy=lazy)
+    assert column.name == "^cost_"
+
+
 def test_column_regex_multiindex() -> None:
     """Text that column regex works on multi-index column."""
     column_schema = Column(
