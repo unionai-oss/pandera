@@ -45,6 +45,15 @@ class DataFrameSchema(_DataFrameSchema[PySparkDataFrameTypes]):
             use_narwhals_backend=CONFIG.use_narwhals_backend
         )
 
+    def _validate_unique_columns(self) -> None:
+        """Defer ``unique`` name checks to validation time.
+
+        PySpark reports ``unique`` columns that are missing from the
+        dataframe as a validation error in
+        ``check_column_values_are_unique``, so schema construction keeps
+        accepting names that are not declared ``Column``s.
+        """
+
     @property
     def dtype(
         self,
