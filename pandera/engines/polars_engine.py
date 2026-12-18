@@ -31,6 +31,7 @@ from pandera.backends.polars.utils import horizontal_concat, polars_version
 from pandera.constants import CHECK_OUTPUT_KEY
 from pandera.dtypes import immutable
 from pandera.engines import PYDANTIC_V2, engine
+from pandera.engines.semantic import register_semantic_dtypes
 
 if TYPE_CHECKING:
     from pandera.api.polars.container import (
@@ -938,6 +939,10 @@ class String(DataType, dtypes.String):
     """Polars string data type."""
 
     type = pl.Utf8
+
+
+# Semantic string types (``pandera.dtypes.Name``, ``ZipCode``, ...).
+globals().update(register_semantic_dtypes(Engine, String, __name__))
 
 
 @Engine.register_dtype(equivalents=[pl.Categorical])
