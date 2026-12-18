@@ -8,6 +8,7 @@ pytest.importorskip("hypothesis")
 pytest.importorskip("faker")
 
 import pandera.pyspark as pa
+from pandera import dtypes
 from pandera.api.synthesis.registry import _reset_registry_for_tests
 from pandera.strategies.faker_strategies import faker_backend
 
@@ -25,9 +26,7 @@ def _clean_registry():
 
 
 class _PysparkModel(pa.DataFrameModel):
-    name: str = pa.Field(
-        semantic="name", str_length={"min_value": 3, "max_value": 20}
-    )
+    name: dtypes.Name = pa.Field(str_length={"min_value": 3, "max_value": 20})
     age: int = pa.Field(ge=18, le=99)
 
 

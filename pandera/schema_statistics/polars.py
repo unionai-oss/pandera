@@ -24,9 +24,10 @@ def _infer_polars_series_checks(
             "less_than_or_equal_to": series.max(),
         }
     if dtypes.is_numeric(data_type) and not dtypes.is_bool(data_type):
+        cast_bound = int if dtypes.is_int(data_type) else float
         return {
-            "greater_than_or_equal_to": float(series.min()),
-            "less_than_or_equal_to": float(series.max()),
+            "greater_than_or_equal_to": cast_bound(series.min()),
+            "less_than_or_equal_to": cast_bound(series.max()),
         }
     if dtypes.is_category(data_type):
         return {"isin": series.drop_nulls().unique().to_list()}
@@ -135,6 +136,8 @@ def parse_checks(checks) -> Union[list[dict[str, Any]], None]:
             "raise_warning": check.raise_warning,
             "n_failure_cases": check.n_failure_cases,
             "ignore_na": check.ignore_na,
+            "title": check.title,
+            "description": check.description,
         }
         if check.name != registration_name:
             check_options["name"] = check.name
