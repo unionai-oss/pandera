@@ -56,6 +56,12 @@ below we'll use the {ref}`class-based API <dataframe-models>` to define a
 preserves the schema for static type checkers. The result is still lazy, so
 call ``collect()`` to execute the query.
 
+With the default Polars backend and validation depth, validating a
+``LazyFrame`` checks its schema, not its values. Collecting the returned frame
+runs the Polars query but does not apply Pandera value checks. To apply value
+checks with the default settings, collect the input first and pass the resulting
+``DataFrame`` to ``Schema.validate()``.
+
 ```{code-cell} python
 import pandera.polars as pa
 import polars as pl
