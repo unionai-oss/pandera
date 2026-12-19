@@ -329,3 +329,27 @@ def test_one_sample_hypothesis():
     )
     schema.validate(df)
     subset_schema.validate(df)
+
+
+@pytest.mark.parametrize(
+    "alpha", [-1, 0, 1, 2, float("nan"), float("inf")]
+)
+def test_hypothesis_alpha_outside_unit_interval_is_rejected(alpha):
+    """Alpha is a probability; outside (0, 1) the p-value comparison
+    is decided before any data is seen (alpha=-1 passes an "equal"
+    test, alpha=2 or NaN fails it, whatever the samples look like).
+    """
+    with pytest.raises(errors.SchemaInitError, match="alpha"):
+        Hypothesis.one_sample_ttest(popmean=0, alpha=alpha)
+    with pytest.raises(errors.SchemaInitError, match="alpha"):
+        Hypothesis.two_sample_ttest(
+            sample1="A", sample2="B", groupby="group", alpha=alpha
+        )
+    with pytest.raises(errors.SchemaInitError, match="alpha"):
+        Hypothesis(test=stats.ttest_1samp, samples=["col1"], alpha=alpha)
+
+
+@pytest.mark.parametrize("alpha", [0.001, 0.01, 0.05, 0.5, 0.99])
+def test_hypothesis_alpha_inside_unit_interval_still_builds(alpha):
+    """The guard must not catch any significance level in (0, 1)."""
+    assert Hypothesis.one_sample_ttest(popmean=0, alpha=alpha) is not None
