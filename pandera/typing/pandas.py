@@ -166,6 +166,10 @@ class Series(SeriesBase, pd.Series, Generic[GenericDtype]):  # type: ignore
         """Define this to override the patch that pyspark.pandas performs on pandas.
         https://github.com/apache/spark/blob/master/python/pyspark/pandas/__init__.py#L124-L144
         """
+        # pydantic v1's generics machinery parameterizes with a 1-tuple,
+        # e.g. ``Series[(int,)]``; unwrap it like typing.Generic does.
+        if isinstance(item, tuple) and len(item) == 1:
+            item = item[0]
         _type_check(item, "Parameters to generic types must be types.")
         return _GenericAlias(cls, item)
 
@@ -187,6 +191,10 @@ class DataFrame(DataFrameBase, pd.DataFrame, Generic[T]):
         """Define this to override the patch that pyspark.pandas performs on pandas.
         https://github.com/apache/spark/blob/master/python/pyspark/pandas/__init__.py#L124-L144
         """
+        # pydantic v1's generics machinery parameterizes with a 1-tuple,
+        # e.g. ``DataFrame[(Schema,)]``; unwrap it like typing.Generic does.
+        if isinstance(item, tuple) and len(item) == 1:
+            item = item[0]
         _type_check(item, "Parameters to generic types must be types.")
         return _GenericAlias(cls, item)
 

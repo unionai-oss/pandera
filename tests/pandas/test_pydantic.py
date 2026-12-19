@@ -427,6 +427,41 @@ def test_typed_generic_dataframe_model_json_schema():
         )
 
 
+def test_class_getitem_with_single_item_tuple():
+    """Regression test for #1786: pydantic v1's generics machinery
+    parameterizes generic types with a 1-tuple, e.g. ``DataFrame[(Schema,)]``,
+    which must be treated like ``DataFrame[Schema]``."""
+    assert DataFrame[(SimpleSchema,)] == DataFrame[SimpleSchema]
+    assert Series[(str,)] == Series[str]
+
+
+@pytest.mark.skipif(
+    PYDANTIC_V2,
+    reason="pydantic.generics.GenericModel is a pydantic v1 construct",
+)
+def test_typed_generic_model_pydantic_v1():
+    """Test parameterizing a pydantic v1 GenericModel with a typed
+    dataframe field.
+
+    Regression test for #1786.
+    """
+    from pydantic.generics import GenericModel
+
+    class GenericDfModel(GenericModel, Generic[TableT]):
+        """Test pydantic v1 generic model with typed dataframe."""
+
+        df: DataFrame[TableT]
+
+    concrete_model = GenericDfModel[SimpleSchema]
+
+    valid_df = pd.DataFrame({"str_col": ["hello", "world"]})
+    assert isinstance(concrete_model(df=valid_df), GenericDfModel)
+
+    invalid_df = pd.DataFrame({"str_col": ["hello", "hello"]})
+    with pytest.raises(ValidationError):
+        concrete_model(df=invalid_df)
+
+
 def test_pydantic_model_empty_dataframe():
     """
     Test that a Schema with a PydanticModel can validate an empty dataframe,
