@@ -2690,6 +2690,41 @@ def test_schema_level_unique_non_string_column_labels():
         test_schema.validate(df_duplicated, lazy=True)
 
 
+@pytest.mark.parametrize(
+    "unique",
+    [
+        "missing",
+        ["room", "missing"],
+        [["room", "hour"], ["room", "missing"]],
+    ],
+)
+def test_schema_level_unique_unknown_column_raises(unique):
+    """Names in ``unique`` must be declared schema columns."""
+    with pytest.raises(errors.SchemaInitError, match="missing"):
+        DataFrameSchema(
+            columns={"room": Column(str), "hour": Column(int)},
+            unique=unique,
+        )
+
+
+def test_schema_level_unique_setter_unknown_column_raises():
+    """Setting ``unique`` to an unknown column raises a SchemaInitError."""
+    schema = DataFrameSchema(
+        columns={"room": Column(str), "hour": Column(int)}
+    )
+    with pytest.raises(errors.SchemaInitError, match="missing"):
+        schema.unique = ["room", "missing"]
+
+
+def test_schema_level_unique_regex_column_allowed():
+    """A ``unique`` name matching a regex column is a declared column."""
+    schema = DataFrameSchema(
+        columns={"col_.*": Column(int, regex=True)},
+        unique=["col_a"],
+    )
+    assert schema.unique == ["col_a"]
+
+
 def test_column_set_unique():
     """
     Test that unique Column attribute can be set via property setter and
