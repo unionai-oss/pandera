@@ -1062,6 +1062,11 @@ def test_dataframe_validation_errors_unique_key():
         )
 
 
+@pytest.mark.xfail(
+    condition=CONFIG.use_narwhals_backend,
+    reason="Narwhals backend does not implement Check.unique_values_eq",
+    strict=True,
+)
 @pytest.mark.parametrize(
     "data,nullable",
     [
@@ -1095,6 +1100,11 @@ def test_lazy_validation_mixes_scalar_and_row_failure_cases(data, nullable):
     assert failure_cases.filter(pl.col("index").is_not_null()).height == 1
 
 
+@pytest.mark.xfail(
+    condition=CONFIG.use_narwhals_backend,
+    reason="Narwhals backend does not implement Check.unique_values_eq",
+    strict=True,
+)
 def test_lazy_validation_mixes_scalar_failure_case_dtypes():
     """Scalar failure cases of different dtypes stack under lazy=True."""
     schema = DataFrameSchema(
