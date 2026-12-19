@@ -71,3 +71,45 @@ def test_empty_dataframe() -> None:
     schema = infer_dataframe_schema(df)
     assert isinstance(schema, pa.DataFrameSchema)
     assert schema.columns == {}
+
+
+@pytest.mark.parametrize("dtype", [pl.Float32, pl.Float64])
+def test_infer_schema_all_nan_float_column(
+    dtype: type[pl.DataType],
+) -> None:
+    """All-NaN float columns are inferred as nullable with no bounds."""
+    df = pl.DataFrame(
+        {"a": pl.Series([float("nan"), float("nan")], dtype=dtype)}
+    )
+    schema = infer_schema(df)
+    column = schema.columns["a"]
+    assert column.nullable is True
+    assert column.checks == []
+    assert schema.validate(df).equals(df)
+
+
+@pytest.mark.parametrize("dtype", [pl.Float32, pl.Float64])
+def test_infer_schema_null_and_nan_float_column(
+    dtype: type[pl.DataType],
+) -> None:
+    """Float columns containing only null and NaN omit NaN bound checks."""
+    df = pl.DataFrame({"a": pl.Series([None, float("nan")], dtype=dtype)})
+    schema = infer_schema(df)
+    column = schema.columns["a"]
+    assert column.nullable is True
+    assert column.checks == []
+    assert schema.validate(df).equals(df)
+
+
+@pytest.mark.parametrize("dtype", [pl.Float32, pl.Float64])
+def test_infer_schema_float_column_with_nan_is_nullable(
+    dtype: type[pl.DataType],
+) -> None:
+    """Float columns with NaN values are inferred as nullable."""
+    df = pl.DataFrame({"a": pl.Series([1.0, float("nan"), 3.0], dtype=dtype)})
+    schema = infer_schema(df)
+    column = schema.columns["a"]
+    assert column.nullable is True
+    checks = {check.name: check for check in column.checks}
+    assert checks["greater_than_or_equal_to"].statistics["min_value"] == 1.0
+    assert checks["less_than_or_equal_to"].statistics["max_value"] == 3.0
