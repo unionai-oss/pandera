@@ -276,10 +276,13 @@ def test_ibis_custom_check():
     invalid_check_result = check(invalid_t)
     assert not invalid_check_result.check_passed.execute()
     failure_cases = invalid_check_result.failure_cases.execute()
+    # pandas >= 3 materializes null strings as NaN in the ``str`` dtype,
+    # whereas pandas 2 keeps ``None`` in an object column, so build the
+    # expected frame in the dtypes of the executed result.
     expected_failure_cases = pd.DataFrame(
         {"column1": [None], "column2": [None]}
-    )
-    assert failure_cases.equals(expected_failure_cases)
+    ).astype(failure_cases.dtypes.to_dict())
+    pd.testing.assert_frame_equal(failure_cases, expected_failure_cases)
 
 
 @pytest.mark.xfail(
