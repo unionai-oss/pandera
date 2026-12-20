@@ -28,7 +28,7 @@ class Column(ComponentSchema[PolarsCheckObjects]):
         self,
         dtype: PolarsDtypeInputTypes | None = None,
         checks: CheckList | None = None,
-        nullable: bool = False,
+        nullable: bool | None = None,
         unique: bool = False,
         coerce: bool = False,
         required: bool = True,
@@ -48,7 +48,8 @@ class Column(ComponentSchema[PolarsCheckObjects]):
             supported built-in python types that are supported by polars,
             and the pandera polars engine :ref:`datatypes <polars-dtypes>`.
         :param checks: checks to verify validity of the column
-        :param nullable: Whether or not column can contain null values.
+        :param nullable: Whether the column can contain nulls. ``None``
+            defers to the schema's ``nullable``.
         :param unique: whether column values should be unique
         :param coerce: If True, when schema.validate is called the column will
             be coerced into the specified dtype. This has no effect on columns
@@ -186,7 +187,7 @@ class Column(ComponentSchema[PolarsCheckObjects]):
             "dtype": self.dtype,
             "parsers": self.parsers,
             "checks": self.checks,
-            "nullable": self.nullable,
+            "nullable": self._nullable,
             "unique": self.unique,
             "report_duplicates": self.report_duplicates,
             "coerce": self.coerce,
@@ -361,7 +362,7 @@ class ParsedColumn(Column):
             target=name,
             dtype=self.dtype,
             description=self.description,
-            nullable=self.nullable,
+            nullable=self._resolve_nullable(getattr(schema, "nullable", None)),
             checks=tuple(self.checks or ()),
             source=source,
             schema=schema,

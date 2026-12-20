@@ -37,6 +37,10 @@ N_INDENT_SPACES = 4
 class DataFrameSchema(_DataFrameSchema[PySparkDataFrameTypes]):
     """A light-weight PySpark DataFrame validator."""
 
+    def _validate_attributes(self):
+        super()._validate_attributes()
+        self._check_nullable_supported("pyspark")
+
     @staticmethod
     def register_default_backends(check_obj_cls: type):
         from pandera.config import CONFIG

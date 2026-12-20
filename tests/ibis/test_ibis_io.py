@@ -29,6 +29,15 @@ def test_ibis_yaml_json_roundtrip():
     assert loaded_j == schema
 
 
+def test_ibis_from_yaml_nullable_raises():
+    from pandera.errors import SchemaInitError
+    from pandera.io import ibis_io
+
+    yaml_str = ibis_io.to_yaml(pa.DataFrameSchema({"a": pa.Column(int)}))
+    with pytest.raises(SchemaInitError, match="nullable"):
+        ibis_io.from_yaml(yaml_str + "nullable: true\n")
+
+
 def test_ibis_full_serdes_includes_version():
     """``minimal=False`` retains package version in the payload."""
     schema = pa.DataFrameSchema({"a": pa.Column(int)})

@@ -382,3 +382,23 @@ def test_nested_column_drop_invalid_rows_mixed_failure(monkeypatch, request):
     with pytest.raises(SchemaErrors) as exc_info:
         schema.validate(frame, lazy=True)
     assert len(exc_info.value.data) == 6
+
+
+# ---------------------------------------------------------------------------
+# Schema-wide nullable default
+# ---------------------------------------------------------------------------
+
+
+def test_schema_nullable_default():
+    """Unset columns inherit the schema's nullable; explicit ones win."""
+    schema = DataFrameSchema(
+        {"a": Column(pl.Float64), "b": Column(pl.Float64, nullable=False)},
+        nullable=True,
+    )
+    schema.validate(pl.DataFrame({"a": [1.0, None], "b": [1.0, 2.0]}))
+    with pytest.raises(SchemaError, match="non-nullable column 'b'"):
+        schema.validate(pl.DataFrame({"a": [1.0, 2.0], "b": [1.0, None]}))
+    with pytest.raises(SchemaError, match="non-nullable column 'a'"):
+        schema.update_column("a", nullable=False).validate(
+            pl.DataFrame({"a": [1.0, None], "b": [1.0, 2.0]})
+        )

@@ -611,3 +611,36 @@ def test_generate_non_csv_writers_preserve_nul(
         "feather": pd.read_feather,
     }[writer_key]
     assert reader(out_path)["s"].iloc[0] == "has\x00nul"
+
+
+def test_validation_plan_resolves_nullable():
+    from pandera._cli.rich_report import build_validation_plan
+
+    schema = pa.DataFrameSchema(
+        {"a": pa.Column(float), "b": pa.Column(float, nullable=False)},
+        index=pa.MultiIndex(
+            [pa.Index(int, name="i"), pa.Index(int, name="j")]
+        ),
+        nullable=True,
+    )
+    rows, _ = build_validation_plan(schema)
+    assert [r.target for r in rows if r.requirement == "non-null values"] == [
+        "b"
+    ]
+
+
+@pytest.mark.parametrize(
+    "index_nullable, expected", [(None, []), (False, ["i"])]
+)
+def test_validation_plan_resolves_index_nullable(index_nullable, expected):
+    from pandera._cli.rich_report import build_validation_plan
+
+    schema = pa.DataFrameSchema(
+        {"a": pa.Column(float)},
+        index=pa.Index(int, name="i", nullable=index_nullable),
+        nullable=True,
+    )
+    rows, _ = build_validation_plan(schema)
+    assert [
+        r.target for r in rows if r.requirement == "non-null values"
+    ] == expected
