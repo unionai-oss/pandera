@@ -555,6 +555,25 @@ def test_dataframe_check_nullable_dtype_missing_values(
     assert result.check_output.tolist() == expected_output
 
 
+@pytest.mark.parametrize("ignore_na", [False, True])
+def test_dataframe_check_table_output_nullable_dtype_missing_values(ignore_na):
+    """Dataframe-level checks returning a dataframe treat NA output as failed."""
+    df = pd.DataFrame({"a": pd.Series([1, 2, None], dtype="Int64")})
+    check = Check(lambda df: df >= 1, ignore_na=ignore_na)
+    result = check(df)
+    assert result.check_output["a"].tolist() == [True, True, ignore_na]
+    assert bool(result.check_passed) is ignore_na
+
+    schema = DataFrameSchema(
+        {"a": Column("Int64", nullable=True)}, checks=check
+    )
+    if ignore_na:
+        schema.validate(df)
+    else:
+        with pytest.raises(errors.SchemaError):
+            schema.validate(df)
+
+
 # pylint: disable=unused-argument
 def test_custom_check_error_is_failure_case(extra_registered_checks):
     """Test that an error in a custom check is returned as a failure case"""
