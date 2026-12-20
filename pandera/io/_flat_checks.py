@@ -120,7 +120,8 @@ def flatten_component_checks_dict(d: MutableMapping[str, Any]) -> None:
         name, value = flatten_check_list_entry(item)
         if name is None:
             return
-        if name in flat:
+        # A check named like a component key would overwrite that key.
+        if name in flat or name in COMPONENT_RESERVED_KEYS:
             return
         flat[name] = value
 

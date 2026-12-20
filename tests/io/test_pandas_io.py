@@ -3420,3 +3420,33 @@ def test_unsortable_set_statistic_survives_serialization(
     loaded = deserialize(serialize(schema))
     (check,) = loaded.columns["a"].checks
     assert check.statistics == {"values": frozenset({1, "x"})}
+
+
+@pytest.mark.parametrize("fmt", ["yaml", "json"])
+def test_check_named_like_column_key_round_trip(fmt):
+    """A check named ``title`` must not overwrite the column title."""
+    if not hasattr(pandera.Check, "title"):
+
+        @pa_ext.register_check_method(statistics=["expected"])
+        def title(series, *, expected):
+            return series == expected
+
+    schema = pandera.DataFrameSchema(
+        {
+            "amount": pandera.Column(
+                int,
+                checks=[pandera.Check.ge(0), pandera.Check.title(expected=3)],
+                title="Amount",
+            )
+        }
+    )
+    if fmt == "yaml":
+        loaded = io.from_yaml(io.to_yaml(schema))
+    else:
+        loaded = io.from_json(io.to_json(schema))
+    column = loaded.columns["amount"]
+    assert column.title == "Amount"
+    assert [check.name for check in column.checks] == [
+        "greater_than_or_equal_to",
+        "title",
+    ]
