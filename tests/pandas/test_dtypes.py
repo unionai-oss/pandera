@@ -1218,33 +1218,57 @@ def test_python_std_list_dict_error():
             assert exc.failure_cases["failure_case"].iloc[1] == ["1.0", 2.0]
 
 
-def test_direct_pyarrow_engine_import_registers_pyarrow_dtypes():
+def test_direct_pyarrow_engine_import_registers_pyarrow_dtypes(monkeypatch):
     """Test direct pyarrow engine import without leaking registry mutation."""
-    import copy
+    import functools
+    import runpy
 
     import pyarrow
 
     from pandera.engines import engine
 
-    registry_snapshot = copy.deepcopy(
-        engine.Engine._registry[pandas_engine.Engine]
+    registry = engine.Engine._registry[pandas_engine.Engine]
+    # Copy the dispatch registrations into a new function. Deep-copying the
+    # registry keeps the original dispatch function and its shared state.
+    dispatch = functools.singledispatch(registry.dispatch.__wrapped__)
+    for source_dtype, implementation in registry.dispatch.registry.items():
+        dispatch.register(source_dtype, implementation)
+    monkeypatch.setitem(
+        engine.Engine._registry,
+        pandas_engine.Engine,
+        dataclasses.replace(
+            registry,
+            dispatch=dispatch,
+            equivalents=registry.equivalents.copy(),
+            strict_equivalents=registry.strict_equivalents.copy(),
+        ),
+    )
+    monkeypatch.setattr(
+        pandas_engine.Engine,
+        "_registered_dtypes",
+        pandas_engine.Engine._registered_dtypes.copy(),
     )
 
-    try:
-        from pandera.engines import pyarrow_engine
+    # Run the compatibility module without caching it in this process.
+    arrow_dtypes = runpy.run_module(
+        "pandera.engines.pyarrow_engine", alter_sys=True
+    )
+    dtype = pandas_engine.Engine.dtype
 
-        assert isinstance(
-            pyarrow_engine.Engine.dtype(pd.ArrowDtype(pyarrow.string())),
-            pyarrow_engine.ArrowString,
-        )
-        assert isinstance(
-            pyarrow_engine.Engine.dtype(
-                pd.ArrowDtype(pyarrow.list_(pyarrow.string()))
-            ),
-            pyarrow_engine.ArrowList,
-        )
-    finally:
-        engine.Engine._registry[pandas_engine.Engine] = registry_snapshot
+    assert isinstance(dtype(pyarrow.int64()), arrow_dtypes["ArrowInt64"])
+    binary = pyarrow.binary(3)
+    resolved_binary = dtype(binary)
+    assert isinstance(resolved_binary, arrow_dtypes["ArrowBinary"])
+    assert resolved_binary.type == pd.ArrowDtype(binary)
+    decimal = pd.ArrowDtype(pyarrow.decimal256(45, 2))
+    assert dtype(decimal).type == decimal
+    assert isinstance(
+        dtype(pd.ArrowDtype(pyarrow.string())), arrow_dtypes["ArrowString"]
+    )
+    assert isinstance(
+        dtype(pd.ArrowDtype(pyarrow.list_(pyarrow.string()))),
+        arrow_dtypes["ArrowList"],
+    )
 
 
 @pytest.mark.parametrize(
