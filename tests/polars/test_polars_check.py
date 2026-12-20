@@ -521,6 +521,24 @@ _NARWHALS_MIXED_DTYPE_XFAIL = pytest.mark.xfail(
             False,
             marks=_NARWHALS_MIXED_DTYPE_XFAIL,
         ),
+        # Allowed values mixing ints and floats in one list. With an Int64
+        # column the narwhals backend still has no dtype context to cast.
+        (pl.Float64, [1, 2.5], [1.0, 2.5], True),
+        (pl.Float64, [2.5, 1], [1.0, 3.0], False),
+        pytest.param(
+            pl.Int64,
+            [1, 2.5],
+            [1, 1],
+            True,
+            marks=_NARWHALS_MIXED_DTYPE_XFAIL,
+        ),
+        pytest.param(
+            pl.Int64,
+            [1, 2.5],
+            [1, 2],
+            False,
+            marks=_NARWHALS_MIXED_DTYPE_XFAIL,
+        ),
         # Same-dtype controls.
         (pl.Float64, [1.0, 2.0], [1.0, 2.0], True),
         (pl.Int64, [1, 2], [1, 2], True),
@@ -546,6 +564,7 @@ def test_polars_isin_mixed_numeric_dtypes(
         # An ``is_in`` dtype crash must not masquerade as an expected
         # schema failure (the narwhals backend raises it on polars 2.x).
         assert "InvalidOperationError" not in str(exc_info.value)
+        assert "TypeError" not in str(exc_info.value)
 
 
 @pytest.mark.parametrize(
@@ -581,6 +600,17 @@ def test_polars_isin_mixed_numeric_dtypes(
             True,
             marks=_NARWHALS_MIXED_DTYPE_XFAIL,
         ),
+        # Forbidden values mixing ints and floats in one list. With an Int64
+        # column the narwhals backend still has no dtype context to cast.
+        (pl.Float64, [1, 2.5], [3.0, 4.0], True),
+        (pl.Float64, [1, 2.5], [2.5, 3.0], False),
+        pytest.param(
+            pl.Int64,
+            [1, 2.5],
+            [2, 3],
+            True,
+            marks=_NARWHALS_MIXED_DTYPE_XFAIL,
+        ),
         # Same-dtype controls.
         (pl.Float64, [1.0, 2.0], [3.0, 4.0], True),
         (pl.Int64, [1, 2], [3, 4], True),
@@ -605,3 +635,4 @@ def test_polars_notin_mixed_numeric_dtypes(
         # An ``is_in`` dtype crash must not masquerade as an expected
         # schema failure (the narwhals backend raises it on polars 2.x).
         assert "InvalidOperationError" not in str(exc_info.value)
+        assert "TypeError" not in str(exc_info.value)

@@ -165,9 +165,15 @@ def _is_in_expr(data: PolarsData, values: Collection) -> pl.Expr:
     else:
         allowed_values = list(values)
         try:
-            values_series = pl.Series(allowed_values)
+            # ``strict=False`` lets a mixed list such as ``[1, 2.5]`` resolve
+            # to ``Float64``; with the default, polars raises ``TypeError``.
+            values_series = pl.Series(allowed_values, strict=False)
         except TypeError:  # pragma: no cover - unsupported collection
             return col.is_in(allowed_values)
+        if values_series.dtype.is_numeric():
+            # ``is_in`` raises the same ``TypeError`` for a mixed list, so
+            # pass the values as resolved to a single numeric dtype.
+            allowed_values = values_series.to_list()
 
     values_dtype = values_series.dtype
     if (
