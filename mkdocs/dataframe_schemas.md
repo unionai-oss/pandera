@@ -470,6 +470,37 @@ With `lazy=True`, these column checks are still collected into
 `SchemaErrors` raised during this phase is raised immediately so you see every
 strict/ordered issue at once.
 
+### Reordering columns to match the schema
+
+To return the validated dataframe with its columns in schema order, specify
+`reorder_columns=True`, or set `reorder_columns = True` in a
+[DataFrameModel](./dataframe_models.html) `Config`. It can't be combined with
+[ordered=True](#validating-the-order-of-the-columns), which validates the input
+column order: setting both raises a `SchemaInitError`.
+
+```python
+import pandas as pd
+import pandera.pandas as pa
+
+schema = pa.DataFrameSchema(
+    columns={"a": pa.Column(int), "b": pa.Column(int)},
+    reorder_columns=True,
+)
+df = pd.DataFrame({"extra": [0], "b": [1], "a": [2]})
+schema.validate(df)
+```
+
+- Columns not in the schema are kept last, in their original order, unless
+  [strict="filter"](#handling-dataframe-columns-not-in-the-schema) drops them.
+- Columns matched by a [regex column](#column-regex-pattern-matching) take its
+  position, in their input order. Columns added by
+  [add_missing_columns](#adding-missing-columns) follow schema order.
+- Only the returned dataframe is reordered: with `inplace=True`, the dataframe
+  you pass in keeps its column order.
+
+This option is supported by the pandas, polars, ibis and pyspark backends, and
+by the [Narwhals backend](./narwhals_backend.html).
+
 ### Validating the joint uniqueness of columns
 
 In some cases you might want to ensure that a group of columns are unique:
