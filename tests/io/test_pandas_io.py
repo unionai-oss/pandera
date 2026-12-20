@@ -3422,21 +3422,40 @@ def test_unsortable_set_statistic_survives_serialization(
     assert check.statistics == {"values": frozenset({1, "x"})}
 
 
-@pytest.mark.parametrize("fmt", ["yaml", "json"])
-def test_check_named_like_column_key_round_trip(fmt):
-    """A check named ``title`` must not overwrite the column title."""
-    if not hasattr(pandera.Check, "title"):
+@pytest.fixture
+def restore_custom_checks():
+    """Undo custom check registrations made inside a test."""
+    registered = dict(pandera.Check.REGISTERED_CUSTOM_CHECKS)
+    yield
+    pandera.Check.REGISTERED_CUSTOM_CHECKS.clear()
+    pandera.Check.REGISTERED_CUSTOM_CHECKS.update(registered)
 
-        @pa_ext.register_check_method(statistics=["expected"])
-        def title(series, *, expected):
-            return series == expected
+
+@pytest.mark.parametrize("fmt", ["yaml", "json"])
+@pytest.mark.parametrize(
+    "check_name", ["title", "name", "description", "nullable", "unique"]
+)
+def test_check_named_like_column_key_round_trip(
+    fmt, check_name, restore_custom_checks
+):
+    """A check named like a column key must not overwrite that key."""
+
+    def custom(series, *, expected):
+        return series == expected
+
+    custom.__name__ = check_name
+    pa_ext.register_check_method(statistics=["expected"])(custom)
 
     schema = pandera.DataFrameSchema(
         {
             "amount": pandera.Column(
                 int,
-                checks=[pandera.Check.ge(0), pandera.Check.title(expected=3)],
+                checks=[
+                    pandera.Check.ge(0),
+                    getattr(pandera.Check, check_name)(expected=3),
+                ],
                 title="Amount",
+                description="The amount",
             )
         }
     )
@@ -3446,7 +3465,29 @@ def test_check_named_like_column_key_round_trip(fmt):
         loaded = io.from_json(io.to_json(schema))
     column = loaded.columns["amount"]
     assert column.title == "Amount"
+    assert column.description == "The amount"
+    assert column.nullable is False
+    assert column.unique is False
     assert [check.name for check in column.checks] == [
         "greater_than_or_equal_to",
-        "title",
+        check_name,
     ]
+
+
+@pytest.mark.parametrize("fmt", ["yaml", "json"])
+def test_non_colliding_checks_stay_flat(fmt):
+    """Checks whose names do not collide keep the compact serialized form."""
+    schema = pandera.DataFrameSchema(
+        {"amount": pandera.Column(int, checks=pandera.Check.ge(0))}
+    )
+    if fmt == "yaml":
+        import yaml
+
+        serialized = yaml.safe_load(io.to_yaml(schema))
+    else:
+        import json
+
+        serialized = json.loads(io.to_json(schema))
+    column = serialized["columns"]["amount"]
+    assert column["greater_than_or_equal_to"] == 0
+    assert "checks" not in column
