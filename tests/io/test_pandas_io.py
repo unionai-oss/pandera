@@ -2297,6 +2297,16 @@ def test_to_script_model_keeps_notin_and_str_affix_checks():
         restored.validate(pd.DataFrame({"code": ["tmp_x"]}))
 
 
+@pytest.mark.parametrize("name", ["class", "None", "True"])
+def test_to_script_model_keyword_schema_name(name):
+    """Schema names that are keywords fall back to ``GeneratedModel``."""
+    schema = pandera.DataFrameSchema({"a": pandera.Column(int)}, name=name)
+    script = io.to_script(schema, script_type="model", minimal=True)
+    ns: dict = {"__builtins__": __builtins__}
+    exec(script, ns)
+    assert "a" in ns["GeneratedModel"].to_schema().columns
+
+
 def test_to_yaml_lambda_check():
     """Test writing DataFrameSchema to a yaml with lambda check."""
     schema = pandera.DataFrameSchema(
