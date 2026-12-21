@@ -6,6 +6,7 @@ import keyword
 import warnings
 from typing import Any, Literal
 
+from pandera import dtypes
 from pandera.api.checks import Check
 from pandera.io._minimal import COLUMN_DEFAULTS, DF_SCHEMA_DEFAULTS
 
@@ -43,9 +44,71 @@ _BACKEND_IMPORTS: dict[BackendId, str] = {
 }
 
 
+# Scalar dtype families that map to a simple annotation. Matching the dtype
+# text against keywords below is only reliable for these: the text of a
+# nested or parametrized dtype also spells out its parameters, e.g.
+# ``List(Int64)``, ``interval[int64]`` or ``Enum(categories=['mint'])``.
+_SIMPLE_DTYPE_BASES = (
+    dtypes.Int,
+    dtypes.Float,
+    dtypes.Decimal,
+    dtypes.Bool,
+    dtypes.String,
+    dtypes.Binary,
+    dtypes.Date,
+    dtypes.Timedelta,
+)
+
+
+def _is_simple_dtype(dtype: Any) -> bool:
+    if str(dtype).lower() == "object":
+        # object columns keep their existing ``str`` annotation
+        return True
+    return isinstance(dtype, dtypes.DataType) and any(
+        dtypes.is_subdtype(dtype, base) for base in _SIMPLE_DTYPE_BASES
+    )
+
+
+def _polars_dtype_source(pl_dtype: Any) -> str:
+    """Python source that rebuilds a polars dtype, e.g. ``pl.List(pl.Int64)``.
+
+    Used where a model annotation needs the exact dtype: the bare class
+    (``pl.Struct``, ``pl.Enum``, ...) can't be coerced to.
+    """
+    import polars as pl
+
+    if isinstance(pl_dtype, pl.List):
+        return f"pl.List({_polars_dtype_source(pl_dtype.inner)})"
+    if isinstance(pl_dtype, pl.Array):
+        inner = _polars_dtype_source(pl_dtype.inner)
+        return f"pl.Array({inner}, shape={pl_dtype.shape!r})"
+    if isinstance(pl_dtype, pl.Struct):
+        fields = ", ".join(
+            f"{field.name!r}: {_polars_dtype_source(field.dtype)}"
+            for field in pl_dtype.fields
+        )
+        return f"pl.Struct({{{fields}}})"
+    if isinstance(pl_dtype, pl.Enum):
+        return f"pl.Enum({pl_dtype.categories.to_list()!r})"
+    if isinstance(pl_dtype, pl.Datetime):
+        return f"pl.Datetime({pl_dtype.time_unit!r}, {pl_dtype.time_zone!r})"
+    if isinstance(pl_dtype, pl.Duration):
+        return f"pl.Duration({pl_dtype.time_unit!r})"
+    if isinstance(pl_dtype, pl.Decimal):
+        return f"pl.Decimal({pl_dtype.precision!r}, {pl_dtype.scale!r})"
+    return f"pl.{pl_dtype.base_type().__name__}"
+
+
 def _dtype_to_simple_annotation(dtype: Any, backend: BackendId) -> str:
     """Map an engine dtype to a simple typing annotation string."""
     if dtype is None:
+        return "Any"
+    if not _is_simple_dtype(dtype):
+        # ``Any`` is not a valid polars model annotation, while a polars
+        # dtype is, so rebuild the exact dtype for that backend.
+        pl_dtype = getattr(dtype, "type", None)
+        if backend == "polars" and pl_dtype is not None:
+            return _polars_dtype_source(pl_dtype)
         return "Any"
     s = str(dtype).lower()
     if "int" in s:
@@ -294,5 +357,7 @@ def to_dataframe_model_script(
         "import pandas as pd" not in _BACKEND_IMPORTS[backend]
     ):
         preamble += "import pandas as pd\n"
+    if ": pl." in body:
+        preamble += "import polars as pl\n"
 
     return f"{preamble}{_BACKEND_IMPORTS[backend]}\n\n{body}"
