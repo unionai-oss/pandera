@@ -2786,6 +2786,37 @@ def test_update_index():
         schema.update_index("does_not_exist", dtype=str)
 
 
+@pytest.mark.parametrize("multi", [False, True])
+@pytest.mark.parametrize(
+    "operation", ["update_index", "update_indexes", "rename_indexes"]
+)
+def test_index_edits_preserve_column_with_same_name(multi, operation):
+    key = Index(int, name="key")
+    schema = DataFrameSchema(
+        {"key": Column(int, Check.gt(0)), "value": Column(str)},
+        index=MultiIndex([key, Index(int, name="level")]) if multi else key,
+    )
+    if operation == "update_index":
+        updated = schema.update_index("key", nullable=True)
+    elif operation == "update_indexes":
+        updated = schema.update_indexes({"key": {"nullable": True}})
+    else:
+        updated = schema.rename_indexes({"key": "renamed"})
+
+    assert list(updated.columns) == ["key", "value"]
+    assert schema.index.names[0] == "key"
+    name = "renamed" if operation == "rename_indexes" else "key"
+    index = (
+        pd.MultiIndex.from_tuples([(1, 2)], names=[name, "level"])
+        if multi
+        else pd.Index([1], name=name)
+    )
+    df = pd.DataFrame({"key": [1], "value": ["a"]}, index=index)
+    updated.validate(df)
+    with pytest.raises(errors.SchemaError):
+        updated.validate(df.assign(key=-1))
+
+
 def test_update_index_with_properties():
     schema = DataFrameSchema(index=Index(dtype=int, name="idx"))
 
