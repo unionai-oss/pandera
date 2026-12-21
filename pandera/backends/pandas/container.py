@@ -749,8 +749,8 @@ class DataFrameSchemaBackend(PandasSchemaBackend):
                 or col_name not in check_obj.columns
             ):
                 continue
-            check_obj[col_name] = check_obj[col_name].fillna(
-                col_schema.default
+            check_obj[col_name] = ArraySchemaBackend._fillna_default(
+                check_obj[col_name], col_schema.default
             )
             # In pandas >= 3.0, fillna doesn't automatically coerce the dtype
             # when filling an all-null column. Try to convert to the schema's
