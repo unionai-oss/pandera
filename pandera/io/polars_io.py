@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import ast
+import datetime
 import enum
 import json
+import zoneinfo
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Literal
@@ -26,6 +28,20 @@ from pandera.io._flat_checks import (
 from pandera.io._minimal import apply_minimal_dataframe_container
 from pandera.schema_statistics.polars import get_dataframe_schema_statistics
 
+# Built-in checks whose datetime statistics are written as iso strings, as
+# ``pandas_io`` does. Custom checks keep their statistics as they are.
+_DATETIME_COMPARISON_CHECKS = frozenset(
+    {
+        "equal_to",
+        "not_equal_to",
+        "greater_than",
+        "greater_than_or_equal_to",
+        "less_than",
+        "less_than_or_equal_to",
+        "in_range",
+    }
+)
+
 
 def _serialize_check_stats(check_stats, dtype=None):
     """Serialize check statistics into json/yaml-compatible format."""
@@ -42,6 +58,16 @@ def _serialize_check_stats(check_stats, dtype=None):
                 return sorted(stat)
             except TypeError:
                 return list(stat)
+
+        # Every time unit and time zone: the generic DateTime check below
+        # only matches Datetime("us") without a time zone, which left these
+        # bounds as datetimes that json can't write.
+        if (
+            check_options.get("check_name") in _DATETIME_COMPARISON_CHECKS
+            and isinstance(dtype, polars_engine.DateTime)
+            and isinstance(stat, datetime.datetime)
+        ):
+            return stat.isoformat(sep=" ")
 
         if dtype is not None:
             if polars_engine.Engine.dtype(dtypes.DateTime).check(
@@ -177,6 +203,26 @@ def _deserialize_check_stats(check, serialized_check_stats, dtype=None):
     def handle_stat_dtype(stat):
         if dtype is None:
             return stat
+        if (
+            options.get("check_name") in _DATETIME_COMPARISON_CHECKS
+            and isinstance(dtype, polars_engine.DateTime)
+            and isinstance(stat, (str, datetime.datetime))
+        ):
+            try:
+                value = (
+                    datetime.datetime.fromisoformat(stat)
+                    if isinstance(stat, str)
+                    else stat
+                )
+                # polars won't compare a column with a bound in another
+                # time zone, and json and yaml only keep the utc offset.
+                if value.tzinfo is not None and dtype.type.time_zone:
+                    value = value.astimezone(
+                        zoneinfo.ZoneInfo(dtype.type.time_zone)
+                    )
+                return value
+            except (ValueError, zoneinfo.ZoneInfoNotFoundError):
+                pass
         try:
             import pandas as pd
 
