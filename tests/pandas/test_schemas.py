@@ -390,6 +390,32 @@ def test_dataframe_coerce_regex() -> None:
         schema_required(no_match_df)
 
 
+def test_dataframe_schema_regex_no_match_error_message() -> None:
+    """No-match regex column error should state expectation as a string."""
+    schema = DataFrameSchema({r"^a_\d+$": Column(int, regex=True)})
+    df = pd.DataFrame({"b_0": [1]})
+
+    with pytest.raises(errors.SchemaError) as exc_info:
+        schema.validate(df)
+
+    err = exc_info.value
+    assert isinstance(err.args[0], str)
+    assert (
+        "Column regex name='^a_\\d+$' did not match any columns in the "
+        "dataframe. Expected at least one column name to match the regex "
+        "pattern:\n['b_0']"
+    ) == str(err)
+
+    with pytest.raises(errors.SchemaErrors) as lazy_exc_info:
+        schema.validate(df, lazy=True)
+
+    lazy_err = lazy_exc_info.value.schema_errors[0]
+    assert isinstance(lazy_err.args[0], str)
+    assert "Expected at least one column name to match the regex pattern" in (
+        str(lazy_err)
+    )
+
+
 def test_dataframe_reuse_column() -> None:
     """Test reusing columns in a dataframe schema."""
     unnamed = Column()
