@@ -128,28 +128,6 @@ def _is_datafusion_native(frame: Any) -> bool:
     return mod.startswith("datafusion") and type(frame).__name__ == "DataFrame"
 
 
-# Root modules of pandas-like libraries. Compared against the first dotted
-# segment of ``type(obj).__module__``: pandas < 3 reports e.g.
-# "pandas.core.frame" while pandas >= 3 reports just "pandas" for its public
-# classes, so a bare root comparison covers both.
-_PANDAS_LIKE_MODULE_ROOTS = frozenset({"pandas", "modin", "cudf"})
-
-
-def _is_pandas_like_module(mod: str) -> bool:
-    """True if a ``__module__`` string belongs to a pandas-like library."""
-    return mod.split(".", 1)[0] in _PANDAS_LIKE_MODULE_ROOTS
-
-
-def _is_pandas_like_native(frame: Any) -> bool:
-    """Cheap pandas-like (pandas, modin, cuDF) detection.
-
-    Mirrors ``_is_polars_native``: module duck-typing so that pandas
-    (and modin/cudf) never need to be imported on installs without them.
-    """
-    mod = getattr(type(frame), "__module__", "") or ""
-    return _is_pandas_like_module(mod)
-
-
 def _wrap_native_frame_with_key(native_frame: Any, key: str | None) -> Any:
     """Wrap ``(native_frame, key)`` into a polars/ibis-style data container.
 
@@ -189,7 +167,7 @@ def _wrap_native_frame_with_key(native_frame: Any, key: str | None) -> Any:
 
         return DataFusionData(dataframe=native_frame, key=key or "*")
 
-    if _is_pandas_like_native(native_frame):
+    if nw.dependencies.is_pandas_like_dataframe(native_frame):
         # pandas-style user check functions receive exactly what the native
         # pandas backend passes them: the Series for a column-level check and
         # the DataFrame for a dataframe-level check. This keeps existing
@@ -267,7 +245,7 @@ class NarwhalsCheckBackend(BaseCheckBackend):
         native = nw.to_native(check_obj.frame)
         if hasattr(native, "collect"):  # pragma: no cover — lazy safety net
             native = native.collect()
-        if not _is_pandas_like_native(native):
+        if not nw.dependencies.is_pandas_like_dataframe(native):
             raise NotImplementedError(
                 "groupby checks (column check groups) are only supported for "
                 "pandas-like frames under the narwhals backend."
@@ -294,7 +272,7 @@ class NarwhalsCheckBackend(BaseCheckBackend):
             if getattr(out, "ndim", 0) == 0:
                 return bool(out)
             return bool(out.all())
-        if _is_pandas_like_module(mod) and type(out).__name__ == "Series":
+        if nw.dependencies.is_pandas_like_series(out):
             return bool(out.all())
         return out
 
@@ -532,24 +510,20 @@ class NarwhalsCheckBackend(BaseCheckBackend):
         # Handle pandas-like native return types (pandas, modin, cuDF) from
         # native=True checks: boolean Series / DataFrame outputs are attached
         # to the original frame as CHECK_OUTPUT_KEY, mirroring the polars
-        # handling above. Detection is module based so pandas is not
-        # imported on pandas-free installs.
-        if _is_pandas_like_module(out_mod):
-            out_type_name = type(out).__name__
+        # handling above.
+        is_series = nw.dependencies.is_pandas_like_series(out)
+        if is_series or nw.dependencies.is_pandas_like_dataframe(out):
             native = nw.to_native(check_obj.frame)
 
-            if out_type_name == "Series":
+            if is_series:
                 bool_series = out
-            elif out_type_name == "DataFrame":
-                if CHECK_OUTPUT_KEY in out.columns:
-                    bool_series = out[CHECK_OUTPUT_KEY]
-                else:
-                    # Multi-column boolean output — AND-reduce to a single
-                    # check-output column (matches the native pandas backend
-                    # and the polars handling above).
-                    bool_series = out.all(axis=1)
-            else:  # pragma: no cover — unexpected pandas-like type
-                return out
+            elif CHECK_OUTPUT_KEY in out.columns:
+                bool_series = out[CHECK_OUTPUT_KEY]
+            else:
+                # Multi-column boolean output — AND-reduce to a single
+                # check-output column (matches the native pandas backend
+                # and the polars handling above).
+                bool_series = out.all(axis=1)
 
             native = native.assign(**{CHECK_OUTPUT_KEY: bool_series})
             return nw.from_native(native, eager_only=True)
