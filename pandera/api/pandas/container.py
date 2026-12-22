@@ -407,6 +407,16 @@ class DataFrameSchema(_DataFrameSchema[pd.DataFrame]):
 
         return pandas_io.from_json(source)
 
+    @classmethod
+    def from_json_schema(
+        cls, schema, definition: str | None = None
+    ) -> "DataFrameSchema":
+        """Create schema from a JSON Schema or OpenAPI schema object
+        (see :func:`pandera.io.pandas_io.from_json_schema`)."""
+        from pandera.io import pandas_io
+
+        return pandas_io.from_json_schema(schema, definition=definition)
+
     @overload
     def to_json(
         self,

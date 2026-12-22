@@ -964,3 +964,291 @@ def from_frictionless_schema(
         ),
     }
     return deserialize_schema(assembled_schema)
+
+
+_JSON_SCHEMA_DTYPES = {
+    "integer": "int64",
+    "number": "float64",
+    "string": "str",
+    "boolean": "bool",
+    "array": "object",
+    "object": "object",
+}
+
+_JSON_SCHEMA_FORMAT_DTYPES = {
+    "date-time": "datetime64[ns]",
+    "date": "datetime64[ns]",
+}
+
+
+def _load_json_schema_source(source) -> dict:
+    """Read a JSON Schema from a dict, JSON string, path or stream."""
+    if isinstance(source, Mapping):
+        return dict(source)
+    if isinstance(source, str):
+        try:
+            return json.loads(source)
+        except json.decoder.JSONDecodeError:
+            with Path(source).open(encoding="utf-8") as f:
+                return json.load(fp=f)
+    if isinstance(source, Path):
+        with source.open(encoding="utf-8") as f:
+            return json.load(fp=f)
+    return json.load(fp=source)
+
+
+def _resolve_json_schema_ref(ref: str, root: dict) -> dict:
+    if not ref.startswith("#/"):
+        raise pandera.errors.SchemaInitError(
+            f"Only local '$ref' pointers are supported, got {ref!r}."
+        )
+    node: Any = root
+    for part in ref[2:].split("/"):
+        part = part.replace("~1", "/").replace("~0", "~")
+        try:
+            node = node[part]
+        except (KeyError, TypeError) as exc:
+            raise pandera.errors.SchemaInitError(
+                f"Could not resolve '$ref' {ref!r}."
+            ) from exc
+    return node
+
+
+def _resolve_json_schema_node(node: dict, root: dict) -> dict:
+    """Follow ``$ref`` and merge ``allOf`` members into a single node."""
+    seen: set[str] = set()
+    while "$ref" in node:
+        ref = node["$ref"]
+        if ref in seen:
+            raise pandera.errors.SchemaInitError(
+                f"Circular '$ref' {ref!r} in JSON Schema."
+            )
+        seen.add(ref)
+        node = {
+            **_resolve_json_schema_ref(ref, root),
+            **{k: v for k, v in node.items() if k != "$ref"},
+        }
+    if "allOf" in node:
+        merged = {k: v for k, v in node.items() if k != "allOf"}
+        for member in node["allOf"]:
+            member = _resolve_json_schema_node(member, root)
+            for key, value in member.items():
+                if key == "properties":
+                    merged["properties"] = {
+                        **merged.get("properties", {}),
+                        **value,
+                    }
+                elif key == "required":
+                    merged["required"] = [
+                        *merged.get("required", []),
+                        *value,
+                    ]
+                else:
+                    merged.setdefault(key, value)
+        node = merged
+    return node
+
+
+def _json_schema_property_to_column(
+    name: str, prop: dict, required: bool, root: dict
+) -> Column:
+    prop = _resolve_json_schema_node(prop, root)
+
+    json_type = prop.get("type")
+    nullable = False
+    if isinstance(json_type, list):
+        nullable = "null" in json_type
+        json_type = next((t for t in json_type if t != "null"), None)
+    elif json_type == "null":
+        nullable = True
+        json_type = None
+
+    # anyOf / oneOf of [<type>, {"type": "null"}] is how Pydantic and OpenAPI
+    # 3.1 spell an optional field
+    for key in ("anyOf", "oneOf"):
+        if key in prop and json_type is None:
+            members = [_resolve_json_schema_node(m, root) for m in prop[key]]
+            non_null = [m for m in members if m.get("type") != "null"]
+            nullable = len(non_null) != len(members)
+            if len(non_null) == 1:
+                prop = {
+                    **{k: v for k, v in prop.items() if k != key},
+                    **non_null[0],
+                }
+                json_type = prop.get("type")
+
+    if prop.get("nullable") is True:  # OpenAPI 3.0
+        nullable = True
+
+    dtype = None
+    if json_type == "string" and prop.get("format") in (
+        _JSON_SCHEMA_FORMAT_DTYPES
+    ):
+        dtype = _JSON_SCHEMA_FORMAT_DTYPES[prop["format"]]
+    elif json_type in _JSON_SCHEMA_DTYPES:
+        dtype = _JSON_SCHEMA_DTYPES[json_type]
+    elif "enum" in prop and prop["enum"]:
+        values = [v for v in prop["enum"] if v is not None]
+        nullable = nullable or len(values) != len(prop["enum"])
+        if all(isinstance(v, bool) for v in values):
+            dtype = "bool"
+        elif all(isinstance(v, int) for v in values):
+            dtype = "int64"
+        elif all(isinstance(v, (int, float)) for v in values):
+            dtype = "float64"
+        elif all(isinstance(v, str) for v in values):
+            dtype = "str"
+
+    checks = []
+    numeric = json_type in ("integer", "number")
+    if numeric:
+        lower, upper = prop.get("minimum"), prop.get("maximum")
+        lower_op, upper_op = "ge", "le"
+        # draft-04 / OpenAPI 3.0 use booleans, draft-06+ use numbers
+        exc_lower = prop.get("exclusiveMinimum")
+        exc_upper = prop.get("exclusiveMaximum")
+        if exc_lower is True:
+            lower_op = "gt"
+        elif exc_lower not in (None, False):
+            lower, lower_op = exc_lower, "gt"
+        if exc_upper is True:
+            upper_op = "lt"
+        elif exc_upper not in (None, False):
+            upper, upper_op = exc_upper, "lt"
+        if lower is not None:
+            checks.append(getattr(Check, lower_op)(lower))
+        if upper is not None:
+            checks.append(getattr(Check, upper_op)(upper))
+    if json_type == "string":
+        if "minLength" in prop or "maxLength" in prop:
+            checks.append(
+                Check.str_length(prop.get("minLength"), prop.get("maxLength"))
+            )
+        if "pattern" in prop:
+            checks.append(Check.str_matches(prop["pattern"]))
+    if "enum" in prop and prop["enum"]:
+        checks.append(Check.isin([v for v in prop["enum"] if v is not None]))
+    elif "const" in prop:
+        checks.append(Check.eq(prop["const"]))
+
+    return Column(
+        dtype,
+        checks=checks or None,
+        nullable=nullable or not required,
+        required=required,
+        coerce=dtype is not None,
+        title=prop.get("title"),
+        description=prop.get("description"),
+        name=name,
+    )
+
+
+def from_json_schema(
+    schema: Union[str, Path, dict],
+    definition: str | None = None,
+) -> DataFrameSchema:
+    r"""Create a :class:`~pandera.api.pandas.container.DataFrameSchema` from
+    a `JSON Schema <https://json-schema.org/>`_ or OpenAPI schema object.
+
+    The schema is expected to describe one *record* (row) of the dataframe:
+    an ``object`` whose ``properties`` become columns. Schemas produced by
+    :meth:`~pandera.api.pandas.model.DataFrameModel.to_json_schema`, where
+    each property is an ``array`` of values, are also supported.
+
+    Supported keywords are ``type`` (including ``["<type>", "null"]``),
+    ``format`` (``date``, ``date-time``), ``required``, ``minimum``,
+    ``maximum``, ``exclusiveMinimum``, ``exclusiveMaximum``,
+    ``minLength``, ``maxLength``, ``pattern``, ``enum``, ``const``,
+    ``title``, ``description``, ``allOf``, ``anyOf``/``oneOf`` with
+    ``null`` and local ``$ref`` pointers. Keywords that can't be expressed
+    as column constraints are ignored.
+
+    :param schema: a dictionary, a JSON-encoded string, a path to a JSON
+        file, or a stream containing the JSON Schema.
+    :param definition: name of an entry under ``$defs``, ``definitions`` or
+        OpenAPI ``components/schemas`` to use as the dataframe record.
+        By default the root schema is used.
+    :returns: dataframe schema.
+
+    :example:
+
+    .. doctest::
+
+        >>> from pandera.io.pandas_io import from_json_schema
+        >>>
+        >>> json_schema = {
+        ...     "title": "Person",
+        ...     "type": "object",
+        ...     "properties": {
+        ...         "name": {"type": "string", "minLength": 1},
+        ...         "age": {"type": "integer", "minimum": 0},
+        ...     },
+        ...     "required": ["name"],
+        ... }
+        >>> schema = from_json_schema(json_schema)
+        >>> schema.columns["age"].checks
+        [<Check greater_than_or_equal_to: greater_than_or_equal_to(0)>]
+        >>> schema.columns["age"].required
+        False
+    """
+    root = _load_json_schema_source(schema)
+
+    node = root
+    if definition is not None:
+        for container in (
+            root.get("$defs"),
+            root.get("definitions"),
+            root.get("components", {}).get("schemas"),
+            root.get("schemas"),
+        ):
+            if container and definition in container:
+                node = container[definition]
+                break
+        else:
+            raise pandera.errors.SchemaInitError(
+                f"Definition {definition!r} not found in JSON Schema."
+            )
+    node = _resolve_json_schema_node(node, root)
+
+    properties = node.get("properties")
+    if node.get("type", "object") != "object" or not properties:
+        raise pandera.errors.SchemaInitError(
+            "JSON Schema must describe an object with 'properties'."
+        )
+    required = set(node.get("required", []))
+
+    resolved = {
+        name: _resolve_json_schema_node(prop, root)
+        for name, prop in properties.items()
+    }
+    # ``DataFrameModel.to_json_schema`` emits a columnar schema (every
+    # property is an array of values) that also lists the dataframe index
+    # as a column named "index".
+    if all(p.get("type") == "array" for p in resolved.values()):
+        resolved.pop("index", None)
+
+    columns = {}
+    for name, prop in resolved.items():
+        # columnar schemas, e.g. DataFrameModel.to_json_schema()
+        if prop.get("type") == "array" and isinstance(
+            prop.get("items"), Mapping
+        ):
+            prop = {
+                **prop["items"],
+                **{
+                    k: v
+                    for k, v in prop.items()
+                    if k in ("title", "description")
+                },
+            }
+        columns[name] = _json_schema_property_to_column(
+            name, prop, name in required or not required, root
+        )
+
+    return DataFrameSchema(
+        columns=columns,
+        strict=node.get("additionalProperties") is False,
+        coerce=True,
+        name=node.get("title"),
+        description=node.get("description"),
+    )
