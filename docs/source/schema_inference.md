@@ -116,3 +116,31 @@ print(json_schema)
 You can edit this json file to update the schema as needed, and then load
 it back into a pandera schema object with {func}`~pandera.io.pandas_io.from_json` or
 {func}`~pandera.api.pandas.container.DataFrameSchema.from_json`.
+
+### Import a JSON Schema or OpenAPI schema
+
+If your data is already described by a [JSON Schema](https://json-schema.org/)
+or an OpenAPI document, you can build a pandera schema from it with
+{func}`~pandera.io.pandas_io.from_json_schema` or
+{func}`~pandera.api.pandas.container.DataFrameSchema.from_json_schema`. The
+schema should describe one record (row): an `object` whose `properties` become
+columns.
+
+```{code-cell} python
+from pandera.io.pandas_io import from_json_schema
+
+record_schema = from_json_schema({
+    "title": "Person",
+    "type": "object",
+    "properties": {
+        "name": {"type": "string", "minLength": 1},
+        "age": {"type": ["integer", "null"], "minimum": 0},
+    },
+    "required": ["name"],
+})
+print(record_schema)
+```
+
+Use the `definition` argument to pick a schema under `$defs`, `definitions`
+or OpenAPI `components/schemas`. Keywords that can't be expressed as column
+constraints are ignored.
