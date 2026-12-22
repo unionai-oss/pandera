@@ -1,5 +1,6 @@
 """Unit tests for pyspark container."""
 
+import itertools
 import platform
 from contextlib import nullcontext as does_not_raise
 from datetime import date, datetime
@@ -312,6 +313,97 @@ def test_pyspark_unique_config(spark_session, request):
     _, errors = validate_collecting_errors(PanderaSchema, df)
 
     assert len(errors["DATA"]["DUPLICATES"]) == 1
+
+
+def _error_reasons(errors: dict) -> list[str]:
+    """List the reason codes in an error report."""
+    return [reason for reports in errors.values() for reason in reports]
+
+
+def test_pyspark_ordered(spark_session, request):
+    """Only the column order of the schema passes the ordered check."""
+    spark = request.getfixturevalue(spark_session)
+    names = ("a", "b", "c")
+    schema = DataFrameSchema(
+        {name: Column(T.LongType()) for name in names}, ordered=True
+    )
+    df = spark.createDataFrame([(1, 2, 3)], list(names))
+
+    # Try every order, so that the test can't pass by chance if the order in
+    # which the columns are checked is arbitrary.
+    for order in itertools.permutations(names):
+        _, errors = validate_collecting_errors(schema, df.select(*order))
+        expected = [] if order == names else ["COLUMN_NOT_ORDERED"]
+        assert _error_reasons(errors) == expected, order
+
+
+@pytest.mark.parametrize(
+    "columns, strict, expected",
+    [
+        (["x", "a", "y", "b1", "b2"], False, []),
+        (["x", "a", "y", "b1", "b2"], "filter", []),
+        (["b1", "a", "b2"], False, ["COLUMN_NOT_ORDERED"]),
+    ],
+)
+def test_pyspark_ordered_extra_and_regex_columns(
+    spark_session, columns, strict, expected, request
+):
+    """Extra columns are ignored and regex matches keep the schema order."""
+    spark = request.getfixturevalue(spark_session)
+    schema = DataFrameSchema(
+        {
+            "a": Column(T.LongType()),
+            "b.*": Column(T.LongType(), regex=True),
+        },
+        ordered=True,
+        strict=strict,
+    )
+    df = spark.createDataFrame([tuple(range(len(columns)))], columns)
+    _, errors = validate_collecting_errors(schema, df)
+    assert _error_reasons(errors) == expected
+
+
+@pytest.mark.xfail(
+    condition=CONFIG.use_narwhals_backend,
+    reason="duplicate column names are not supported on PySpark dataframes",
+    strict=True,
+)
+@pytest.mark.parametrize(
+    "columns, schema_kwargs, column_kwargs",
+    [
+        # the duplicated column isn't in the schema
+        (["b", "a", "a"], {}, {}),
+        (["b", "a", "a", "a"], {}, {}),
+        # the schema refers to the duplicated column
+        (["a", "a"], {"columns": {"a": T.LongType()}}, {}),
+        (["a", "a"], {"columns": {"a": T.LongType()}}, {"coerce": True}),
+        (["b", "a", "a"], {"unique": ["a"]}, {}),
+        (["b", "a", "a"], {"unique": "a"}, {}),
+    ],
+)
+def test_pyspark_unique_column_names(
+    spark_session, columns, schema_kwargs, column_kwargs, request
+):
+    """Duplicated column names are reported once."""
+    spark = request.getfixturevalue(spark_session)
+    schema_kwargs = {"columns": {"b": T.LongType()}, **schema_kwargs}
+    schema_columns = {
+        name: Column(dtype, **column_kwargs)
+        for name, dtype in schema_kwargs.pop("columns").items()
+    }
+    schema = DataFrameSchema(
+        schema_columns, unique_column_names=True, **schema_kwargs
+    )
+    df = spark.createDataFrame([tuple(range(len(columns)))], columns)
+    _, errors = validate_collecting_errors(schema, df)
+    assert _error_reasons(errors) == ["DUPLICATE_COLUMN_LABELS"]
+    (report,) = errors["SCHEMA"]["DUPLICATE_COLUMN_LABELS"]
+    assert "['a']" in report["error"]
+
+    _, errors = validate_collecting_errors(
+        schema, spark.createDataFrame([(1, 2)], ["a", "b"])
+    )
+    assert "DUPLICATE_COLUMN_LABELS" not in _error_reasons(errors)
 
 
 @pytest.fixture(scope="module")
