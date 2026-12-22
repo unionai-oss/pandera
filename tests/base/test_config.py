@@ -9,6 +9,7 @@ from pandera.config import (
     _CONTEXT_CONFIG,
     CONFIG,
     ValidationDepth,
+    _get_validation_depth_context,
     config_context,
     get_config_context,
     reset_config_context,
@@ -225,5 +226,47 @@ def test_config_context_is_thread_isolated():
 
         config = get_config_context(validation_depth_default=None)
         assert config.validation_depth is None
+    finally:
+        reset_config_context()
+
+
+def test_get_validation_depth_context_reads_current_context():
+    """The depth reader sees overrides, nesting and the reset on exit."""
+    reset_config_context()
+    try:
+        assert _get_validation_depth_context() is CONFIG.validation_depth
+        with config_context(validation_depth="SCHEMA_ONLY"):
+            assert (
+                _get_validation_depth_context() is ValidationDepth.SCHEMA_ONLY
+            )
+            with config_context(validation_depth=ValidationDepth.DATA_ONLY):
+                assert (
+                    _get_validation_depth_context()
+                    is ValidationDepth.DATA_ONLY
+                )
+            assert (
+                _get_validation_depth_context() is ValidationDepth.SCHEMA_ONLY
+            )
+        assert _get_validation_depth_context() is CONFIG.validation_depth
+    finally:
+        reset_config_context()
+
+
+def test_get_config_context_returns_a_copy():
+    """Mutating the returned config does not change the context config."""
+    reset_config_context()
+    try:
+        with config_context(silenced_warnings=["test_warning"]):
+            config = get_config_context()
+            config.validation_enabled = not config.validation_enabled
+            config.validation_depth = ValidationDepth.SCHEMA_ONLY
+            config.silenced_warnings.append("another_warning")
+
+            assert (
+                _CONTEXT_CONFIG.validation_enabled
+                is not config.validation_enabled
+            )
+            assert _get_validation_depth_context() is CONFIG.validation_depth
+            assert _CONTEXT_CONFIG.silenced_warnings == ["test_warning"]
     finally:
         reset_config_context()
