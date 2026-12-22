@@ -665,3 +665,165 @@ def test_custom_check_raise_schema_error():
             err.message["DATA"]["DATAFRAME_CHECK"][1]["error"]
             == "Dataframe should have one column. Number of columns given: '3'"
         )
+
+
+NAN = float("nan")
+
+
+@pytest.mark.parametrize(
+    "check, data, checked_index, check_output, failure_cases",
+    [
+        # passing checks: no failure cases, with and without nulls
+        (Check.ge(0), [1.0, 2.0, 3.0], [0, 1, 2], [True] * 3, None),
+        (Check.ge(0), [1.0, NAN, 3.0], [0, 2], [True] * 2, None),
+        (
+            Check(lambda x: x >= 0, element_wise=True),
+            [1.0, NAN, 3.0],
+            [0, 2],
+            [True] * 2,
+            None,
+        ),
+        # failing checks: nulls are dropped unless ignore_na=False
+        (
+            Check.ge(0),
+            [-1.0, NAN, 3.0],
+            [0, 2],
+            [False, True],
+            pd.Series([-1.0], index=[0]),
+        ),
+        (
+            Check.ge(0, ignore_na=False),
+            [-1.0, NAN, 3.0],
+            [0, 1, 2],
+            [False, False, True],
+            pd.Series([-1.0, NAN], index=[0, 1]),
+        ),
+        (
+            Check(lambda x: x >= 0, element_wise=True),
+            [-1.0, NAN, 3.0],
+            [0, 2],
+            [False, True],
+            pd.Series([-1.0], index=[0]),
+        ),
+        (
+            Check.ge(0, ignore_na=False),
+            pd.array([1, None, -1], dtype="Int64"),
+            [0, 1, 2],
+            [True, False, False],
+            pd.Series([None, -1], index=[1, 2], dtype="Int64"),
+        ),
+        (
+            Check.ge(0, n_failure_cases=1),
+            [-1.0, -2.0, 3.0],
+            [0, 1, 2],
+            [False, False, True],
+            pd.Series([-1.0], index=[0]),
+        ),
+    ],
+)
+def test_column_check_result(
+    check, data, checked_index, check_output, failure_cases
+):
+    """A column check's result on pass and fail, with and without nulls."""
+    df = pd.DataFrame({"a": data, "b": 0})
+    result = check(df, "a")
+    assert result.checked_object.index.tolist() == checked_index
+    assert result.check_output.tolist() == check_output
+    assert result.check_passed == all(check_output)
+    if failure_cases is None:
+        assert result.failure_cases is None
+    else:
+        pd.testing.assert_series_equal(
+            result.failure_cases, failure_cases, check_names=False
+        )
+
+
+@pytest.mark.parametrize(
+    "check, data, failure_cases",
+    [
+        (Check(lambda df: df["a"] > 0), [1.0, NAN, 2.0], None),
+        (Check(lambda df: df["a"] > 0), [-1.0, NAN, 2.0], [0]),
+        (
+            Check(lambda df: df["a"] > 0, ignore_na=False),
+            [1.0, NAN, 2.0],
+            [1],
+        ),
+    ],
+)
+def test_dataframe_check_with_series_output_result(check, data, failure_cases):
+    """A dataframe check returning a Series, on pass and fail."""
+    df = pd.DataFrame({"a": data, "b": [1.0, NAN, 1.0]})
+    result = check(df)
+    if failure_cases is None:
+        assert result.check_passed
+        assert result.failure_cases is None
+    else:
+        assert not result.check_passed
+        assert result.failure_cases.index.tolist() == failure_cases
+
+
+def test_column_checks_lazy_report_with_nulls() -> None:
+    """Lazy validation reports the same failure cases for nulls and values."""
+    schema = DataFrameSchema(
+        {
+            "a": Column(
+                float,
+                checks=[Check.ge(0), Check.le(10)],
+                nullable=True,
+            ),
+            "b": Column(
+                float,
+                checks=[Check.ge(0, ignore_na=False), Check.le(10)],
+                nullable=True,
+            ),
+            "c": Column(
+                float,
+                checks=[
+                    Check.ge(0),
+                    Check(
+                        lambda groups: groups["x"].sum() > groups["y"].sum(),
+                        groupby="g",
+                    ),
+                ],
+                nullable=True,
+            ),
+            "g": Column(str),
+        }
+    )
+    df = pd.DataFrame(
+        {
+            "a": [-1.0, NAN, 11.0, 5.0],
+            "b": [1.0, NAN, 20.0, 5.0],
+            "c": [1.0, NAN, 2.0, 3.0],
+            "g": ["x", "x", "y", "y"],
+        }
+    )
+    with pytest.raises(errors.SchemaErrors) as exc:
+        schema.validate(df, lazy=True)
+    failure_cases = exc.value.failure_cases
+    assert failure_cases[["column", "check", "index"]].values.tolist() == [
+        ["a", "greater_than_or_equal_to(0)", 0],
+        ["a", "less_than_or_equal_to(10)", 2],
+        ["b", "greater_than_or_equal_to(0)", 1],
+        ["b", "less_than_or_equal_to(10)", 2],
+        ["c", "<lambda>", None],
+    ]
+    assert exc.value.error_counts == {"DATAFRAME_CHECK": 5}
+
+    passing = df.assign(
+        a=[1.0, NAN, 2.0, 3.0], b=[1.0, 2.0, 3.0, 4.0], c=[9.0, NAN, 2.0, 3.0]
+    )
+    pd.testing.assert_frame_equal(schema.validate(passing), passing)
+
+
+def test_column_check_raise_warning_with_nulls() -> None:
+    """A warning check reports the non-null failure cases and passes."""
+    schema = DataFrameSchema(
+        {"a": Column(float, Check.ge(0, raise_warning=True), nullable=True)}
+    )
+    df = pd.DataFrame({"a": [-1.0, NAN, 2.0]})
+    with pytest.warns(
+        errors.SchemaWarning, match=r"failure cases: -1\.0 \(index=0\)$"
+    ):
+        validated = schema.validate(df)
+    pd.testing.assert_frame_equal(validated, df)
