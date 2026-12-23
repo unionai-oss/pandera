@@ -1241,7 +1241,14 @@ def test_check_pickling(tmp_path):
         # In MULTILINE mode "$" matches before a line break, keep that.
         ("str_matches", r"(?m)a$", ["a", "a\n", "a\nb"], []),
         ("str_matches", r"(?m:a$)", ["a", "a\n"], []),
-        ("str_matches", re.compile(r"^a$", re.MULTILINE), ["a", "a\n"], []),
+        # (A compiled pattern with re.MULTILINE is left out: pandas 3.0.0
+        # Series.str.match raises on it, before and after this change.)
+        (
+            "str_contains",
+            re.compile(r"a$", re.MULTILINE),
+            ["a", "a\n", "a\nb"],
+            [],
+        ),
         # ...unless MULTILINE is turned off again in a scoped group.
         ("str_matches", r"(?-m:a$)", ["a", "a\n"], ["a\n"]),
     ],
