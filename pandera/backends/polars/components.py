@@ -345,8 +345,8 @@ class ColumnBackend(PolarsSchemaBackend):
                         ),
                         reason_code=SchemaErrorReason.SERIES_CONTAINS_DUPLICATES,
                         message=(
-                            f"column '{schema.selector}' "
-                            f"not unique:\n{failure_cases}"
+                            f"column '{schema.selector}' not unique: "
+                            f"{failure_cases.head().rows(named=True)}"
                         ),
                         failure_cases=failure_cases,
                     )
