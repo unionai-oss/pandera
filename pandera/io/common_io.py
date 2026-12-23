@@ -63,7 +63,7 @@ INDEX_TEMPLATE = """
     coerce={coerce},
     name={name},
     description={description},
-    title={title},
+    title={title},{options}
 )
 """
 
@@ -290,6 +290,15 @@ def _format_checks(checks_list, *, qual: str = ""):
     return f"[{', '.join(checks)}]"
 
 
+#: ``Index`` options written to a script only when they are not the default.
+_INDEX_OPTIONS = (
+    "unique",
+    "report_duplicates",
+    "default",
+    "drop_invalid_rows",
+)
+
+
 def _format_index(
     index_statistics, *, backend: str = "pandas", multiindex_options=None
 ):
@@ -316,6 +325,12 @@ def _format_index(
             ),
             description=(None if description is None else f'"{description}"'),
             title=(None if title is None else f'"{title}"'),
+            options="".join(
+                f"\n    {key}={properties[key]!r},"
+                for key in _INDEX_OPTIONS
+                if properties.get(key, COLUMN_DEFAULTS[key])
+                != COLUMN_DEFAULTS[key]
+            ),
         )
         index.append(index_code.strip())
 
