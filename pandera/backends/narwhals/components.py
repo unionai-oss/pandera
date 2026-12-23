@@ -403,8 +403,10 @@ class ColumnBackend(NarwhalsSchemaBackend):
                 except TypeError:  # pragma: no cover — unknown native dtype
                     actual_dtype = native_dtype
                 dtype_check_results = schema.dtype.check(actual_dtype)
-                if isinstance(dtype_check_results, bool):
-                    passed = dtype_check_results
+                if isinstance(dtype_check_results, bool) or not isinstance(
+                    dtype_check_results, Iterable
+                ):
+                    passed = bool(dtype_check_results)
                 else:
                     passed = all(dtype_check_results)
                 results.append(
