@@ -12,6 +12,20 @@ from pandera.api.polars.types import PolarsData
 T = TypeVar("T")
 
 
+def _str_col(data: PolarsData) -> pl.Expr:
+    """Return the column as an expression the string namespace accepts.
+
+    A column whose values are all null has the Polars ``Null`` dtype, and every
+    method in the string namespace rejects that dtype with ``invalid series
+    dtype: expected String, got null``. Every value in such a column is null, so
+    the check should treat it as a nullable column and let the null handling
+    decide, the way the pandas and pyarrow backends do.
+    """
+    if data.lazyframe.collect_schema()[data.key] == pl.Null:
+        return pl.col(data.key).cast(pl.String)
+    return pl.col(data.key)
+
+
 @register_builtin_check(
     aliases=["eq"],
     error="equal_to({value})",
@@ -236,7 +250,7 @@ def str_matches(
     if not pattern.startswith("^"):
         pattern = f"^{pattern}"
     return data.lazyframe.select(
-        pl.col(data.key).str.contains(pattern=pattern)
+        _str_col(data).str.contains(pattern=pattern)
     )
 
 
@@ -256,7 +270,7 @@ def str_contains(
 
     pattern = pattern.pattern if isinstance(pattern, re.Pattern) else pattern
     return data.lazyframe.select(
-        pl.col(data.key).str.contains(pattern=pattern, literal=False)
+        _str_col(data).str.contains(pattern=pattern, literal=False)
     )
 
 
@@ -271,7 +285,7 @@ def str_startswith(data: PolarsData, string: str) -> pl.LazyFrame:
     :param string: String all values should start with.
     """
 
-    return data.lazyframe.select(pl.col(data.key).str.starts_with(string))
+    return data.lazyframe.select(_str_col(data).str.starts_with(string))
 
 
 @register_builtin_check(error="str_endswith('{string}')")
@@ -282,7 +296,7 @@ def str_endswith(data: PolarsData, string: str) -> pl.LazyFrame:
         to access the dataframe is "dataframe", and the key the to access the column name is "key".
     :param string: String all values should end with.
     """
-    return data.lazyframe.select(pl.col(data.key).str.ends_with(string))
+    return data.lazyframe.select(_str_col(data).str.ends_with(string))
 
 
 @register_builtin_check()
@@ -300,7 +314,7 @@ def str_length(
     :param max_value: Maximum length of strings (inclusive). (default: no maximum)
     :param exact_value: Exact length of strings. (default: no exact value)
     """
-    n_chars = pl.col(data.key).str.len_chars()
+    n_chars = _str_col(data).str.len_chars()
     if exact_value is not None:
         expr = n_chars.eq(exact_value)
         return data.lazyframe.select(expr)

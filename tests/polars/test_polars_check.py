@@ -605,3 +605,26 @@ def test_polars_notin_mixed_numeric_dtypes(
         # An ``is_in`` dtype crash must not masquerade as an expected
         # schema failure (the narwhals backend raises it on polars 2.x).
         assert "InvalidOperationError" not in str(exc_info.value)
+
+
+@pytest.mark.parametrize(
+    "check",
+    [
+        pa.Check.str_length(2, 3),
+        pa.Check.str_contains("a"),
+        pa.Check.str_matches("^a"),
+        pa.Check.str_startswith("a"),
+        pa.Check.str_endswith("a"),
+    ],
+    ids=["str_length", "str_contains", "str_matches", "str_startswith", "str_endswith"],
+)
+def test_polars_string_checks_on_all_null_column(check):
+    """A column of only nulls has the ``Null`` dtype, which the string namespace
+    rejects with "invalid series dtype: expected String, got null". Every value
+    in the column is null, so a nullable column should validate, as it does on
+    the pandas and pyarrow backends."""
+    schema = pa.DataFrameSchema({"a": pa.Column(nullable=True, checks=check)})
+    df = pl.DataFrame({"a": [None]})
+
+    validated = schema.validate(df)
+    assert validated.get_column("a").to_list() == [None]
