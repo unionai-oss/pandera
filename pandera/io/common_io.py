@@ -35,7 +35,7 @@ schema = DataFrameSchema(
     unique={unique},
     report_duplicates={report_duplicates},
     unique_column_names={unique_column_names},
-    add_missing_columns={add_missing_columns},
+    add_missing_columns={add_missing_columns},{on_missing_columns}
     title={title},
     description={description},
 )
@@ -48,7 +48,7 @@ COLUMN_TEMPLATE = """
     nullable={nullable},
     unique={unique},
     coerce={coerce},
-    required={required},
+    required={required},{on_missing}
     regex={regex},
     description={description},
     title={title},
@@ -70,6 +70,11 @@ INDEX_TEMPLATE = """
 MULTIINDEX_TEMPLATE = """
 {qual}MultiIndex(indexes=[{indexes}]{options})
 """
+
+
+def _optional_kwarg(name: str, value) -> str:
+    """Source for a keyword argument, or an empty string if it is unset."""
+    return "" if value is None else f" {name}={value!r},"
 
 
 def _multiindex_options(index, *, minimal: bool) -> dict | None:
@@ -468,6 +473,9 @@ def to_script(
             unique=properties["unique"],
             coerce=properties["coerce"],
             required=properties["required"],
+            on_missing=_optional_kwarg(
+                "on_missing", properties.get("on_missing")
+            ),
             regex=properties["regex"],
             description=(None if description is None else f'"{description}"'),
             title=(None if title is None else f'"{title}"'),
@@ -501,6 +509,9 @@ def to_script(
         report_duplicates=f'"{dataframe_schema.report_duplicates}"',
         unique_column_names=dataframe_schema.unique_column_names,
         add_missing_columns=dataframe_schema.add_missing_columns,
+        on_missing_columns=_optional_kwarg(
+            "on_missing_columns", dataframe_schema.on_missing_columns
+        ),
         title=dataframe_schema.title,
         description=dataframe_schema.description,
     ).strip()

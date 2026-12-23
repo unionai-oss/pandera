@@ -105,6 +105,11 @@ def get_dataframe_schema_statistics(dataframe_schema):
                 "nullable": column.nullable,
                 "coerce": column.coerce,
                 "required": column.required,
+                **(
+                    {"on_missing": column.on_missing}
+                    if column.on_missing is not None
+                    else {}
+                ),
                 "regex": column.regex,
                 "checks": parse_checks(column.checks),
                 "unique": column.unique,

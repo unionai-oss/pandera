@@ -19,7 +19,7 @@ import pandera.typing as pat
 from pandera.api.pandas.container import DataFrameSchema
 from pandera.engines import pandas_engine
 from pandera.engines.utils import pandas_version
-from pandera.errors import SchemaError
+from pandera.errors import SchemaError, SchemaWarning
 from pandera.io import pandas_io as io
 
 HAS_IO = True
@@ -2213,6 +2213,62 @@ def test_to_script_lambda_check():
 
     with pytest.warns(UserWarning, match=".*registered checks.*"):
         io.to_script(schema2)
+
+
+@pytest.mark.skipif(
+    SKIP_YAML_TESTS,
+    reason="pyyaml >= 5.1.0 required",
+)
+@pytest.mark.parametrize("minimal", [True, False])
+@pytest.mark.parametrize("fmt", ["yaml", "json", "script", "model"])
+@pytest.mark.parametrize(
+    "column_action, schema_action",
+    [("warn", None), (None, "warn"), ("warn", "warn")],
+)
+def test_io_roundtrip_preserves_on_missing(
+    column_action, schema_action, fmt, minimal
+):
+    """Missing optional columns still warn after a serialization round trip."""
+    schema = pandera.DataFrameSchema(
+        {
+            "a": pandera.Column(int),
+            "b": pandera.Column(int, required=False, on_missing=column_action),
+        },
+        on_missing_columns=schema_action,
+    )
+
+    if fmt == "yaml":
+        restored = io.from_yaml(io.to_yaml(schema, minimal=minimal))
+    elif fmt == "json":
+        restored = io.from_json(io.to_json(schema, minimal=minimal))
+    else:
+        script_type = "model" if fmt == "model" else "schema"
+        ns: dict = {}
+        exec(
+            io.to_script(schema, minimal=minimal, script_type=script_type), ns
+        )
+        restored = (
+            ns["GeneratedModel"].to_schema()
+            if fmt == "model"
+            else ns["schema"]
+        )
+
+    assert restored.columns["b"].on_missing == column_action
+    assert restored.on_missing_columns == schema_action
+    with pytest.warns(SchemaWarning, match="column 'b'"):
+        restored.validate(pd.DataFrame({"a": [1]}))
+
+
+@pytest.mark.parametrize("minimal", [True, False])
+def test_serialize_schema_omits_unset_on_missing(minimal):
+    """Schemas that don't use ``on_missing`` serialize as before."""
+    schema = pandera.DataFrameSchema(
+        {"a": pandera.Column(int, required=False)}
+    )
+    serialized = io.serialize_schema(schema, minimal=minimal)
+    assert "on_missing_columns" not in serialized
+    assert "on_missing" not in serialized["columns"]["a"]
+    assert "on_missing" not in io.to_script(schema, minimal=minimal)
 
 
 def test_to_script_model_roundtrip():

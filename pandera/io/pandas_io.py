@@ -167,6 +167,7 @@ def _serialize_component_stats(component_stats):
                 "unique",
                 "coerce",
                 "required",
+                "on_missing",
                 "regex",
                 "default",
                 "report_duplicates",
@@ -286,6 +287,11 @@ def serialize_schema(
         "report_duplicates": dataframe_schema.report_duplicates,
         "unique_column_names": dataframe_schema.unique_column_names,
         "add_missing_columns": dataframe_schema.add_missing_columns,
+        **(
+            {"on_missing_columns": dataframe_schema.on_missing_columns}
+            if dataframe_schema.on_missing_columns is not None
+            else {}
+        ),
         "title": dataframe_schema.title,
         "description": dataframe_schema.description,
         "drop_invalid_rows": dataframe_schema.drop_invalid_rows,
@@ -415,6 +421,7 @@ def _deserialize_component_stats(serialized_component_stats):
                 "unique",
                 "coerce",
                 "required",
+                "on_missing",
                 "regex",
                 "default",
                 "report_duplicates",
@@ -530,6 +537,7 @@ def deserialize_schema(serialized_schema):
         add_missing_columns=serialized_schema.get(
             "add_missing_columns", False
         ),
+        on_missing_columns=serialized_schema.get("on_missing_columns", None),
         title=serialized_schema.get("title", None),
         description=serialized_schema.get("description", None),
         metadata=metadata,
