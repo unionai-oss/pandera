@@ -9,6 +9,10 @@ backends. Typical entry points:
   dispatch on DataArray / Dataset type)
 """
 
+from pandera.import_utils import require_optional_dependency
+
+require_optional_dependency("xarray", "xarray")
+
 from pandera import errors
 from pandera.api.checks import Check
 from pandera.api.parsers import Parser
