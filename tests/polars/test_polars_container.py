@@ -1,6 +1,7 @@
 # pylint: disable=redefined-outer-name
 """Unit tests for Polars container."""
 
+import json
 from typing import Annotated, Optional
 
 import polars as pl
@@ -478,6 +479,48 @@ def test_column_values_are_unique(ldf_basic, ldf_schema_basic):
     )
     with pytest.raises(pa.errors.SchemaError):
         modified_data.pipe(ldf_schema_basic.validate).collect()
+
+
+@pytest.mark.xfail(
+    condition=CONFIG.use_narwhals_backend,
+    reason="Narwhals still formats duplicate values as native tables",
+    strict=True,
+)
+@pytest.mark.parametrize("lazy", [False, True])
+@pytest.mark.parametrize(
+    "schema, reason",
+    [
+        (
+            DataFrameSchema({"Employee ID": Column(str, unique=True)}),
+            "SERIES_CONTAINS_DUPLICATES",
+        ),
+        (DataFrameSchema(unique=["Employee ID", "team"]), "DUPLICATES"),
+    ],
+)
+def test_unique_error_message(schema, reason, lazy):
+    """Duplicate values should be readable without a Polars table (#2074)."""
+    df = pl.DataFrame(
+        {
+            "Employee ID": ["E101", "E202", "E101"],
+            "team": ["red", "blue", "red"],
+            "salary": [100, 200, 300],
+        }
+    )
+    error = pa.errors.SchemaErrors if lazy else pa.errors.SchemaError
+    with pytest.raises(error) as exc_info:
+        schema.validate(df, lazy=lazy)
+
+    message = str(exc_info.value)
+    if lazy:
+        message = json.loads(message)["DATA"][reason][0]["error"]
+    assert set("┌─┐│└┘").isdisjoint(message)
+    assert "shape:" not in message
+    assert "Employee ID" in message
+    assert "E101" in message
+    assert "E202" not in message
+    assert "salary" not in message
+    if reason == "DUPLICATES":
+        assert "red" in message
 
 
 def test_dataframe_level_checks():
