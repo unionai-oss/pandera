@@ -1,6 +1,7 @@
 """Tests for builtin checks in pandera.api.checks.Check"""
 
 import pickle
+import re
 from collections.abc import Iterable
 
 import pandas as pd
@@ -15,7 +16,7 @@ from pandera.api.checks import Check
 from pandera.api.pandas.array import SeriesSchema
 from pandera.api.pandas.components import Column
 from pandera.api.pandas.container import DataFrameSchema
-from pandera.errors import SchemaError, SchemaWarning
+from pandera.errors import SchemaError, SchemaErrors, SchemaWarning
 
 
 def check_values(
@@ -449,6 +450,8 @@ class TestStrLengthArguments:
         """
         with pytest.raises(ValueError):
             Check.str_length(*args, **kwargs)
+
+
     @staticmethod
     def test_matches_the_in_range_message():
         """The same mistake reports the same way in both checks."""
@@ -1199,3 +1202,61 @@ def test_check_pickling(tmp_path):
     assert loaded_check(valid_data).check_passed
     assert not check(invalid_data).check_passed
     assert not loaded_check(invalid_data).check_passed
+
+
+@pytest.mark.parametrize(
+    "check_name, pattern, values, expected_failures",
+    [
+        # GH#2824: "$" must mean the very end of the string, as it does on
+        # polars, so a value ending in a newline is rejected.
+        (
+            "str_matches",
+            r"^\d{3}$",
+            ["123", "123\n", "12", "1234"],
+            ["123\n", "12", "1234"],
+        ),
+        (
+            "str_matches",
+            r"\d{3}$",
+            ["123", "123\n", "x123"],
+            ["123\n", "x123"],
+        ),
+        (
+            "str_contains",
+            "bar$",
+            ["bar", "bar\n", "xbary", "bar\nx"],
+            ["bar\n", "xbary", "bar\nx"],
+        ),
+        ("str_contains", r"a$|b", ["a", "a\n", "b", "c"], ["a\n", "c"]),
+        # Compiled patterns are handled the same way.
+        ("str_matches", re.compile(r"^\d{3}$"), ["123", "123\n"], ["123\n"]),
+        ("str_contains", re.compile("bar$"), ["bar", "bar\n"], ["bar\n"]),
+        # Literal "$" characters are not anchors.
+        ("str_matches", r"^\d{3}\$$", ["123$", "123$\n"], ["123$\n"]),
+        ("str_matches", r"^[$]$", ["$", "$\n"], ["$\n"]),
+        ("str_contains", r"[$]$", ["x$", "x$\n"], ["x$\n"]),
+        # Without an end anchor a trailing newline is still allowed.
+        ("str_matches", "123", ["123", "123\n", "1234"], []),
+        ("str_contains", "bar", ["bar", "bar\n", "xbary"], []),
+        # In MULTILINE mode "$" matches before a line break, keep that.
+        ("str_matches", r"(?m)a$", ["a", "a\n", "a\nb"], []),
+        ("str_matches", r"(?m:a$)", ["a", "a\n"], []),
+        ("str_matches", re.compile(r"^a$", re.MULTILINE), ["a", "a\n"], []),
+        # ...unless MULTILINE is turned off again in a scoped group.
+        ("str_matches", r"(?-m:a$)", ["a", "a\n"], ["a\n"]),
+    ],
+)
+def test_str_regex_checks_dollar_is_strict_end_of_string(
+    check_name, pattern, values, expected_failures
+):
+    """ "$" in str_matches/str_contains rejects a trailing newline."""
+    df = pd.DataFrame({"s": pd.Series(values, dtype=object)})
+    schema = DataFrameSchema(
+        {"s": Column(str, getattr(Check, check_name)(pattern))}
+    )
+    try:
+        schema.validate(df, lazy=True)
+        failures = []
+    except (SchemaError, SchemaErrors) as err:
+        failures = err.failure_cases["failure_case"].tolist()
+    assert failures == expected_failures
