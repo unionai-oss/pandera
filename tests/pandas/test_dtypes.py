@@ -1218,6 +1218,121 @@ def test_python_std_list_dict_error():
             assert exc.failure_cases["failure_case"].iloc[1] == ["1.0", 2.0]
 
 
+def test_python_tuple_dtype_type_and_validation():
+    """PythonTuple should validate tuples rather than lists and coerce lists to tuples."""
+    tuple_dtype = pandas_engine.Engine.dtype(tuple)
+    assert tuple_dtype.type is tuple
+    assert str(tuple_dtype) == str(tuple)
+    assert tuple_dtype != pandas_engine.Engine.dtype(list)
+
+    schema = pa.DataFrameSchema({"col": pa.Column(tuple)})
+    validated = schema.validate(pd.DataFrame({"col": [(1, 2), ("a", "b")]}))
+    assert validated["col"].tolist() == [(1, 2), ("a", "b")]
+
+    with pytest.raises(pa.errors.SchemaError):
+        schema.validate(pd.DataFrame({"col": [[1, 2]]}))
+
+    coerce_schema = pa.DataFrameSchema({"col": pa.Column(tuple, coerce=True)})
+    coerced = coerce_schema.validate(pd.DataFrame({"col": [[1, 2], (3, 4)]}))
+    assert coerced["col"].tolist() == [(1, 2), (3, 4)]
+
+
+@pytest.mark.parametrize("null_value", [None, pd.NA, np.nan])
+@pytest.mark.parametrize("nullable", [True, False])
+@pytest.mark.parametrize("coerce", [False, True])
+def test_python_generic_dtypes_nullable_values(null_value, nullable, coerce):
+    """Python generic dtypes should accept None, pd.NA, and np.nan when nullable=True."""
+
+    class PointTD(TypedDict):
+        x: int
+
+    class PointNT(NamedTuple):
+        x: int
+
+    cases = [
+        (dict, {"a": 1}, "bad"),
+        (list, [1, 2], "bad"),
+        (tuple, (1, 2), "bad"),
+        (dict[str, int], {"a": 1}, {"a": "bad"}),
+        (list[int], [1, 2], ["bad"]),
+        (tuple[int, str], (1, "a"), ("bad", 1)),
+        (PointTD, {"x": 1}, {"x": "bad"}),
+        (PointNT, PointNT(1), ("bad",)),
+    ]
+
+    for dtype, valid, invalid in cases:
+        schema = pa.DataFrameSchema(
+            {"col": pa.Column(dtype, nullable=nullable)},
+            coerce=coerce,
+        )
+        df = pd.DataFrame({"col": [valid, null_value]})
+
+        if nullable:
+            validated = schema.validate(df)
+            assert validated["col"].iloc[0] == valid
+            assert pd.isna(validated["col"].iloc[1])
+        else:
+            with pytest.raises(pa.errors.SchemaError):
+                schema.validate(df)
+
+        with pytest.raises((pa.errors.SchemaError, pa.errors.SchemaErrors)):
+            schema.validate(pd.DataFrame({"col": [valid, invalid]}))
+
+
+def test_python_generic_dtypes_coerce_empty_all_null_and_namedtuple():
+    """Coercion should handle empty, all-null, missing, and NamedTuple columns."""
+
+    class PointTD(TypedDict):
+        x: int
+
+    class PointNT(NamedTuple):
+        x: int
+
+    # NamedTuple coercion should preserve NamedTuple instances
+    nt_schema = pa.DataFrameSchema({"col": pa.Column(PointNT, coerce=True)})
+    nt_out = nt_schema.validate(pd.DataFrame({"col": [("1",), PointNT(2)]}))
+    assert nt_out["col"].tolist() == [PointNT(1), PointNT(2)]
+    assert all(isinstance(v, PointNT) for v in nt_out["col"])
+
+    for dtype in (
+        dict,
+        list,
+        tuple,
+        dict[str, int],
+        list[int],
+        tuple[int, str],
+        PointTD,
+        PointNT,
+    ):
+        schema = pa.DataFrameSchema(
+            {"k": pa.Column(int), "col": pa.Column(dtype, nullable=True)},
+            coerce=True,
+            add_missing_columns=True,
+        )
+        for df in (
+            pd.DataFrame({"k": [1], "col": [None]}),
+            pd.DataFrame({"k": [1], "col": [np.nan]}),
+            pd.DataFrame({"k": [1]}),
+            pd.DataFrame({"k": pd.Series([], dtype=int), "col": []}),
+        ):
+            out = schema.validate(df)
+            assert out["col"].dtype == object
+
+
+def test_python_generic_dtype_equality():
+    """Equal PythonGenericType instances should compare equal."""
+    assert pandas_engine.Engine.dtype(dict) == pandas_engine.Engine.dtype(dict)
+    assert pandas_engine.Engine.dtype(
+        dict[str, int]
+    ) == pandas_engine.Engine.dtype(dict[str, int])
+    assert pandas_engine.Engine.dtype(
+        list[float]
+    ) == pandas_engine.Engine.dtype(list[float])
+    assert pandas_engine.Engine.dtype(
+        tuple[int, str]
+    ) == pandas_engine.Engine.dtype(tuple[int, str])
+
+
 def test_direct_pyarrow_engine_import_registers_pyarrow_dtypes():
     """Test direct pyarrow engine import without leaking registry mutation."""
     import copy
