@@ -11,6 +11,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Union
 
+import numpy as np
 import pandas as pd
 
 import pandera.errors
@@ -50,44 +51,121 @@ _DATETIME_COMPARISON_CHECKS = frozenset(
 )
 
 
+def _serialize_stat_value(
+    stat, dtype=None, check_name=None, *, is_default=False
+):
+    """Serialize a check statistic or component default.
+
+    Values that json/yaml cannot represent natively -- datetimes, dates,
+    timedeltas, and numpy scalars -- are converted to strings, ints, or
+    native Python scalars. Lists and tuples (e.g. the ``allowed_values``
+    of an ``isin`` check) are handled element-wise.
+    """
+    # Handle enum types by converting them to a list of values
+    if isinstance(stat, type) and issubclass(stat, enum.Enum):
+        return [
+            _serialize_stat_value(
+                e.value, dtype, check_name, is_default=is_default
+            )
+            for e in stat
+        ]
+
+    # sets (e.g. the ``unique_values_eq`` statistic) are not json/yaml
+    # serializable, so store them as a list, sorted when possible to
+    # keep the output deterministic.
+    if isinstance(stat, (set, frozenset)):
+        try:
+            stat = sorted(stat)
+        except TypeError:
+            stat = list(stat)
+
+    if isinstance(stat, (list, tuple)):
+        return [
+            _serialize_stat_value(
+                value, dtype, check_name, is_default=is_default
+            )
+            for value in stat
+        ]
+
+    if isinstance(stat, np.datetime64):
+        stat = pd.Timestamp(stat)
+    elif isinstance(stat, np.timedelta64):
+        stat = pd.Timedelta(stat)
+    elif isinstance(stat, np.generic):
+        stat = stat.item()
+
+    # Custom checks may have string statistics resembling timestamps, so
+    # preserve their legacy encoding and decoding behavior: only convert
+    # temporal values when the component dtype is temporal, or when the
+    # value itself is temporal (component defaults carry no check name).
+    if isinstance(stat, datetime.datetime):
+        if is_default or isinstance(dtype, pandas_engine.DateTime):
+            return stat.isoformat(sep=" ")
+        if pandas_engine.Engine.dtype(dtypes.DateTime).check(dtype):
+            return stat.strftime(DATETIME_FORMAT)
+    elif isinstance(stat, datetime.date):
+        if is_default or isinstance(
+            dtype, (pandas_engine.Date, pandas_engine.DateTime)
+        ):
+            return stat.isoformat()
+    elif isinstance(stat, datetime.timedelta):
+        if is_default or pandas_engine.Engine.dtype(dtypes.Timedelta).check(
+            dtype
+        ):
+            # serialize into an int in nanoseconds
+            return pd.Timedelta(stat).value
+
+    return stat
+
+
+def _deserialize_stat_value(stat, dtype=None, check_name=None):
+    """Inverse of :func:`_serialize_stat_value` for temporal values."""
+    if isinstance(stat, list):
+        return [
+            _deserialize_stat_value(value, dtype, check_name) for value in stat
+        ]
+
+    try:
+        if isinstance(dtype, pandas_engine.DateTime) and isinstance(
+            stat, datetime.datetime
+        ):
+            # Native datetimes from older yaml files.
+            return pd.Timestamp(stat)
+        if isinstance(dtype, pandas_engine.Date) and isinstance(
+            stat, datetime.datetime
+        ):
+            return stat.date()
+        if isinstance(dtype, pandas_engine.DateTime) and isinstance(stat, str):
+            if (
+                check_name is not None
+                and check_name not in _DATETIME_COMPARISON_CHECKS
+            ):
+                # Legacy encoding for non-comparison checks.
+                try:
+                    return pd.to_datetime(stat, format=DATETIME_FORMAT)
+                except (TypeError, ValueError):
+                    pass
+            return pd.to_datetime(stat, format="ISO8601")
+        if isinstance(dtype, pandas_engine.Date) and isinstance(stat, str):
+            return datetime.date.fromisoformat(stat)
+        if pandas_engine.Engine.dtype(dtypes.Timedelta).check(dtype):
+            if isinstance(stat, (int, float)) and not isinstance(stat, bool):
+                # serialized as an int in nanoseconds
+                return pd.to_timedelta(stat, unit="ns")
+            if isinstance(stat, str):
+                return pd.to_timedelta(stat)
+    except (TypeError, ValueError):
+        return stat
+    return stat
+
+
 def _serialize_check_stats(check_stats, dtype=None):
     """Serialize check statistics into json/yaml-compatible format."""
 
     def handle_stat_dtype(stat):
-        # Handle enum types by converting them to a list of values
-        if isinstance(stat, type) and issubclass(stat, enum.Enum):
-            return [e.value for e in stat]
-
-        # sets (e.g. the ``unique_values_eq`` statistic) are not json/yaml
-        # serializable, so store them as a list, sorted when possible to
-        # keep the output deterministic.
-        if isinstance(stat, (set, frozenset)):
-            try:
-                return sorted(stat)
-            except TypeError:
-                return list(stat)
-
-        # Custom checks may have string statistics resembling timestamps, so
-        # preserve their legacy encoding and decoding behavior.
-        if (
-            check_options.get("check_name") in _DATETIME_COMPARISON_CHECKS
-            and isinstance(dtype, pandas_engine.DateTime)
-            and isinstance(stat, datetime.datetime)
-        ):
-            return stat.isoformat(sep=" ")
-
-        if pandas_engine.Engine.dtype(dtypes.DateTime).check(
-            dtype
-        ) and hasattr(stat, "strftime"):
-            # try serializing stat as a string if it's datetime-like,
-            # otherwise return original value
-            return stat.strftime(DATETIME_FORMAT)
-        elif pandas_engine.Engine.dtype(dtypes.Timedelta).check(dtype):
-            # try serializing stat into an int in nanoseconds if it's
-            # timedelta-like, otherwise return original value
-            return getattr(stat, "value", stat)
-
-        return stat
+        return _serialize_stat_value(
+            stat, dtype, check_options.get("check_name")
+        )
 
     # Extract check options if they exist
     check_options = (
@@ -153,6 +231,18 @@ def _serialize_component_stats(component_stats):
 
     description = component_stats.get("description")
     title = component_stats.get("title")
+
+    # Temporal and numpy-scalar defaults are not json/yaml serializable;
+    # encode them the same way as check statistics.
+    if component_stats.get("default") is not None:
+        component_stats = {
+            **component_stats,
+            "default": _serialize_stat_value(
+                component_stats["default"],
+                component_stats.get("dtype"),
+                is_default=True,
+            ),
+        }
 
     return {
         "title": title,
@@ -302,24 +392,7 @@ def _deserialize_check_stats(check, serialized_check_stats, dtype=None):
     """Deserialize check statistics and reconstruct check with options."""
 
     def handle_stat_dtype(stat):
-        try:
-            if (
-                options.get("check_name") in _DATETIME_COMPARISON_CHECKS
-                and isinstance(dtype, pandas_engine.DateTime)
-                and isinstance(stat, str)
-            ):
-                try:
-                    return pd.to_datetime(stat, format="ISO8601")
-                except (TypeError, ValueError):
-                    pass
-            if pandas_engine.Engine.dtype(dtypes.DateTime).check(dtype):
-                return pd.to_datetime(stat, format=DATETIME_FORMAT)
-            elif pandas_engine.Engine.dtype(dtypes.Timedelta).check(dtype):
-                # serialize to int in nanoseconds
-                return pd.to_timedelta(stat, unit="ns")
-        except (TypeError, ValueError):
-            return stat
-        return stat
+        return _deserialize_stat_value(stat, dtype, options.get("check_name"))
 
     # Extract options if they exist
     options = {}
@@ -402,6 +475,16 @@ def _deserialize_component_stats(serialized_component_stats):
             )
             for check in checks
         ]
+
+    # Temporal defaults are serialized as strings/ints (see
+    # ``_serialize_component_stats``); restore them based on the dtype.
+    # Values already in native form (e.g. datetimes parsed by the yaml
+    # loader from older files) pass through unchanged.
+    if serialized_component_stats.get("default") is not None:
+        serialized_component_stats["default"] = _deserialize_stat_value(
+            serialized_component_stats["default"], dtype
+        )
+
     return {
         "title": title,
         "description": description,
