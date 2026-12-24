@@ -2485,6 +2485,15 @@ def test_invalid_keys(schema_simple: DataFrameSchema) -> None:
         schema_simple.reset_index()
 
 
+@pytest.mark.parametrize("name", ["", None, 0, False])
+def test_bulk_updates_reject_falsy_names(name: Any) -> None:
+    schema = DataFrameSchema({"qty": Column(int)}, index=Index(int, name="id"))
+    with pytest.raises(errors.SchemaInitError, match="cannot update 'name'"):
+        schema.update_columns({"qty": {"name": name}})
+    with pytest.raises(errors.SchemaInitError, match="cannot update 'name'"):
+        schema.update_indexes({"id": {"name": name}})
+
+
 def test_update_columns(schema_simple: DataFrameSchema) -> None:
     """Catch-all test for update columns functionality"""
 
