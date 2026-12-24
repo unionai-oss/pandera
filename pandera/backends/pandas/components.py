@@ -616,6 +616,10 @@ class MultiIndexBackend(PandasSchemaBackend):
         :param index_schema: The schema for this level
         :returns: True if optimization can be applied to this level
         """
+        # The unique values of a level never contain duplicates, so a level
+        # with unique=True has to be validated on all of its values.
+        if index_schema.unique:
+            return False
         # Check whether all checks are determined by unique values
         # Note that if there are no checks all([]) returns True
         return all(
