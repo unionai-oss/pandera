@@ -129,6 +129,37 @@ def test_infer_series_schema(series: pd.Series) -> None:
     assert isinstance(schema_with_new_checks.validate(series), pd.Series)
 
 
+@pytest.mark.parametrize("dtype", ["complex64", "complex128"])
+def test_infer_schema_complex_series(dtype: str) -> None:
+    series = pd.Series([1 - 2j, 2 + 4j], dtype=dtype, name="signal")
+    schema = infer_schema(series)
+
+    pd.testing.assert_series_equal(schema.validate(series), series)
+    assert not schema.checks
+
+
+def test_infer_schema_nullable_complex_column() -> None:
+    frame = pd.DataFrame({"signal": [1j, None, 2j], "count": [1, 2, 3]})
+    schema = infer_schema(frame)
+
+    pd.testing.assert_frame_equal(schema.validate(frame), frame)
+    assert schema.columns["signal"].nullable
+    with pytest.raises(SchemaError, match="less_than_or_equal_to"):
+        schema.validate(frame.assign(count=[1, 2, 4]))
+
+
+@pytest.mark.filterwarnings("error:Casting complex values to real")
+def test_infer_schema_real_valued_complex_series() -> None:
+    series = pd.Series([1, None, 3], dtype="complex128")
+    schema = infer_schema(series)
+
+    pd.testing.assert_series_equal(schema.validate(series), series)
+    with pytest.raises(SchemaError, match="greater_than_or_equal_to"):
+        schema.validate(pd.Series([0j]))
+    with pytest.raises(SchemaError, match="less_than_or_equal_to"):
+        schema.validate(pd.Series([4 + 0j]))
+
+
 @pytest.mark.parametrize("dtype", ["int64", "uint64", "Int64", "UInt64"])
 def test_infer_series_schema_preserves_large_integer_bounds(
     dtype: str,
