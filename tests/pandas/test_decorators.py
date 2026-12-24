@@ -380,6 +380,82 @@ def test_check_input_on_method_with_keyword_arg():
     pd.testing.assert_frame_equal(example.method(df, other="foo"), df)
 
 
+def test_check_input_on_method_with_omitted_default():
+    """Test that the dataframe is found when a method is called without some
+    of its optional arguments."""
+    schema = DataFrameSchema({"col": Column(Int)})
+
+    class Example:
+        # pylint: disable=missing-function-docstring,no-self-use
+        @check_input(schema, "df")
+        def one_default(self, df, factor=2):
+            return df, factor
+
+        @check_io(df=schema)
+        def two_defaults(self, df, factor=2, verbose=False):
+            return df, factor, verbose
+
+        @classmethod
+        @check_io(df=schema)
+        def class_method(cls, df, factor=2):
+            return df, factor
+
+    df = pd.DataFrame({"col": [1]})
+    example = Example()
+    for method, args, kwargs, expected in [
+        (example.one_default, (), {}, (2,)),
+        (example.one_default, (3,), {}, (3,)),
+        (example.two_defaults, (), {}, (2, False)),
+        (example.two_defaults, (3,), {}, (3, False)),
+        (example.two_defaults, (), {"verbose": True}, (2, True)),
+        (Example.class_method, (), {}, (2,)),
+    ]:
+        out, *rest = method(df, *args, **kwargs)
+        pd.testing.assert_frame_equal(out, df)
+        assert tuple(rest) == expected
+
+        with pytest.raises(errors.SchemaError):
+            method(pd.DataFrame({"col": ["a"]}), *args, **kwargs)
+
+
+@pytest.mark.parametrize("obj_getter", ["df", 0])
+def test_check_input_on_bound_method(obj_getter):
+    """Test that a decorated method can be decorated again once bound."""
+    schema = DataFrameSchema({"col": Column(Int)})
+
+    class Example:
+        # pylint: disable=missing-function-docstring,no-self-use
+        @check_input(schema, "df")
+        def method(self, df, factor=2):
+            return df, factor
+
+    df = pd.DataFrame({"col": [1]})
+    fn = check_input(schema, obj_getter)(Example().method)
+    for args, expected in [((), 2), ((3,), 3)]:
+        out, factor = fn(df, *args)
+        pd.testing.assert_frame_equal(out, df)
+        assert factor == expected
+
+
+def test_check_input_by_name_keeps_star_args():
+    """Test that ``*args`` reach the function unpacked when the dataframe is
+    selected by name."""
+    schema = DataFrameSchema({"col": Column(Int)})
+
+    @check_input(schema, "df")
+    def with_check_input(df, *columns):
+        return columns
+
+    @check_io(df=schema)
+    def with_check_io(df, *columns):
+        return columns
+
+    df = pd.DataFrame({"col": [1]})
+    for fn in (with_check_input, with_check_io):
+        assert fn(df) == ()
+        assert fn(df, "a", "b") == ("a", "b")
+
+
 def test_check_io() -> None:
     # pylint: disable=too-many-locals
     """Test that check_io correctly validates/invalidates data."""
