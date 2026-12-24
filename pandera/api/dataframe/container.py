@@ -725,13 +725,10 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
 
         new_columns: dict[str, ComponentSchema] = {}
         for col in new_schema.columns:
-            # check
-            if update_dict.get(col):
-                if update_dict[col].get("name"):
-                    raise errors.SchemaInitError(
-                        "cannot update 'name' \
-                                             property of the column."
-                    )
+            if col in update_dict and "name" in update_dict[col]:
+                raise errors.SchemaInitError(
+                    "cannot update 'name' property of the column."
+                )
             original_properties = new_schema.columns[col].properties
             if update_dict.get(col):
                 new_properties = copy.deepcopy(original_properties)
