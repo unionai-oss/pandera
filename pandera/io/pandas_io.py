@@ -52,7 +52,7 @@ _DATETIME_COMPARISON_CHECKS = frozenset(
 
 
 def _serialize_stat_value(
-    stat, dtype=None, check_name=None, *, is_default=False
+    stat, dtype=None, check_name=None, *, is_default=False, _in_list=False
 ):
     """Serialize a check statistic or component default.
 
@@ -65,7 +65,11 @@ def _serialize_stat_value(
     if isinstance(stat, type) and issubclass(stat, enum.Enum):
         return [
             _serialize_stat_value(
-                e.value, dtype, check_name, is_default=is_default
+                e.value,
+                dtype,
+                check_name,
+                is_default=is_default,
+                _in_list=True,
             )
             for e in stat
         ]
@@ -82,7 +86,11 @@ def _serialize_stat_value(
     if isinstance(stat, (list, tuple)):
         return [
             _serialize_stat_value(
-                value, dtype, check_name, is_default=is_default
+                value,
+                dtype,
+                check_name,
+                is_default=is_default,
+                _in_list=True,
             )
             for value in stat
         ]
@@ -95,18 +103,25 @@ def _serialize_stat_value(
         stat = stat.item()
 
     # Custom checks may have string statistics resembling timestamps, so
-    # preserve their legacy encoding and decoding behavior: only convert
-    # temporal values when the component dtype is temporal, or when the
-    # value itself is temporal (component defaults carry no check name).
+    # preserve their legacy encoding and decoding behavior: scalar
+    # statistics of non-comparison checks on datetime columns keep the
+    # legacy ``DATETIME_FORMAT`` (second-precision) encoding, while
+    # component defaults, comparison-check bounds, and list elements
+    # (e.g. ``isin``/``notin`` values) use full ISO format.
     if isinstance(stat, datetime.datetime):
-        if is_default or isinstance(dtype, pandas_engine.DateTime):
+        if (
+            is_default
+            or _in_list
+            or (
+                check_name in _DATETIME_COMPARISON_CHECKS
+                and isinstance(dtype, pandas_engine.DateTime)
+            )
+        ):
             return stat.isoformat(sep=" ")
         if pandas_engine.Engine.dtype(dtypes.DateTime).check(dtype):
             return stat.strftime(DATETIME_FORMAT)
     elif isinstance(stat, datetime.date):
-        if is_default or isinstance(
-            dtype, (pandas_engine.Date, pandas_engine.DateTime)
-        ):
+        if is_default or _in_list:
             return stat.isoformat()
     elif isinstance(stat, datetime.timedelta):
         if is_default or pandas_engine.Engine.dtype(dtypes.Timedelta).check(
@@ -118,11 +133,20 @@ def _serialize_stat_value(
     return stat
 
 
-def _deserialize_stat_value(stat, dtype=None, check_name=None):
+def _deserialize_stat_value(
+    stat, dtype=None, check_name=None, *, is_default=False, _in_list=False
+):
     """Inverse of :func:`_serialize_stat_value` for temporal values."""
     if isinstance(stat, list):
         return [
-            _deserialize_stat_value(value, dtype, check_name) for value in stat
+            _deserialize_stat_value(
+                value,
+                dtype,
+                check_name,
+                is_default=is_default,
+                _in_list=True,
+            )
+            for value in stat
         ]
 
     try:
@@ -137,22 +161,26 @@ def _deserialize_stat_value(stat, dtype=None, check_name=None):
             return stat.date()
         if isinstance(dtype, pandas_engine.DateTime) and isinstance(stat, str):
             if (
-                check_name is not None
-                and check_name not in _DATETIME_COMPARISON_CHECKS
+                is_default
+                or _in_list
+                or check_name in _DATETIME_COMPARISON_CHECKS
             ):
-                # Legacy encoding for non-comparison checks.
-                try:
-                    return pd.to_datetime(stat, format=DATETIME_FORMAT)
-                except (TypeError, ValueError):
-                    pass
-            return pd.to_datetime(stat, format="ISO8601")
-        if isinstance(dtype, pandas_engine.Date) and isinstance(stat, str):
+                return pd.to_datetime(stat, format="ISO8601")
+            # Legacy encoding for scalar statistics of non-comparison
+            # (e.g. custom) checks: only the exact legacy format is a
+            # timestamp; date-looking strings keep their original type.
+            return pd.to_datetime(stat, format=DATETIME_FORMAT)
+        if (
+            isinstance(dtype, pandas_engine.Date)
+            and isinstance(stat, str)
+            and (is_default or _in_list)
+        ):
             return datetime.date.fromisoformat(stat)
         if pandas_engine.Engine.dtype(dtypes.Timedelta).check(dtype):
             if isinstance(stat, (int, float)) and not isinstance(stat, bool):
                 # serialized as an int in nanoseconds
                 return pd.to_timedelta(stat, unit="ns")
-            if isinstance(stat, str):
+            if isinstance(stat, str) and (is_default or _in_list):
                 return pd.to_timedelta(stat)
     except (TypeError, ValueError):
         return stat
@@ -482,7 +510,7 @@ def _deserialize_component_stats(serialized_component_stats):
     # loader from older files) pass through unchanged.
     if serialized_component_stats.get("default") is not None:
         serialized_component_stats["default"] = _deserialize_stat_value(
-            serialized_component_stats["default"], dtype
+            serialized_component_stats["default"], dtype, is_default=True
         )
 
     return {
