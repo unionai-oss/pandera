@@ -837,6 +837,20 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
             for col_name, col_attrs in new_schema.columns.items()
         }
 
+        # Check normalizes string groupers to lists. A shared check must
+        # only be remapped once, especially when two columns swap names.
+        seen_checks: set[int] = set()
+        for component in (new_schema, *new_columns.values()):
+            for check in component.checks:
+                if (
+                    isinstance(check.groupby, list)
+                    and id(check) not in seen_checks
+                ):
+                    seen_checks.add(id(check))
+                    check.groupby = [
+                        rename_dict.get(key, key) for key in check.groupby
+                    ]
+
         new_schema.columns = new_columns
         return cast(Self, new_schema)
 
