@@ -321,8 +321,8 @@ class PandasCheckBackend(BaseCheckBackend):
             # indicating which column and value failed in that row.
             failure_cases = (
                 failure_cases.set_index("column")
-                .groupby("index")
-                .agg(lambda df: df.to_dict())
+                .groupby("index", dropna=False)
+                .agg(pd.Series.to_dict)
             )
         else:
             failure_cases = pd.DataFrame(columns=["index", "failure_case"])
