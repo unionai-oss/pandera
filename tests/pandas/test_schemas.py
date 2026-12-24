@@ -1640,6 +1640,59 @@ def test_rename_columns() -> None:
     schema_original.rename_columns(rename_dict)
 
 
+def test_rename_columns_preserves_grouped_column_check() -> None:
+    schema = DataFrameSchema(
+        {
+            "team": Column(str),
+            "shift": Column(str),
+            "rate": Column(
+                int,
+                Check(
+                    lambda groups: all(
+                        s.nunique() == 1 for s in groups.values()
+                    ),
+                    groupby="team",
+                ),
+            ),
+        }
+    )
+    # Rates agree within shifts but differ within the same team.
+    frame = pd.DataFrame(
+        {"team": ["a", "a"], "shift": ["day", "night"], "rate": [1, 2]}
+    )
+    swap = {"team": "shift", "shift": "team"}
+    renamed = schema.rename_columns(swap)
+    assert renamed.columns["rate"].checks[0].groupby == ["shift"]
+    with pytest.raises(errors.SchemaError):
+        renamed.validate(frame.rename(columns=swap))
+    assert schema.columns["rate"].checks[0].groupby == ["team"]
+
+
+def test_rename_columns_preserves_grouped_dataframe_check() -> None:
+    schema = DataFrameSchema(
+        {"team": Column(str), "shift": Column(str)},
+        checks=Check(
+            lambda groups: ("team", "day") in groups,
+            groupby=["team", "shift"],
+            groups=[("team", "day")],
+        ),
+    )
+    renamed = schema.rename_columns({"team": "department"})
+    frame = pd.DataFrame({"department": ["team"], "shift": ["day"]})
+    pd.testing.assert_frame_equal(renamed.validate(frame), frame)
+    assert schema.checks[0].groupby == ["team", "shift"]
+
+
+def test_rename_columns_remaps_shared_check_once() -> None:
+    check = Check(lambda groups: True, groupby="a")
+    schema = DataFrameSchema(
+        {"a": Column(int), "b": Column(int)}, checks=[check, check]
+    )
+    renamed = schema.rename_columns({"a": "b", "b": "a"})
+    assert renamed.checks[0].groupby == ["b"]
+    assert renamed.checks[1].groupby == ["b"]
+
+
 @pytest.mark.parametrize(
     "select_columns, schema, expected_order",
     [
