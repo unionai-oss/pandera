@@ -1374,6 +1374,93 @@ def test_yaml_roundtrip_without_index_extras_is_unchanged():
     SKIP_YAML_TESTS,
     reason="pyyaml >= 5.1.0 required",
 )
+@pytest.mark.parametrize("fmt", ["yaml", "json"])
+@pytest.mark.parametrize(
+    "schema",
+    [
+        pandera.DataFrameSchema(
+            {
+                "a": pandera.Column(
+                    "datetime64[ns]",
+                    default=pd.Timestamp("2024-01-01"),
+                    nullable=True,
+                )
+            }
+        ),
+        pandera.DataFrameSchema(
+            {
+                "a": pandera.Column(
+                    "timedelta64[ns]",
+                    default=pd.Timedelta(days=1),
+                    nullable=True,
+                )
+            }
+        ),
+        pandera.DataFrameSchema(
+            {
+                "a": pandera.Column(
+                    dt.date,
+                    default=dt.date(2024, 1, 1),
+                    nullable=True,
+                )
+            }
+        ),
+        pandera.DataFrameSchema(
+            {
+                "a": pandera.Column(
+                    "datetime64[ns]",
+                    pandera.Check.isin(
+                        [
+                            pd.Timestamp("2024-01-01"),
+                            pd.Timestamp("2024-02-01"),
+                        ]
+                    ),
+                )
+            }
+        ),
+        pandera.DataFrameSchema(
+            {
+                "a": pandera.Column(
+                    "timedelta64[ns]",
+                    pandera.Check.isin([pd.Timedelta(days=1)]),
+                )
+            }
+        ),
+        pandera.DataFrameSchema(
+            {"a": pandera.Column(int, default=np.int64(5), nullable=True)}
+        ),
+        pandera.DataFrameSchema(
+            {
+                "a": pandera.Column(
+                    int, pandera.Check.isin([np.int64(1), np.int64(2)])
+                )
+            }
+        ),
+    ],
+)
+def test_roundtrip_temporal_and_numpy_values(fmt, schema):
+    """Temporal/numpy defaults and check values must round-trip.
+
+    ``Timestamp``/``Timedelta``/``date`` defaults and ``isin`` lists of
+    timestamps used to raise ``RepresenterError`` (yaml) or ``TypeError``
+    (json) because only scalar comparison-check statistics were converted
+    to serializable forms; numpy scalar defaults/statistics crashed too.
+    """
+    serialized = getattr(io, f"to_{fmt}")(schema)
+    restored = getattr(io, f"from_{fmt}")(serialized)
+
+    original_column = schema.columns["a"]
+    restored_column = restored.columns["a"]
+    assert restored_column.default == original_column.default
+    assert [check.statistics for check in restored_column.checks] == [
+        check.statistics for check in original_column.checks
+    ]
+
+
+@pytest.mark.skipif(
+    SKIP_YAML_TESTS,
+    reason="pyyaml >= 5.1.0 required",
+)
 def test_to_yaml():
     """Test that to_yaml writes to yaml string."""
     schema = _create_schema()
