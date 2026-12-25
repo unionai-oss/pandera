@@ -161,7 +161,14 @@ class PolarsSchemaBackend(BaseSchemaBackend):
                 raise NotImplementedError
 
             if isinstance(err.failure_cases, pl.DataFrame):
-                failure_cases_df = err.failure_cases
+                # Bytes can't be JSON-encoded or, unless they are valid UTF-8, cast
+                # to a string. Decode them, writing any invalid bytes as \xNN.
+                failure_cases_df = err.failure_cases.with_columns(
+                    pl.col(pl.Binary).map_elements(
+                        lambda x: x.decode(errors="backslashreplace"),
+                        return_dtype=pl.String,
+                    )
+                )
 
                 # get row number of the failure cases
                 assert err.check_output is not None
@@ -170,17 +177,17 @@ class PolarsSchemaBackend(BaseSchemaBackend):
                 index = _index_lf.filter(pl.col(CHECK_OUTPUT_KEY).eq(False))[
                     "index"
                 ]
-                if len(err.failure_cases.columns) > 1:
+                if len(failure_cases_df.columns) > 1:
                     # for boolean dataframe check results, reduce failure cases
                     # to a struct column
-                    failure_cases_df = err.failure_cases.with_columns(
+                    failure_cases_df = failure_cases_df.with_columns(
                         failure_case=pl.Series(
-                            err.failure_cases.rows(named=True)
+                            failure_cases_df.rows(named=True)
                         )
                     ).select(pl.col.failure_case.struct.json_encode())
                 else:
-                    failure_cases_df = err.failure_cases.rename(
-                        {err.failure_cases.columns[0]: "failure_case"}
+                    failure_cases_df = failure_cases_df.rename(
+                        {failure_cases_df.columns[0]: "failure_case"}
                     )
 
                 # Nested dtypes (List, Array, Struct, and arbitrary
