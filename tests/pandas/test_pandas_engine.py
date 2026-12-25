@@ -217,6 +217,148 @@ def test_pandas_masked_nullable_coerce_value_nat_raises(dtype_alias, value):
         dtype.coerce_value(value)
 
 
+MASKED_INTEGER_ALIASES = [
+    "Int8",
+    "Int16",
+    "Int32",
+    "Int64",
+    "UInt8",
+    "UInt16",
+    "UInt32",
+    "UInt64",
+]
+
+
+@pytest.mark.parametrize("dtype_alias", MASKED_INTEGER_ALIASES)
+@given(data=st.data())
+def test_pandas_masked_integer_coerce_mixed(dtype_alias, data):
+    """Test nullable integers coerce any mix of strings, numbers and nulls."""
+    dtype = pandas_engine.Engine.dtype(dtype_alias)
+    info = np.iinfo(dtype.type.numpy_dtype)
+    integers = st.integers(int(info.min), int(info.max))
+    expected = data.draw(st.lists(st.none() | integers, max_size=10))
+    values = [
+        x if x is None or data.draw(st.booleans()) else str(x)
+        for x in expected
+    ]
+
+    coerced = dtype.try_coerce(pd.Series(values, dtype=object))
+    pd.testing.assert_series_equal(
+        coerced, pd.Series(expected, dtype=dtype_alias)
+    )
+
+
+@pytest.mark.parametrize("dtype_alias", MASKED_INTEGER_ALIASES)
+@pytest.mark.parametrize(
+    "values, failure_cases",
+    [
+        (["a", 1], ["a"]),
+        (["1.5", 1], ["1.5"]),
+        (["", 1, None], [""]),
+        ([2**70, "1"], [2**70]),
+        ([str(2**70), 1], [str(2**70)]),
+        # the lossy number is not reported as a failure case, which is also
+        # what happens when the data contains no strings
+        ([1.5, "1"], None),
+        ([1.5, 1], None),
+    ],
+)
+def test_pandas_masked_integer_coerce_mixed_invalid(
+    dtype_alias, values, failure_cases
+):
+    """Test invalid values are still rejected when strings are mixed in."""
+    dtype = pandas_engine.Engine.dtype(dtype_alias)
+    with pytest.raises(ParserError) as exc_info:
+        dtype.try_coerce(pd.Series(values, dtype=object))
+    if failure_cases is None:
+        assert exc_info.value.failure_cases is None
+    else:
+        assert (
+            exc_info.value.failure_cases["failure_case"].tolist()
+            == failure_cases
+        )
+
+
+@pytest.mark.parametrize("dtype_alias", MASKED_INTEGER_ALIASES)
+@pytest.mark.parametrize("bound, offset", [("min", -1), ("max", 1)])
+def test_pandas_masked_integer_coerce_mixed_out_of_bounds(
+    dtype_alias, bound, offset
+):
+    """Test out-of-bounds strings are rejected instead of wrapping around."""
+    dtype = pandas_engine.Engine.dtype(dtype_alias)
+    limit = int(getattr(np.iinfo(dtype.type.numpy_dtype), bound))
+    with pytest.raises(ParserError):
+        dtype.try_coerce(pd.Series([1, str(limit + offset)], dtype=object))
+
+
+def test_pandas_masked_integer_coerce_mixed_containers():
+    """Test mixed coercion keeps the labels and metadata of the container."""
+    dtype = pandas_engine.Engine.dtype("Int64")
+
+    series = pd.Series([1, "2", None], index=[5, 5, 6], name="x", dtype=object)
+    series.attrs["unit"] = "m"
+    coerced = dtype.coerce(series)
+    pd.testing.assert_series_equal(
+        coerced,
+        pd.Series([1, 2, None], index=[5, 5, 6], name="x", dtype="Int64"),
+    )
+    assert coerced.attrs == {"unit": "m"}
+    assert series.tolist() == [1, "2", None]
+
+    pd.testing.assert_index_equal(
+        dtype.coerce(pd.Index([2**53 + 1, "2", None], name="x", dtype=object)),
+        pd.Index([2**53 + 1, 2, None], name="x", dtype="Int64"),
+    )
+
+    pd.testing.assert_frame_equal(
+        dtype.coerce(
+            pd.DataFrame({"a": [2**53 + 1, "2", None], "b": [1, 2, 3]})
+        ),
+        pd.DataFrame(
+            {"a": [2**53 + 1, 2, None], "b": [1, 2, 3]}, dtype="Int64"
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        pd.Series(pd.to_datetime(["2020-01-01", None])),
+        pd.Series(pd.to_datetime([])),
+        pd.DataFrame({"a": pd.to_datetime([])}),
+        pd.MultiIndex.from_tuples([(1, "1")]),
+        np.array([1, "1"], dtype=object),
+    ],
+    ids=[
+        "datetime",
+        "empty_series",
+        "empty_dataframe",
+        "multiindex",
+        "ndarray",
+    ],
+)
+def test_pandas_masked_integer_coerce_unsupported(data):
+    """Test data that is not a mix of strings and numbers is rejected."""
+    with pytest.raises(TypeError):
+        pandas_engine.Engine.dtype("Int64").coerce(data)
+
+
+@pytest.mark.parametrize("values", [[1, "1"], [1, "1", None]])
+def test_dataframe_model_coerce_mixed_nullable_integer(values):
+    """Test a nullable integer field coerces a column of mixed types."""
+
+    class Model(DataFrameModel):
+        col: pa.typing.Series[pd.Int64Dtype] = Field(
+            nullable=True, coerce=True
+        )
+
+    validated = Model.validate(pd.DataFrame({"col": values}))
+    expected = pd.DataFrame(
+        {"col": [None if x is None else 1 for x in values]}, dtype="Int64"
+    )
+    pd.testing.assert_frame_equal(validated, expected)
+
+
 @hypothesis.settings(max_examples=1000)
 @pytest.mark.parametrize("timezone_aware", [True, False])
 @given(
