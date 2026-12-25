@@ -121,10 +121,13 @@ class DataFrameSchemaBackend(IbisSchemaBackend):
 
         if error_handler.collected_errors:
             if getattr(schema, "drop_invalid_rows", False):
-                # if the failure cases are a string, it means the error is
-                # a schema-level error, which can't be fixed by dropping rows.
+                # Schema-level errors (e.g., missing/extra columns or wrong
+                # dtypes) lack per-row boolean check_output and cannot be
+                # resolved by dropping rows.
                 if any(
-                    isinstance(err.failure_cases, str)
+                    err.check_output is None
+                    or err.failure_cases is None
+                    or isinstance(err.failure_cases, (str, list))
                     for err in error_handler.schema_errors
                 ):
                     raise SchemaErrors(
