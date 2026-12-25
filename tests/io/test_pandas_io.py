@@ -2186,6 +2186,24 @@ def test_to_script_dataframe_level_checks():
         schema.validate(pd.DataFrame({"a": [-1]}))
 
 
+def test_to_script_drop_invalid_rows():
+    """Test that a schema with drop_invalid_rows writes a script that runs."""
+    schema = pandera.DataFrameSchema(
+        {"a": pandera.Column(int)},
+        drop_invalid_rows=True,
+    )
+
+    script = io.to_script(schema)
+    assert script.count("drop_invalid_rows=True") == 1
+
+    namespace: dict = {}
+    exec(script, namespace)  # pylint: disable=exec-used
+    restored = namespace["schema"]
+
+    assert restored == schema
+    assert restored.drop_invalid_rows is True
+
+
 def test_to_script_lambda_check():
     """Test writing DataFrameSchema to a script with lambda check."""
     schema1 = pandera.DataFrameSchema(
