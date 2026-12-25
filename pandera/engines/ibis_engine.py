@@ -16,6 +16,7 @@ from ibis.common.temporal import IntervalUnit
 from pandera import dtypes
 from pandera.dtypes import immutable
 from pandera.engines import engine, numpy_engine
+from pandera.engines.semantic import register_semantic_dtypes
 
 IbisObject = Union[ibis.Column, ibis.Table]
 
@@ -35,7 +36,8 @@ class DataType(dtypes.DataType):
             f"'{dtype_cls}' support is not guaranteed.\n"
             + "Usage Tip: Consider writing a custom "
             + "pandera.dtypes.DataType or opening an issue at "
-            + "https://github.com/pandera-dev/pandera"
+            + "https://github.com/pandera-dev/pandera",
+            stacklevel=2,
         )
 
     def __post_init__(self):
@@ -373,6 +375,10 @@ class String(DataType, dtypes.String):
     """Semantic representation of a :class:`dt.String`."""
 
     type = dt.string
+
+
+# Semantic string types (``pandera.dtypes.Name``, ``ZipCode``, ...).
+globals().update(register_semantic_dtypes(Engine, String, __name__))
 
 
 @Engine.register_dtype(
