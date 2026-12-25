@@ -5,6 +5,7 @@ from collections import defaultdict
 from contextvars import ContextVar
 from typing import Optional, TypeVar, Union
 
+import numpy as np
 import pandas as pd
 
 # Context var to preserve parsed column values when drop_invalid_rows is used
@@ -33,6 +34,13 @@ from pandera.errors import (
     SchemaErrorReason,
     SchemaWarning,
 )
+
+_MULTIINDEX_HANDLED_TYPES = {
+    "Timestamp": pd.Timestamp,
+    "NaT": pd.NaT,
+    "nan": np.nan,
+}
+
 
 FieldCheckObj = Union[pd.Series, pd.DataFrame]
 
@@ -225,7 +233,22 @@ class PandasSchemaBackend(BaseSchemaBackend):
                 # Series: use .index to get failing row indices
                 index_values = err.failure_cases.index
             elif isinstance(check_obj.index, pd.MultiIndex):
-                index_tuples = err.failure_cases["index"].apply(eval)
+                # MultiIndex values are saved on the error as strings so need
+                # to be cast back to their original types.
+                index_tuples = (
+                    err.failure_cases["index"]
+                    .astype(str)
+                    .apply(
+                        lambda i: eval(  # pylint: disable=eval-used
+                            i,
+                            {"__builtins__": {}},
+                            _MULTIINDEX_HANDLED_TYPES,
+                        )
+                    )
+                )
+                # type check on a column of index.
+                if len(index_tuples) == 1 and index_tuples.iloc[0] is None:
+                    continue
                 index_values = pd.MultiIndex.from_tuples(index_tuples)
             else:
                 index_values = err.failure_cases["index"]
