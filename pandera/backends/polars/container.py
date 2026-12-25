@@ -165,6 +165,20 @@ class DataFrameSchemaBackend(PolarsSchemaBackend):
 
         if error_handler.collected_errors:
             if getattr(schema, "drop_invalid_rows", False):
+                # Schema-level errors (e.g., missing/extra columns or wrong
+                # dtypes) lack per-row boolean check_output and cannot be
+                # resolved by dropping rows.
+                if any(
+                    err.check_output is None
+                    or err.failure_cases is None
+                    or isinstance(err.failure_cases, (str, list))
+                    for err in error_handler.schema_errors
+                ):
+                    raise SchemaErrors(
+                        schema=schema,
+                        schema_errors=error_handler.schema_errors,
+                        data=check_obj_parsed,
+                    )
                 check_obj_parsed = self.drop_invalid_rows(
                     check_obj_parsed, error_handler
                 )
