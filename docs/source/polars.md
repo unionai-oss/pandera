@@ -41,7 +41,7 @@ export PANDERA_USE_NARWHALS_BACKEND=True
 ```python
 import pandera.polars as pa
 
-pa.set_config(use_narwhals_backend=True)
+pa.config.set_config(use_narwhals_backend=True)
 ```
 
 You can call {func}`~pandera.polars.set_config` before or after importing
@@ -51,12 +51,15 @@ for details on lazy registration and runtime re-registration.
 
 Then you can use pandera schemas to validate polars dataframes. In the example
 below we'll use the {ref}`class-based API <dataframe-models>` to define a
-{py:class}`~pandera.api.polars.model.DataFrameModel`, which we then use to
-validate a {py:class}`polars.LazyFrame` object.
+{py:class}`~pandera.api.polars.model.DataFrameModel` and validate a
+{py:class}`polars.LazyFrame`. The return type is ``LazyFrame[Schema]``, which
+preserves the schema for static type checkers. The result is still lazy, so
+call ``collect()`` to execute the query.
 
 ```{code-cell} python
 import pandera.polars as pa
 import polars as pl
+from pandera.typing.polars import LazyFrame
 
 
 class Schema(pa.DataFrameModel):
@@ -79,7 +82,8 @@ lf = pl.LazyFrame(
         'price': [8, 12, 10, 16, 20, 18],
     }
 )
-Schema.validate(lf).collect()
+validated_lf: LazyFrame[Schema] = Schema.validate(lf)
+validated_lf.collect()
 ```
 
 You can also use the {py:func}`~pandera.decorators.check_types` decorator to
@@ -120,11 +124,36 @@ schema.validate(df)
 
 ## Synthesizing data for testing
 
-:::{warning}
-The {ref}`data-synthesis-strategies` functionality is not yet supported in
-the polars integration. At this time you can use the polars-native
+`DataFrameSchema.strategy()` and `DataFrameSchema.example()` are supported for
+Polars and return a native `pl.DataFrame`. See
+{ref}`per-backend synthesis<synthesis-per-backend>` for the cross-backend contract.
+
+```{code-cell} python
+import pandera.polars as pa
+import polars as pl
+
+schema = pa.DataFrameSchema(
+    {
+        "a": pa.Column(int, pa.Check.in_range(1, 100)),
+        "b": pa.Column(str),
+    }
+)
+
+schema.example(size=3)
+```
+
+The generated frame validates against the schema like any other:
+
+```{code-cell} python
+schema.validate(schema.example(size=5))
+```
+
+:::{note}
+Synthesis is a separate capability from validation. `polars.DataFrame`s are
+eager, so `example()` materialises a frame directly; it does not produce a
+lazy `LazyFrame`, and it is unrelated to polars' native
 [parametric testing](https://docs.pola.rs/py-polars/html/reference/testing.html#parametric-testing)
-functions to generate test data for polars.
+helpers, which you can still use to build your own test data.
 :::
 
 ## How it works
@@ -509,7 +538,7 @@ class ModelWithAnnotated(pa.DataFrameModel):
 ```{testcode} polars
 class ModelWithDtypeKwargs(pa.DataFrameModel):
     list_col: pl.List = pa.Field(dtype_kwargs={"inner": pl.Int64()})
-    array_col: pl.Array = pa.Field(dtype_kwargs={"inner": pl.Int64(), "width": 3})
+    array_col: pl.Array = pa.Field(dtype_kwargs={"inner": pl.Int64(), "shape": 3})
     struct_col: pl.Struct = pa.Field(dtype_kwargs={"fields": {"a": pl.Utf8(), "b": pl.Float64()}})
 ```
 :::
