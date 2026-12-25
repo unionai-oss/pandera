@@ -45,15 +45,24 @@ class ArraySchema(ComponentSchema[TDataObject]):
     @staticmethod
     def register_default_backends(check_obj_cls: type):
         from pandera.backends.pandas.register import register_pandas_backends
+        from pandera.config import CONFIG
+
+        use_narwhals_backend = CONFIG.use_narwhals_backend
 
         _cls = check_obj_cls
         try:
-            register_pandas_backends(f"{_cls.__module__}.{_cls.__name__}")
+            register_pandas_backends(
+                f"{_cls.__module__}.{_cls.__name__}",
+                use_narwhals_backend=use_narwhals_backend,
+            )
         except BackendNotFoundError:
             for base_cls in _cls.__bases__:
                 base_cls_name = f"{base_cls.__module__}.{base_cls.__name__}"
                 try:
-                    register_pandas_backends(base_cls_name)
+                    register_pandas_backends(
+                        base_cls_name,
+                        use_narwhals_backend=use_narwhals_backend,
+                    )
                 except BackendNotFoundError:
                     pass
 
@@ -62,7 +71,14 @@ class ArraySchema(ComponentSchema[TDataObject]):
     ###########################
 
     @strategy_import_error
-    def strategy(self, *, size=None):
+    def strategy(
+        self,
+        *,
+        size=None,
+        n_regex_columns: int = 1,  # pylint: disable=unused-argument
+        synthesis_backend: str | None = None,
+        seed: int | None = None,
+    ):
         """Create a ``hypothesis`` strategy for generating a Series.
 
         :param size: number of elements to generate
@@ -73,12 +89,14 @@ class ArraySchema(ComponentSchema[TDataObject]):
         self.register_default_backends(pd.DataFrame)
 
         return st.series_strategy(
-            self.dtype,
+            self.dtype,  # type: ignore[arg-type]
             checks=self.checks,
             nullable=self.nullable,
             unique=self.unique,
             name=self.name,
             size=size,
+            synthesis_backend=synthesis_backend,
+            seed=seed,
         )
 
     def example(self, size=None, n_regex_columns: int = 1) -> TDataObject:
@@ -238,7 +256,7 @@ class SeriesSchema(ArraySchema[pd.Series]):
                 check_obj = check_obj.copy()
 
             check_obj = check_obj.map_partitions(
-                super().validate,
+                self.validate,
                 head=head,
                 tail=tail,
                 sample=sample,
@@ -261,7 +279,7 @@ class SeriesSchema(ArraySchema[pd.Series]):
         )
         if self.index is not None:
             validated_obj = self.index.validate(
-                check_obj,
+                validated_obj,
                 head=head,
                 tail=tail,
                 sample=sample,

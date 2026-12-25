@@ -1,7 +1,6 @@
 """Class-based API for PySpark models."""
 
 import copy
-import inspect
 import re
 import typing
 from collections.abc import Callable, Iterable, Mapping
@@ -21,7 +20,10 @@ from pandera.api.checks import Check
 from pandera.api.dataframe.model import (
     DataFrameModel as _DataFrameModel,
 )
-from pandera.api.dataframe.model import _dtype_metadata
+from pandera.api.dataframe.model import (
+    _dtype_metadata,
+    get_dtype_kwargs,
+)
 from pandera.api.dataframe.model_components import Field, FieldInfo
 from pandera.errors import SchemaInitError
 from pandera.typing import AnnotationInfo
@@ -202,8 +204,13 @@ class DataFrameModel(_DataFrameModel[PySparkFrame, DataFrameSchema]):
         for field, (annot_info, field_info) in cls._collect_fields().items():
             if isinstance(annot_info.arg, TypeVar):
                 if annot_info.arg in param_dict:
-                    raw_annot = annot_info.origin[param_dict[annot_info.arg]]  # type: ignore
-                    if annot_info.optional:
+                    raw_dtype: Any = param_dict[annot_info.arg]
+                    raw_annot = (
+                        annot_info.origin[raw_dtype]  # type: ignore
+                        if annot_info.origin is not None
+                        else raw_dtype
+                    )
+                    if annot_info.nullable or annot_info.optional:
                         raw_annot = Optional[raw_annot]  # noqa: UP045
                     extra["__annotations__"][field] = raw_annot
                     extra[field] = copy.deepcopy(field_info)
@@ -262,7 +269,7 @@ class DataFrameModel(_DataFrameModel[PySparkFrame, DataFrameSchema]):
                 # ``Annotated[str, pa.Field(...)]``) without any dtype
                 # parameters. In that case, use the annotated type as-is.
                 if _dtype_metadata(annotation):
-                    dtype_kwargs = _get_dtype_kwargs(annotation)
+                    dtype_kwargs = get_dtype_kwargs(annotation)
                     dtype = annotation.arg(**dtype_kwargs)  # type: ignore
                 else:
                     dtype = annotation.arg
@@ -277,7 +284,8 @@ class DataFrameModel(_DataFrameModel[PySparkFrame, DataFrameSchema]):
                 column_kwargs = (
                     field.column_properties(
                         dtype,
-                        required=not annotation.optional,
+                        nullable=annotation.nullable,
+                        required=not annotation.is_optional_field,
                         checks=field_checks,
                         name=field_name,
                     )
@@ -299,19 +307,3 @@ class DataFrameModel(_DataFrameModel[PySparkFrame, DataFrameSchema]):
                 )
 
         return columns
-
-
-def _get_dtype_kwargs(annotation: AnnotationInfo) -> dict[str, Any]:
-    """Extract dtype keyword arguments from a Pandera annotation."""
-    dtype_params = _dtype_metadata(annotation)
-    if not dtype_params:
-        return {}
-
-    sig = inspect.signature(annotation.arg)  # type: ignore
-    dtype_arg_names = list(sig.parameters.keys())
-    if len(dtype_params) != len(dtype_arg_names):
-        raise TypeError(
-            f"Annotation '{annotation.arg.__name__}' requires "  # type: ignore
-            + f"all positional arguments {dtype_arg_names}."
-        )
-    return dict(zip(dtype_arg_names, dtype_params))

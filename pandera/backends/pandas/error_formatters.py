@@ -110,14 +110,26 @@ def format_vectorized_error_message(
     ):
         failure_cases = reshaped_failure_cases.failure_case.to_numpy()
         cases_list = failure_cases.astype(str).tolist()
+    elif (
+        isinstance(reshaped_failure_cases, pd.DataFrame)
+        and "index" in reshaped_failure_cases.columns
+    ):
+        failure_cases = reshaped_failure_cases.failure_case
+        cases_list = [
+            f"{value!s} (index={index!r})"
+            for index, value in zip(
+                reshaped_failure_cases["index"], failure_cases
+            )
+        ]
     else:
         failure_cases = reshaped_failure_cases.failure_case
         cases_list = failure_cases.apply(str).tolist()
 
     if len(cases_list) > _MAX_FAILURE_CASES_IN_MESSAGE:
+        remaining = len(cases_list) - _MAX_FAILURE_CASES_IN_MESSAGE
         failure_cases_string = (
             ", ".join(cases_list[:_MAX_FAILURE_CASES_IN_MESSAGE])
-            + f", ... and {len(cases_list) - _MAX_FAILURE_CASES_IN_MESSAGE} more"
+            + f", ... and {remaining} more"
         )
     else:
         failure_cases_string = ", ".join(cases_list)

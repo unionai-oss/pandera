@@ -1,6 +1,7 @@
 """Narwhals engine and data types."""
 
 import dataclasses
+import inspect
 import sys
 from typing import Any, Optional, Union
 
@@ -16,6 +17,7 @@ from pandera.api.narwhals.types import NarwhalsData
 from pandera.api.narwhals.utils import _materialize, _to_native
 from pandera.dtypes import immutable
 from pandera.engines import engine
+from pandera.engines.semantic import register_semantic_dtypes
 
 NarwhalsDataContainer = Any  # Union[nw.LazyFrame, NarwhalsData]
 
@@ -106,7 +108,20 @@ class Engine(metaclass=engine.Engine, base_pandera_dtypes=DataType):
         (e.g. ``polars_engine.Int64``), the method falls back to the shared
         abstract pandera base class (e.g. ``dtypes.Int64``) so cross-engine
         dtype comparisons work without importing the foreign engine.
+
+        Parametrized narwhals native instances (e.g. ``nw.Datetime("us")``)
+        are dispatched through their ``from_parametrized_dtype`` handler so
+        their parameters (time_unit, time_zone) are preserved; the base
+        ``get_equivalent`` fast-path would otherwise collapse them onto the
+        un-parametrized dtype (a ``nw.Datetime`` instance compares equal to
+        the ``nw.Datetime`` class, so the equivalents lookup shadows the
+        parametrized form).
         """
+        if not inspect.isclass(data_type):
+            try:
+                return engine.Engine._registry[cls].dispatch(data_type)
+            except (KeyError, ValueError, TypeError):
+                pass
         try:
             return engine.Engine.dtype(cls, data_type)
         except TypeError:
@@ -167,7 +182,7 @@ class Int32(DataType, dtypes.Int32):
 
 
 @Engine.register_dtype(
-    equivalents=["int64", nw.Int64, dtypes.Int64, dtypes.Int64()]
+    equivalents=["int64", int, nw.Int64, dtypes.Int64, dtypes.Int64()]
 )
 @immutable
 class Int64(DataType, dtypes.Int64):
@@ -232,7 +247,13 @@ class Float32(DataType, dtypes.Float32):
 
 
 @Engine.register_dtype(
-    equivalents=["float64", nw.Float64, dtypes.Float64, dtypes.Float64()]
+    equivalents=[
+        "float64",
+        float,
+        nw.Float64,
+        dtypes.Float64,
+        dtypes.Float64(),
+    ]
 )
 @immutable
 class Float64(DataType, dtypes.Float64):
@@ -247,7 +268,14 @@ class Float64(DataType, dtypes.Float64):
 
 
 @Engine.register_dtype(
-    equivalents=["str", "string", nw.String, dtypes.String, dtypes.String()]
+    equivalents=[
+        "str",
+        "string",
+        str,
+        nw.String,
+        dtypes.String,
+        dtypes.String(),
+    ]
 )
 @immutable
 class String(DataType, dtypes.String):
@@ -256,8 +284,12 @@ class String(DataType, dtypes.String):
     type = nw.String
 
 
+# Semantic string types (``pandera.dtypes.Name``, ``ZipCode``, ...).
+globals().update(register_semantic_dtypes(Engine, String, __name__))
+
+
 @Engine.register_dtype(
-    equivalents=["bool", nw.Boolean, dtypes.Bool, dtypes.Bool()]
+    equivalents=["bool", bool, nw.Boolean, dtypes.Bool, dtypes.Bool()]
 )
 @immutable
 class Bool(DataType, dtypes.Bool):

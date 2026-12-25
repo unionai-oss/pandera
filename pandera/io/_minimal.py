@@ -19,6 +19,7 @@ DF_SCHEMA_DEFAULTS: dict[str, Any] = {
     "add_missing_columns": False,
     "title": None,
     "description": None,
+    "drop_invalid_rows": False,
 }
 
 # Column / shared component (pandas Column; polars/ibis/pyspark overlap)
@@ -34,6 +35,16 @@ COLUMN_DEFAULTS: dict[str, Any] = {
     "default": None,
     "drop_invalid_rows": False,
     "name": None,
+}
+
+# MultiIndex (api.pandas.components.MultiIndex) options, serialized under
+# the ``multiindex`` key next to the per-level ``index`` list.
+MULTIINDEX_DEFAULTS: dict[str, Any] = {
+    "coerce": False,
+    "strict": False,
+    "name": None,
+    "ordered": True,
+    "unique": None,
 }
 
 # Check.options keys that mirror Check.__init__ defaults
@@ -61,8 +72,6 @@ def prune_serialized_check_entry(entry: Any, check_obj: Check | None) -> None:
         _prune_check_options_dict(opts)
         if not opts:
             entry.pop("options", None)
-        elif opts.keys() == {"check_name"}:
-            pass
 
 
 def _prune_check_list(
@@ -123,6 +132,15 @@ def apply_minimal_dataframe_container(
 
     if getattr(schema, "index", None) is None:
         out.pop("index", None)
+
+    multiindex = out.get("multiindex")
+    if isinstance(multiindex, dict):
+        for key, default in MULTIINDEX_DEFAULTS.items():
+            if key in multiindex and multiindex[key] == default:
+                multiindex.pop(key)
+        # One level alone cannot distinguish a MultiIndex from an Index.
+        if not multiindex and len(out.get("index") or []) != 1:
+            out.pop("multiindex", None)
 
     lib = out.get("dataframe_library")
     if lib in (None, "pandas"):

@@ -10,12 +10,16 @@ from typing import (
 import ibis
 import ibis.expr.datatypes as dt
 
+from pandera import dtypes
 from pandera.api.base.schema import BaseSchema
 from pandera.api.checks import Check
 from pandera.api.dataframe.model import (
     DataFrameModel as _DataFrameModel,
 )
-from pandera.api.dataframe.model import _dtype_metadata, get_dtype_kwargs
+from pandera.api.dataframe.model import (
+    _dtype_metadata,
+    get_dtype_kwargs,
+)
 from pandera.api.dataframe.model_components import FieldInfo
 from pandera.api.ibis.components import Column
 from pandera.api.ibis.container import DataFrameSchema
@@ -70,6 +74,10 @@ class DataFrameModel(_DataFrameModel[ibis.Table, DataFrameSchema]):
                     # use the raw annotation as the dtype if it's a native
                     # pandera Ibis datatype
                     dtype = annotation.raw_annotation
+                elif isinstance(engine_dtype, dtypes.SemanticString):
+                    # keep the semantic dtype (e.g. ``dtypes.Name``) instead
+                    # of collapsing it to the native string type.
+                    dtype = engine_dtype  # type: ignore[assignment]
                 else:
                     dtype = engine_dtype.type
             except (TypeError, ValueError) as exc:
@@ -108,7 +116,8 @@ class DataFrameModel(_DataFrameModel[ibis.Table, DataFrameSchema]):
                 column_kwargs = (
                     field.column_properties(
                         dtype,
-                        required=not annotation.optional,
+                        nullable=annotation.nullable,
+                        required=not annotation.is_optional_field,
                         checks=field_checks,
                         name=field_name,
                     )

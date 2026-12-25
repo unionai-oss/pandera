@@ -46,7 +46,7 @@ class PandasCheckBackend(BaseCheckBackend):
     @staticmethod
     def _format_groupby_input(
         groupby_obj: GroupbyObject,
-        groups: list[str] | None,
+        groups: list[Hashable] | None,
     ) -> dict[Hashable, pd.Series] | dict[Hashable, pd.DataFrame]:
         """Format groupby object into dict of groups to Series or DataFrame.
 
@@ -58,11 +58,17 @@ class PandasCheckBackend(BaseCheckBackend):
         # pandas groupby objects instead of dicts.
         if groups is None:
             return {
-                (k if isinstance(k, bool) else k[0] if len(k) == 1 else k): v
+                (
+                    k
+                    if isinstance(k, bool) or not isinstance(k, tuple)
+                    else k[0]
+                    if len(k) == 1
+                    else k
+                ): v
                 for k, v in groupby_obj  # type: ignore[union-attr]
             }
         group_keys = {
-            k[0] if len(k) == 1 else k
+            k if not isinstance(k, tuple) else k[0] if len(k) == 1 else k
             for k, _ in groupby_obj  # type: ignore[union-attr]
         }
         invalid_groups = [g for g in groups if g not in group_keys]
@@ -242,6 +248,7 @@ class PandasCheckBackend(BaseCheckBackend):
         """Postprocesses the result of applying the check function."""
         if check_output.empty and check_output.dtype != bool:
             check_output = check_output.astype(bool)
+        check_output = self._missing_as_failed(check_output)
 
         return CheckResult(
             check_output,
@@ -249,6 +256,14 @@ class PandasCheckBackend(BaseCheckBackend):
             check_obj,
             self._get_series_failure_cases(check_obj, check_output),
         )
+
+    @staticmethod
+    def _missing_as_failed(check_output):
+        # A check on a nullable dtype (e.g. Int64) returns NA for missing
+        # values. Count them as failed, like False for NaN in float64 columns.
+        if check_output.hasnans:
+            check_output = check_output.fillna(False)
+        return check_output
 
     def postprocess_table_with_field_output(
         self,
@@ -261,6 +276,7 @@ class PandasCheckBackend(BaseCheckBackend):
 
         if check_obj.index.equals(check_output.index) and self.check.ignore_na:
             check_output = check_output | check_obj.isna().all(axis="columns")
+        check_output = self._missing_as_failed(check_output)
         return CheckResult(
             check_output,
             check_output.all(),

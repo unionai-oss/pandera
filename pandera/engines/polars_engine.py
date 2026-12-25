@@ -10,26 +10,33 @@ import types
 import warnings
 from collections.abc import Iterable, Mapping, Sequence
 from typing import (
+    TYPE_CHECKING,
     Any,
     Literal,
-    Optional,
     TypedDict,
     Union,
     overload,
 )
 
 import polars as pl
-from packaging import version
 from polars._typing import ColumnNameOrSelector, PythonDataType
 from polars.datatypes import DataTypeClass
+from polars.datatypes._parse import parse_py_type_into_dtype
 from pydantic import BaseModel, ValidationError
-from typing_extensions import NotRequired
+from typing_extensions import NotRequired, deprecated
 
-from pandera import dtypes, errors
+from pandera import _enum_literal, dtypes, errors
 from pandera.api.polars.types import PolarsData
+from pandera.backends.polars.utils import horizontal_concat, polars_version
 from pandera.constants import CHECK_OUTPUT_KEY
 from pandera.dtypes import immutable
 from pandera.engines import PYDANTIC_V2, engine
+from pandera.engines.semantic import register_semantic_dtypes
+
+if TYPE_CHECKING:
+    from pandera.api.polars.container import (
+        DataFrameSchema as PolarsDataFrameSchema,
+    )
 
 logger = logging.getLogger(__name__)
 
@@ -46,26 +53,11 @@ COERCION_ERRORS = (
 SchemaDict = Mapping[str, PolarsDataType]
 
 
-def polars_version() -> version.Version:
-    """Return the polars version."""
-
-    return version.parse(pl.__version__)
-
-
 def convert_py_dtype_to_polars_dtype(dtype):
     if isinstance(dtype, DataTypeClass):
         return dtype
 
-    if polars_version().release < (1, 0, 0):
-        from polars.datatypes import py_type_to_dtype
-
-        conversion_fn = py_type_to_dtype
-    else:
-        from polars.datatypes._parse import parse_py_type_into_dtype
-
-        conversion_fn = parse_py_type_into_dtype
-
-    return conversion_fn(dtype)
+    return parse_py_type_into_dtype(dtype)
 
 
 def polars_object_coercible(
@@ -75,8 +67,10 @@ def polars_object_coercible(
     key = data_container.key or "*"
 
     # do a strict cast for list types since is_not_null() cannot correctly
-    # evaluate null values in lists.
-    strict = isinstance(type_, pl.List)
+    # evaluate null values in lists, and for struct types since a
+    # non-strict cast matches fields by name and drops the rest, while the
+    # actual coercion is strict (polars 2.2.0 changed struct casts this way).
+    strict = isinstance(type_, (pl.List, pl.Struct))
     coercible = data_container.lazyframe.cast(
         {key: type_}, strict=strict
     ).select(pl.col(key).is_not_null())
@@ -90,9 +84,7 @@ def polars_failure_cases_from_coercible(
 ) -> pl.DataFrame:
     """Get the failure cases resulting from trying to coerce a polars object."""
     return (
-        pl.concat(
-            items=[data_container.lazyframe, is_coercible], how="horizontal"
-        )
+        horizontal_concat([data_container.lazyframe, is_coercible])
         .filter(pl.col(CHECK_OUTPUT_KEY).not_())
         .collect()
     )
@@ -156,7 +148,8 @@ class DataType(dtypes.DataType):
             f"'{dtype_cls}' support is not guaranteed.\n"
             + "Usage Tip: Consider writing a custom "
             + "pandera.dtypes.DataType or opening an issue at "
-            + "https://github.com/pandera-dev/pandera"
+            + "https://github.com/pandera-dev/pandera",
+            stacklevel=2,
         )
 
     def __post_init__(self):
@@ -194,8 +187,6 @@ class DataType(dtypes.DataType):
         raises a :class:`~pandera.errors.ParserError` if the coercion fails
         :raises: :class:`~pandera.errors.ParserError`: if coercion fails
         """
-        from pandera.api.polars.utils import get_lazyframe_schema
-
         if isinstance(data_container, pl.LazyFrame):
             data_container = PolarsData(data_container)
 
@@ -216,7 +207,7 @@ class DataType(dtypes.DataType):
                 failure_cases = failure_cases.select(data_container.key)
             raise errors.ParserError(
                 f"Could not coerce {_key} LazyFrame with schema "
-                f"{get_lazyframe_schema(data_container.lazyframe)} "
+                f"{data_container.lazyframe.collect_schema()} "
                 f"into type {self.type}",
                 failure_cases=failure_cases,
                 parser_output=is_coercible,
@@ -248,6 +239,14 @@ class Engine(metaclass=engine.Engine, base_pandera_dtypes=DataType):
     def dtype(cls, data_type: Any) -> dtypes.DataType:
         """Convert input into a polars-compatible
         Pandera :class:`~pandera.dtypes.DataType` object."""
+        nested_schema = cls._as_nested_schema(data_type)
+        if nested_schema is not None:
+            return PanderaSchema(nested_schema)
+
+        categorical = cls._as_categorical(data_type)
+        if categorical is not None:
+            return categorical
+
         try:
             return engine.Engine.dtype(cls, data_type)
         except TypeError:
@@ -263,6 +262,50 @@ class Engine(metaclass=engine.Engine, base_pandera_dtypes=DataType):
                 return engine.Engine.dtype(cls, pl_dtype)
             except TypeError:
                 return DataType(data_type)
+
+    @classmethod
+    def _as_categorical(cls, data_type: Any) -> dtypes.DataType | None:
+        """Map an ``Enum`` class or ``Literal`` alias onto a polars dtype.
+
+        Categories come from member *values* (or literal arguments), matching
+        every other backend. Polars categoricals are string-only, so a
+        non-string option set falls back to the polars dtype of the values
+        themselves — an ``IntEnum`` becomes ``Int64`` rather than failing.
+        """
+        if _enum_literal.is_enum_type(data_type):
+            categories = _enum_literal.enum_categories(data_type)
+        elif _enum_literal.is_literal_type(data_type):
+            categories = _enum_literal.literal_categories(data_type)
+        else:
+            return None
+
+        if categories and all(
+            isinstance(category, str) for category in categories
+        ):
+            return Enum(categories=list(categories))
+
+        # Let polars infer the width from the values themselves rather than
+        # from their Python type, so e.g. an IntEnum lands on the same dtype a
+        # column of its values would.
+        return engine.Engine.dtype(
+            cls,
+            pl.Series(list(categories)).dtype,  # type: ignore[arg-type]
+        )
+
+    @staticmethod
+    def _as_nested_schema(data_type: Any):
+        """If data_type is a polars DataFrameModel/DataFrameSchema, return the
+        corresponding DataFrameSchema so it can be wrapped as PanderaSchema."""
+        from pandera.api.polars.container import (
+            DataFrameSchema as PolarsDataFrameSchema,
+        )
+        from pandera.api.polars.model import DataFrameModel as PolarsModel
+
+        if isinstance(data_type, PolarsDataFrameSchema):
+            return data_type
+        if inspect.isclass(data_type) and issubclass(data_type, PolarsModel):
+            return data_type.to_schema()
+        return None
 
 
 ###############################################################################
@@ -421,10 +464,33 @@ class Decimal(DataType, dtypes.Decimal):
             data_container = PolarsData(data_container)
 
         key = data_container.key or "*"
-        return data_container.lazyframe.cast({key: pl.Float64}).cast(
-            {key: pl.Decimal(scale=self.scale, precision=self.precision)},
-            strict=True,
+        lf = data_container.lazyframe
+        target = pl.Decimal(scale=self.scale, precision=self.precision)
+        schema = lf.select(pl.col(key)).collect_schema()
+        return lf.with_columns(
+            self._cast_expr(pl.col(name), dtype, target)
+            for name, dtype in schema.items()
         )
+
+    @staticmethod
+    def _cast_expr(
+        col: pl.Expr, dtype: PolarsDataType, target: pl.Decimal
+    ) -> pl.Expr:
+        """Cast an expression to a decimal.
+
+        Integers, decimals and strings are cast directly so that no digits
+        are lost to a float round trip.
+        """
+        if dtype.is_integer() or isinstance(dtype, pl.Decimal):
+            return col.cast(target, strict=True)
+
+        via_float = col.cast(pl.Float64, strict=True).cast(target, strict=True)
+        if dtype == pl.String:
+            # Parse the string directly so that no digits are lost, and fall
+            # back to the float path for values the direct parse rejects
+            # (e.g. scientific notation on older polars versions).
+            return pl.coalesce(col.cast(target, strict=False), via_float)
+        return via_float
 
     def check(
         self,
@@ -433,10 +499,12 @@ class Decimal(DataType, dtypes.Decimal):
     ) -> Union[bool, Iterable[bool]]:
         try:
             pandera_dtype = Engine.dtype(pandera_dtype)
-            assert isinstance(pandera_dtype, Decimal), (
-                "The return is expected to be of Decimal class"
-            )
         except TypeError:  # pragma: no cover
+            return False
+        # A String or Float64 column is a real dtype, not a conversion
+        # failure. Returning False reports a schema error (#2594). An
+        # assert here raises AssertionError, including under lazy=True.
+        if not isinstance(pandera_dtype, Decimal):
             return False
 
         try:
@@ -588,7 +656,6 @@ class _ArrayKwargs(TypedDict):
     """typeddict for mypy."""
 
     shape: NotRequired[Union[int, tuple[int, ...]]]
-    width: NotRequired[Union[int, None]]
 
 
 @Engine.register_dtype(equivalents=[pl.Array])
@@ -608,12 +675,24 @@ class Array(DataType):
     ) -> None: ...
 
     @overload
+    @deprecated(
+        "The `width` argument of `Array` is deprecated, use `shape` instead."
+    )
     def __init__(
         self,
         inner: PolarsDataType = ...,
         shape: Union[int, tuple[int, ...], None] = ...,
         *,
-        width: int | None = ...,
+        width: int,
+    ) -> None: ...
+
+    @overload
+    def __init__(
+        self,
+        inner: PolarsDataType = ...,
+        shape: Union[int, tuple[int, ...], None] = ...,
+        *,
+        width: None = ...,
     ) -> None: ...
 
     def __init__(
@@ -623,9 +702,19 @@ class Array(DataType):
         *,
         width: int | None = None,
     ) -> None:
+        """Construct a Polars Array dtype.
+
+        .. deprecated::
+          The ``width`` argument is deprecated, use ``shape`` instead.
+        """
         kwargs: _ArrayKwargs = {}
         if width is not None:
-            # width deprecated in polars 0.20.31, replaced by shape
+            warnings.warn(
+                "The `width` argument of `Array` is deprecated and will be "
+                "removed in a future version. Use `shape` instead.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
             kwargs["shape"] = width
         elif shape is not None:
             kwargs["shape"] = shape
@@ -689,6 +778,134 @@ class Struct(DataType):
         return cls(fields=polars_dtype.fields)
 
 
+@immutable(init=True)
+class PanderaSchema(DataType):
+    """A nested pandera schema applied to a Struct column.
+
+    Makes it possible to compose DataFrameModel/DataFrameSchema objects as
+    columns of another one, e.g.::
+
+        class Foo(pa.DataFrameModel):
+            x: int = pa.Field(nullable=False)
+
+        class Bar(pa.DataFrameModel):
+            foo: Foo
+    """
+
+    type: DataTypeClass = dataclasses.field(default=None, init=False)  # type: ignore[assignment]
+    schema: "PolarsDataFrameSchema" = dataclasses.field(
+        default=None, init=False
+    )  # type: ignore[assignment]
+    auto_coerce = True
+
+    def __init__(self, schema: Any) -> None:
+        from pandera.api.polars.container import (
+            DataFrameSchema as PolarsDataFrameSchema,
+        )
+
+        if inspect.isclass(schema) and hasattr(schema, "to_schema"):
+            schema = schema.to_schema()
+
+        if not isinstance(schema, PolarsDataFrameSchema):
+            raise TypeError(
+                "PanderaSchema expects a pandera.polars.DataFrameSchema or "
+                f"DataFrameModel, got {type(schema)}"
+            )
+
+        object.__setattr__(self, "schema", schema)
+        object.__setattr__(
+            self, "type", pl.Struct(self._struct_fields(schema))
+        )
+
+    @staticmethod
+    def _struct_fields(schema) -> list[pl.Field]:
+        fields = []
+        for name, column in schema.columns.items():
+            dtype = column.dtype.type if column.dtype is not None else pl.Null
+            fields.append(pl.Field(name, dtype))
+        return fields
+
+    def coerce(self, data_container: PolarsDataContainer) -> pl.LazyFrame:
+        """Validate the nested struct column(s) against the nested schema."""
+        if isinstance(data_container, pl.LazyFrame):
+            data_container = PolarsData(data_container)
+
+        lf = data_container.lazyframe
+        key = data_container.key
+
+        keys = lf.collect_schema().names() if key in (None, "*") else [key]
+        row_idx_col = "__pandera_nested_row_idx__"
+
+        for column_name in keys:
+            n_rows = lf.select(pl.len()).collect().item()
+
+            non_null = (
+                lf.with_row_index(row_idx_col)
+                .filter(pl.col(column_name).is_not_null())
+                .select(row_idx_col, column_name)
+                .collect()
+            )
+            original_indices = non_null[row_idx_col].to_list()
+            unnested = non_null.select(column_name).lazy().unnest(column_name)
+            n_valid_rows = len(original_indices)
+
+            try:
+                self.schema.validate(unnested, lazy=True)
+            except errors.SchemaErrors as exc:
+                local_failing = sorted(
+                    {
+                        int(i)
+                        for i in exc.failure_cases["index"].to_list()
+                        if i is not None
+                    }
+                )
+                if not local_failing:
+                    local_failing = list(range(n_valid_rows))
+                failing_indices = [
+                    original_indices[i]
+                    for i in local_failing
+                    if i < n_valid_rows
+                ]
+
+                passed_mask = [True] * n_rows
+                for i in failing_indices:
+                    passed_mask[i] = False
+
+                check_output = pl.DataFrame({CHECK_OUTPUT_KEY: passed_mask})
+                failure_cases = (
+                    lf.select(column_name)
+                    .collect()[failing_indices]
+                    .rename({column_name: "failure_case"})
+                )
+
+                schema_label = self.schema.name or f"'{column_name}'"
+                raise errors.ParserError(
+                    f"Could not validate nested column '{column_name}' "
+                    f"against schema {schema_label}: {exc.message}",
+                    failure_cases=failure_cases,
+                    parser_output=check_output,
+                ) from exc
+
+        return lf
+
+    def try_coerce(self, data_container: PolarsDataContainer) -> pl.LazyFrame:
+        return self.coerce(data_container)
+
+    def check(
+        self,
+        pandera_dtype: dtypes.DataType,
+        data_container: PolarsDataContainer | None = None,
+    ) -> Union[bool, Iterable[bool]]:
+        try:
+            pandera_dtype = Engine.dtype(pandera_dtype)
+        except TypeError:
+            return False
+        return self.type == pandera_dtype.type
+
+    def __str__(self) -> str:
+        return f"PanderaSchema({self.schema})"
+
+
 ###############################################################################
 # Other types
 ###############################################################################
@@ -724,6 +941,10 @@ class String(DataType, dtypes.String):
     type = pl.Utf8
 
 
+# Semantic string types (``pandera.dtypes.Name``, ``ZipCode``, ...).
+globals().update(register_semantic_dtypes(Engine, String, __name__))
+
+
 @Engine.register_dtype(equivalents=[pl.Categorical])
 @immutable(init=True)
 class Categorical(DataType):
@@ -752,7 +973,12 @@ class Enum(DataType):
 
     type = pl.Enum
 
-    categories: pl.Series
+    # ``pl.Series`` has no truth value and is unhashable, so the categories
+    # must stay out of the dataclass ``__eq__``/``__hash__``. ``type`` already
+    # carries them: ``pl.Enum`` compares categories element-wise.
+    categories: Union[pl.Series, Iterable[str], None] = dataclasses.field(
+        default=None, compare=False
+    )
 
     def __init__(
         self,
@@ -779,10 +1005,9 @@ class Enum(DataType):
         except TypeError:
             return False
 
-        return (
-            self.type == pandera_dtype.type
-            and (self.type.categories == pandera_dtype.categories).all()  # type: ignore
-        )
+        # ``pl.Enum.__eq__`` compares the categories, and an Enum without
+        # categories (``pl.Enum`` itself) matches any Enum.
+        return self.type == pandera_dtype.type
 
 
 @Engine.register_dtype(
@@ -802,14 +1027,25 @@ class Category(DataType, dtypes.Category):
         if isinstance(data_container, pl.LazyFrame):
             data_container = PolarsData(data_container)
 
-        lf = data_container.lazyframe.cast(self.type, strict=True)
-
         key = data_container.key or "*"
+
+        cast_dtypes: Union[
+            Mapping[
+                Union[ColumnNameOrSelector, PolarsDataType],
+                Union[PolarsDataType, PythonDataType],
+            ],
+            PolarsDataType,
+        ]
+        if key == "*":
+            cast_dtypes = self.type
+        else:
+            cast_dtypes = {key: self.type}
+        lf = data_container.lazyframe.cast(cast_dtypes, strict=True)
+
         belongs_to_categories = self.__belongs_to_categories(lf, key=key)
 
         all_true = (
-            belongs_to_categories.select(pl.all_horizontal(key))
-            .select(pl.all().all())
+            belongs_to_categories.select(pl.col("belongs").all())
             .collect()
             .item()
         )
@@ -836,8 +1072,8 @@ class Category(DataType, dtypes.Category):
             match_categories = self.__belongs_to_categories(
                 data_container.lazyframe, key=data_container.key
             )
-            is_coercible: pl.LazyFrame = pl.concat(
-                (coercible, match_categories), how="horizontal"
+            is_coercible: pl.LazyFrame = horizontal_concat(
+                [coercible, match_categories]
             ).select(pl.all_horizontal(CHECK_OUTPUT_KEY, "belongs"))
 
             failure_cases = polars_failure_cases_from_coercible(
@@ -847,6 +1083,7 @@ class Category(DataType, dtypes.Category):
                 f"Could not coerce {type(data_container)} data_container "
                 f"into type {self.type}. Invalid categories found in data_container.",
                 failure_cases=failure_cases,
+                parser_output=is_coercible.collect(),
             ) from exc
 
     def __belongs_to_categories(
@@ -977,6 +1214,7 @@ class PydanticModel(DataType):
                 "coerce. The PydanticModel will perform no type "
                 "checking on the empty dataframe.",
                 UserWarning,
+                stacklevel=2,
             )
             column_names = self._get_column_names()
             self._check_column_names(lf, column_names)

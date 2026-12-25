@@ -70,6 +70,11 @@ def _get_fn_argnames(fn: Callable) -> list[str]:
 
     arg_spec_args = inspect.getfullargspec(fn).args
 
+    if not arg_spec_args:
+        # keyword-only / variadic functions have no positional args to
+        # introspect; there is no self/cls to exclude either.
+        return arg_spec_args
+
     first_arg_is_self = arg_spec_args[0] == "self"
     first_arg_is_cls = arg_spec_args[0] == "cls"
     is_py_newer_than_39 = sys.version_info[:2] >= (3, 9)
@@ -228,7 +233,10 @@ def check_input(
 
             sig = inspect.signature(_unwrap_fn(wrapped))
             is_method = [*sig.parameters][0] in ("self", "cls")
-            if is_method and len(args) == len(sig.parameters) - 1:
+            if (
+                is_method
+                and len(args) + len(kwargs) == len(sig.parameters) - 1
+            ):
                 pos_args = sig.bind_partial(None, *args).arguments
             else:
                 pos_args = sig.bind_partial(*args).arguments
@@ -236,7 +244,9 @@ def check_input(
             if isinstance(obj_getter, int):
                 try:
                     arg_idx = obj_getter + 1 if is_method else obj_getter
-                    args[arg_idx] = schema.validate(args[arg_idx])
+                    args[arg_idx] = schema.validate(
+                        args[arg_idx], *validate_args
+                    )
                 except IndexError as exc:
                     raise IndexError(
                         f"error in check_input decorator of function '{wrapped.__name__}': the "
@@ -258,10 +268,31 @@ def check_input(
             elif obj_getter is None:
                 try:
                     _fn = _unwrap_fn(wrapped)
-                    obj_arg_name, *_ = _get_fn_argnames(wrapped)
+                    argnames = _get_fn_argnames(wrapped)
+                    if argnames:
+                        obj_arg_name = argnames[0]
+                    else:
+                        # No positional args (keyword-only / variadic
+                        # function): fall back to the first signature
+                        # parameter of any kind, minus implicit self/cls.
+                        sig_params = [
+                            name
+                            for name in inspect.signature(_fn).parameters
+                            if name not in ("self", "cls")
+                        ]
+                        if not sig_params:
+                            raise ValueError(
+                                f"error in check_input decorator of function "
+                                f"'{wrapped.__name__}': no argument to validate"
+                            )
+                        obj_arg_name = sig_params[0]
                     arg_spec_args = inspect.getfullargspec(_fn).args
 
-                    arg_idx = arg_spec_args.index(obj_arg_name)
+                    arg_idx = (
+                        arg_spec_args.index(obj_arg_name)
+                        if obj_arg_name in arg_spec_args
+                        else -1
+                    )
 
                     if obj_arg_name in kwargs:
                         obj = kwargs[obj_arg_name]
@@ -686,6 +717,13 @@ def check_types(
         ):
             return arg_value
 
+        # An unresolved type variable (e.g. ``DataFrame[T]`` where ``T`` is a
+        # ``TypeVar``) does not point to a concrete ``DataFrameModel``, so there
+        # is no schema to validate against. Pass the value through unchanged
+        # instead of raising an ``AttributeError``.
+        if isinstance(schema_model, TypeVar):
+            return arg_value
+
         config = schema_model.__config__
         data_container_type = annotation_info.origin
         schema = schema_model.to_schema()
@@ -844,22 +882,22 @@ def check_types(
 
     sig = inspect.signature(wrapped)
 
-    def validate_args(
-        named_arguments: dict[str, Any], arguments: tuple[Any, ...]
-    ) -> list[Any]:
+    def validate_args(named_arguments: dict[str, Any]) -> list[Any]:
         """
         Validates schemas of both explicit and *args-like function arguments.
 
         :param named_arguments: Bundled function arguments. Organized as key-value pairs of the
             argument name and value. *args-like arguments are bundled into a single tuple.
             Example: OrderedDict({'arg1': 1, 'arg2': 2, 'star_args': (3, 4, 5)})
-        :param arguments: Unpacked function arguments, as written in the function call.
-            Example: (1, 2, 3, 4, 5)
         :return: List of validated function arguments.
         """
 
         # Check for an '*args'-like argument
-        if len(arguments) > len(named_arguments):
+        if (
+            named_arguments
+            and sig.parameters[next(reversed(named_arguments))].kind
+            == inspect.Parameter.VAR_POSITIONAL
+        ):
             (
                 star_args_name,
                 star_args_values,
@@ -927,7 +965,7 @@ def check_types(
         args: tuple[Any, ...],
         kwargs: dict[str, Any],
     ) -> tuple[list[Any], dict[str, Any]]:
-        validated_pos = validate_args(sig.bind_partial(*args).arguments, args)
+        validated_pos = validate_args(sig.bind_partial(*args).arguments)
         validated_kwd = validate_kwargs(
             sig.bind_partial(**kwargs).arguments, kwargs
         )

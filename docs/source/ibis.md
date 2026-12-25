@@ -45,7 +45,7 @@ export PANDERA_USE_NARWHALS_BACKEND=True
 ```python
 import pandera.ibis as pa
 
-pa.set_config(use_narwhals_backend=True)
+pa.config.set_config(use_narwhals_backend=True)
 ```
 
 You can call {func}`~pandera.ibis.set_config` before or after importing
@@ -115,13 +115,26 @@ schema.validate(t).execute()
 
 ## Synthesizing data for testing
 
-:::{warning}
-The {ref}`data-synthesis-strategies` functionality is not yet supported in
-the Ibis integration. At this time, you can use other frameworks to generate
-test data for Ibis. For example, you can use the polars-native
-[parametric testing](https://docs.pola.rs/py-polars/html/reference/testing.html#parametric-testing)
-functions to producing Polars DataFrames or LazyFrames, from which you can
-construct {py:class}`ibis.memtable`s.
+`DataFrameSchema.strategy()` and `DataFrameSchema.example()` are supported for
+Ibis and return an `ibis.Table`, so generated data drops straight into a
+test fixture. See {ref}`per-backend synthesis<synthesis-per-backend>` for the cross-backend contract.
+
+```{code-cell} python
+import pandera.ibis as pa
+
+schema = pa.DataFrameSchema(
+    {
+        "city": pa.Column(str),
+        "price": pa.Column(int, pa.Check.in_range(min_value=5, max_value=20)),
+    }
+)
+
+schema.example(size=3).execute()
+```
+
+:::{note}
+Synthesis is a separate capability from validation: the generated table is a
+materialised in-memory table, not a lazy query over your own data source.
 :::
 
 ## How it works
@@ -279,29 +292,32 @@ The ``time_zone_agnostic`` argument for the timestamp data type is not yet
 supported in the Ibis integration.
 :::
 
-### Embedding `Field` metadata in `Annotated`
+### Field metadata for typed model fields
 
-You can also embed a {func}`~pandera.api.dataframe.model_components.Field`
-directly inside {data}`typing.Annotated` to attach column-level metadata
-— such as `description`, `title`, `unique`, checks (`ge`, `le`, `isin`,
-…), or custom `metadata` — without providing an explicit `= pa.Field(...)`
-assignment. This works for plain types as well as parameterized Ibis
-dtypes:
+You can embed a backend-specific `pa.Field(...)` object as additional metadata
+in the typing-only {py:class}`pandera.typing.FieldType` descriptor. This
+attaches column-level metadata such as `description`, `title`, `unique`,
+checks such as `ge`, `le`, and `isin`, or custom `metadata` without a separate
+assignment. For parameterized Ibis dtypes, use the checker-friendly assignment
+form to pass `dtype_kwargs`:
+
+These metadata-in-type-argument examples are runtime syntax. When checking a
+model with `ty`, use `FieldType[T] = pa.Field(...)` so the type argument contains
+only types.
 
 ```{code-cell} python
-from typing import Annotated
-
 import ibis.expr.datatypes as dt
+from pandera.typing import FieldType
 
 
 class ProductsModel(pa.DataFrameModel):
-    name: Annotated[str, pa.Field(description="Product name")]
-    price: Annotated[float, pa.Field(ge=0.0, description="Unit price")]
-    sku: Annotated[int, pa.Field(unique=True, title="SKU")]
-    # parameterized dtypes can be combined with FieldInfo
-    created_at: Annotated[
-        dt.Timestamp, "UTC", 6, True, pa.Field(description="Created at")
-    ]
+    name: FieldType[str, pa.Field(description="Product name")]
+    price: FieldType[float, pa.Field(ge=0.0, description="Unit price")]
+    sku: FieldType[int, pa.Field(unique=True, title="SKU")]
+    created_at: FieldType[dt.Timestamp] = pa.Field(
+        dtype_kwargs={"timezone": "UTC", "scale": 6, "nullable": True},
+        description="Created at",
+    )
 
 
 schema = ProductsModel.to_schema()

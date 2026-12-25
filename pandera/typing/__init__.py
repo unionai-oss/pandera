@@ -6,7 +6,7 @@ the typing module.
 
 from functools import lru_cache
 
-from pandera.typing.common import AnnotationInfo
+from pandera.typing.common import AnnotationInfo, FieldType
 
 try:
     from pandera.typing.pandas import (
@@ -46,6 +46,13 @@ try:
     )
 except ImportError:
     pass
+
+try:
+    from pandera.typing.tensordict import TensorDict
+
+    _TENSORDICT_TYPING = True
+except ImportError:
+    _TENSORDICT_TYPING = False
 
 
 @lru_cache
@@ -121,6 +128,7 @@ def get_index_types():
 
 __all__ = [
     "AnnotationInfo",
+    "FieldType",
     "DataFrame",
     "Series",
     "Index",
@@ -128,3 +136,6 @@ __all__ = [
     "get_index_types",
     "get_series_types",
 ]
+
+if _TENSORDICT_TYPING:
+    __all__.append("TensorDict")

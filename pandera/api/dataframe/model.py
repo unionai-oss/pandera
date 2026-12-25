@@ -65,25 +65,32 @@ GENERIC_SCHEMA_CACHE: dict[
 
 
 def _dtype_metadata(annotation: AnnotationInfo) -> tuple[Any, ...]:
-    """Return ``annotation.metadata`` with any ``FieldInfo`` entries removed.
+    """Return dtype metadata with any ``FieldInfo`` entries removed.
 
-    ``Annotated`` types can carry a ``FieldInfo`` alongside dtype parameters
-    (e.g. ``Annotated[Decimal, 19, 4, pa.Field(...)]``). The FieldInfo is
-    consumed elsewhere and must not be forwarded as a dtype argument.
+    ``Annotated`` and ``FieldType`` annotations can carry a ``FieldInfo``
+    alongside dtype parameters. The FieldInfo is consumed elsewhere and must
+    not be forwarded as a dtype argument.
     """
     metadata = annotation.metadata or ()
     return tuple(item for item in metadata if not isinstance(item, FieldInfo))
 
 
-def _extract_annotated_field_info(annotation: Any) -> FieldInfo | None:
-    """Return the first ``FieldInfo`` embedded in an ``Annotated`` annotation.
+def _extract_field_info(annotation: Any) -> FieldInfo | None:
+    """Return the first ``FieldInfo`` embedded in an annotation.
 
-    Returns ``None`` if the annotation is not an ``Annotated`` type or has no
-    embedded ``FieldInfo``. The returned instance is copied so that mutating
-    the model's class attribute does not affect the original.
+    This handles both ``typing.Annotated`` metadata and the additional
+    metadata arguments accepted by ``pandera.typing.FieldType``. The returned
+    instance is copied so that mutating the model's class attribute does not
+    affect the original.
     """
+    if isinstance(annotation, FieldInfo):
+        return copy.deepcopy(annotation)
     metadata = getattr(annotation, "__metadata__", None)
     if not metadata:
+        for arg in typing.get_args(annotation):
+            field_info = _extract_field_info(arg)
+            if field_info is not None:
+                return field_info
         return None
     for item in metadata:
         if isinstance(item, FieldInfo):
@@ -92,16 +99,46 @@ def _extract_annotated_field_info(annotation: Any) -> FieldInfo | None:
 
 
 def get_dtype_kwargs(annotation: AnnotationInfo) -> dict[str, Any]:
+    """Bind ``Annotated`` metadata to the dtype's constructor parameters.
+
+    Parameters with a default may be omitted from the annotation.
+    """
     dtype_params = _dtype_metadata(annotation)
     if not dtype_params:
         return {}
 
+    dtype_name = annotation.arg.__name__  # type: ignore
     sig = inspect.signature(annotation.arg)  # type: ignore
-    dtype_arg_names = list(sig.parameters.keys())
-    if len(dtype_params) != len(dtype_arg_names):
+    params = [
+        p
+        for p in sig.parameters.values()
+        if p.kind
+        not in (
+            inspect.Parameter.VAR_POSITIONAL,
+            inspect.Parameter.VAR_KEYWORD,
+        )
+    ]
+    dtype_arg_names = [p.name for p in params]
+
+    if len(dtype_params) > len(dtype_arg_names):
         raise TypeError(
-            f"Annotation '{annotation.arg.__name__}' requires "  # type: ignore
-            + f"all positional arguments {dtype_arg_names}."
+            f"Annotation '{dtype_name}' received {len(dtype_params)} "
+            f"arguments but {dtype_name} only accepts {len(dtype_arg_names)}: "
+            f"{dtype_arg_names}."
+        )
+
+    missing = [
+        p.name
+        for p in params[len(dtype_params) :]
+        if p.default is inspect.Parameter.empty
+    ]
+    if missing:
+        required = [
+            p.name for p in params if p.default is inspect.Parameter.empty
+        ]
+        raise TypeError(
+            f"Annotation '{dtype_name}' requires "
+            f"all positional arguments {required}. Missing: {missing}."
         )
     return dict(zip(dtype_arg_names, dtype_params))
 
@@ -176,6 +213,7 @@ class _SchemaDescriptor:
                 kwargs = {
                     "dtype": cls.__config__.dtype,
                     "coerce": cls.__config__.coerce,
+                    "parser_source": cls.__config__.parser_source,
                     "strict": cls.__config__.strict,
                     "name": cls.__config__.name,
                     "ordered": cls.__config__.ordered,
@@ -184,6 +222,7 @@ class _SchemaDescriptor:
                     "description": cls.__config__.description or cls.__doc__,
                     "unique_column_names": cls.__config__.unique_column_names,
                     "add_missing_columns": cls.__config__.add_missing_columns,
+                    "on_missing_columns": cls.__config__.on_missing_columns,
                     "drop_invalid_rows": cls.__config__.drop_invalid_rows,
                 }
             else:
@@ -235,7 +274,18 @@ class _RootParsers(_ClassDescriptor):
     def __get__(self, obj, cls) -> list[Check]:
         if self.cache.get(cls) is None:
             df_parser_infos = cls._collect_parser_infos(DATAFRAME_PARSER_KEY)
-            self.cache[cls] = cls._extract_df_parsers(df_parser_infos)
+            field_parser_infos = typing.cast(
+                list[FieldParserInfo], cls._collect_parser_infos(PARSER_KEY)
+            )
+            self.cache[cls] = [
+                *cls._extract_df_parsers(df_parser_infos),
+                # ``@parser("target", source="src")`` derives a column, so it
+                # belongs to the schema rather than to the column it fills --
+                # a column-level parser cannot create its own column.
+                *cls._extract_derivation_parsers(
+                    field_parser_infos, field_names=list(cls.__fields__.keys())
+                ),
+            ]
 
         return self.cache[cls]
 
@@ -288,15 +338,21 @@ class DataFrameModel(Generic[TDataFrame, TSchema], BaseModel):
             cls.Config = type("Config", (cls.Config,), {"name": cls.__name__})
 
         super().__init_subclass__(**kwargs)
-        subclass_annotations = inspect.get_annotations(cls)
+        # Evaluate postponed annotations so metadata embedded in a
+        # ``FieldType`` alias is available while installing the descriptor.
+        # Fall back to the unevaluated annotations when a forward reference
+        # is not resolvable until schema collection.
+        try:
+            subclass_annotations = inspect.get_annotations(cls, eval_str=True)
+        except (NameError, TypeError):
+            subclass_annotations = inspect.get_annotations(cls)
 
         for field_name, annotation in subclass_annotations.items():
             if _is_field(field_name) and field_name not in cls.__dict__:
-                # No explicit Field assignment. If the annotation is an
-                # ``Annotated`` type that embeds a FieldInfo (e.g.
-                # ``Annotated[str, pa.Field(...)]``), use that FieldInfo so
-                # its metadata (description, title, etc.) is preserved.
-                field = _extract_annotated_field_info(annotation) or Field()
+                # No explicit Field assignment. If the annotation embeds a
+                # FieldInfo in ``Annotated`` or ``FieldType`` metadata, use
+                # it so its metadata is preserved.
+                field = _extract_field_info(annotation) or Field()
                 field.__set_name__(cls, field_name)
                 setattr(cls, field_name, field)
 
@@ -328,8 +384,13 @@ class DataFrameModel(Generic[TDataFrame, TSchema], BaseModel):
         for field, (annot_info, field_info) in cls._collect_fields().items():
             if isinstance(annot_info.arg, TypeVar):
                 if annot_info.arg in param_dict:
-                    raw_annot = annot_info.origin[param_dict[annot_info.arg]]  # type: ignore
-                    if annot_info.optional:
+                    raw_dtype: Any = param_dict[annot_info.arg]
+                    raw_annot = (
+                        annot_info.origin[raw_dtype]  # type: ignore
+                        if annot_info.origin is not None
+                        else raw_dtype
+                    )
+                    if annot_info.nullable or annot_info.optional:
                         raw_annot = Optional[raw_annot]  # noqa: UP045
                     extra["__annotations__"][field] = raw_annot
                     extra[field] = copy.deepcopy(field_info)
@@ -463,7 +524,14 @@ class DataFrameModel(Generic[TDataFrame, TSchema], BaseModel):
                     + f"not a '{type(field)}.'"
                 )
 
-            fields[field.name] = (AnnotationInfo(annotation), field)
+            annotation_info = AnnotationInfo(annotation)
+            if annotation_info.is_field and annotation_info.arg is None:
+                raise SchemaInitError(
+                    f"Invalid annotation '{field_name}: {annotation}'. "
+                    "pandera.typing.FieldType must be parameterized as "
+                    "FieldType[T]."
+                )
+            fields[field.name] = (annotation_info, field)
         return fields
 
     @classmethod
@@ -601,6 +669,9 @@ class DataFrameModel(Generic[TDataFrame, TSchema], BaseModel):
         """Collect field annotations from bases in mro reverse order."""
         parsers: dict[str, list[Parser]] = {}
         for parser_info in parser_infos:
+            if "source" in parser_info.parser_kwargs:
+                # handled as a schema-level derivation parser
+                continue
             parser_info_fields = {
                 field.name if isinstance(field, FieldInfo) else field
                 for field in parser_info.fields
@@ -623,6 +694,28 @@ class DataFrameModel(Generic[TDataFrame, TSchema], BaseModel):
         return parsers
 
     @classmethod
+    def _extract_derivation_parsers(
+        cls, parser_infos: list[FieldParserInfo], field_names: list[str]
+    ) -> list[Parser]:
+        """Build schema-level parsers from ``@parser(..., source=...)``."""
+        parsers: list[Parser] = []
+        for parser_info in parser_infos:
+            if "source" not in parser_info.parser_kwargs:
+                continue
+            targets = sorted(
+                field.name if isinstance(field, FieldInfo) else field
+                for field in parser_info.fields
+            )
+            missing = [f for f in targets if f not in field_names]
+            if missing:
+                raise SchemaInitError(
+                    f"Parser is assigned to non-existing field(s) {missing}."
+                )
+            parser_info.parser_kwargs.setdefault("target", targets)
+            parsers.append(parser_info.to_parser(cls))
+        return parsers
+
+    @classmethod
     def _extract_df_parsers(
         cls, parser_infos: list[ParserInfo]
     ) -> list[Parser]:
@@ -630,7 +723,7 @@ class DataFrameModel(Generic[TDataFrame, TSchema], BaseModel):
         return [parser_info.to_parser(cls) for parser_info in parser_infos]
 
     @classmethod
-    def get_metadata(cls) -> dict | None:
+    def get_metadata(cls) -> dict[Any, Any]:
         """Provide metadata for columns and schema level"""
         res: dict[Any, Any] = {"columns": {}}
         columns = cls._collect_fields()

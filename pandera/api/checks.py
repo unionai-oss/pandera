@@ -1,7 +1,7 @@
 """Data validation check definition."""
 
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Hashable, Iterable
 from typing import (
     Any,
     Optional,
@@ -21,7 +21,7 @@ class Check(BaseCheck):
     def __init__(
         self,
         check_fn: Callable,
-        groups: Union[str, list[str]] | None = None,
+        groups: Union[str, list[Hashable]] | None = None,
         groupby: Union[str, list[str], Callable] | None = None,
         ignore_na: bool = True,
         element_wise: bool = False,
@@ -65,7 +65,7 @@ class Check(BaseCheck):
             callable is passed, the expected signature is: ``Callable[
             [pd.DataFrame], pd.core.groupby.DataFrameGroupBy]``
 
-            The the case of ``Column`` checks, this function has access to the
+            In the case of ``Column`` checks, this function has access to the
             entire dataframe, but ``Column.name`` is selected from this
             DataFrameGroupby object so that a SeriesGroupBy object is passed
             into ``check_fn``.
@@ -214,12 +214,28 @@ class Check(BaseCheck):
         self.groupby = groupby
         if isinstance(groups, str):
             groups = [groups]
-        self.groups: list[str] | None = groups
+        self.groups: list[Hashable] | None = groups
 
         self.statistics = statistics or check_kwargs or {}
         self.statistics_args = [*self.statistics.keys()]
         self.strategy = strategy
         self.constraint = constraint
+
+    @property
+    def registry_name(self) -> str | None:
+        """Name this check can be looked up under in the ``Check`` registry.
+
+        ``name`` may have been replaced by a user-supplied ``name=``, which hides
+        the check from every registry lookup. The check function keeps the
+        dispatcher name, so fall back to it -- the same rule
+        :meth:`Check.__call__` applies for the backend reload (see #2042).
+        """
+        if self in Check:
+            return self.name
+        check_fn_name = getattr(self._check_fn, "__name__", None)
+        if check_fn_name is not None and hasattr(Check, check_fn_name):
+            return check_fn_name
+        return None
 
     def __call__(
         self,
@@ -690,6 +706,13 @@ class Check(BaseCheck):
         :param exact_value: Exact length of strings. (default: no exact value)
         :param kwargs: key-word arguments passed into the `Check` initializer.
         """
+        if args and not (
+            min_value is None and max_value is None and exact_value is None
+        ):
+            raise ValueError(
+                "str_length() got length arguments both positionally and as "
+                "keywords; pass them one way only"
+            )
         if len(args) == 1:
             # Single positional arg means exact length
             exact_value = args[0]
@@ -703,6 +726,12 @@ class Check(BaseCheck):
                 f"(min_value, max_value), got {len(args)}"
             )
 
+        if exact_value is not None and not (
+            min_value is None and max_value is None
+        ):
+            raise ValueError(
+                "exact_value cannot be combined with min_value or max_value"
+            )
         if exact_value is not None:
             return cls.from_builtin_check_name(
                 "str_length",
@@ -716,6 +745,19 @@ class Check(BaseCheck):
             raise ValueError(
                 "At least a minimum or a maximum need to be specified. Got "
                 "None."
+            )
+        # Both bounds are inclusive here, so only max < min is empty. Without
+        # this the check builds and then fails every string, which reads as a
+        # data problem rather than a transposed pair of arguments. in_range
+        # refuses the same mistake.
+        if (
+            min_value is not None
+            and max_value is not None
+            and max_value < min_value
+        ):
+            raise ValueError(
+                f"The combination of min_value = {min_value} and "
+                f"max_value = {max_value} defines an empty interval!"
             )
         return cls.from_builtin_check_name(
             "str_length",

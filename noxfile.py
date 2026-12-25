@@ -6,6 +6,7 @@
 
 # isort: skip_file
 import os
+import re
 import shutil
 import sys
 
@@ -22,10 +23,21 @@ nox.options.sessions = (
 PYTHON_VERSIONS = ["3.10", "3.11", "3.12", "3.13", "3.14"]
 PANDAS_VERSIONS = ["2.3.3", "3.0.0"]
 PYDANTIC_VERSIONS = ["1.10.11", "2.12.3"]
-POLARS_VERSIONS = ["0.20.0", "1.33.1"]
+POLARS_VERSIONS = ["1.20.0", "1.33.1", "1.42.1"]
 PACKAGE = "pandera"
 SOURCE_PATHS = PACKAGE, "tests", "noxfile.py"
 REQUIREMENT_PATH = "requirements.txt"
+
+
+def _is_polars_req(req: str) -> bool:
+    """Whether a requirement string refers to the ``polars`` package.
+
+    Matches ``polars``, ``polars >= 1.20.0``, ``polars>=1.20.0``, etc., but
+    not other packages like ``polars-lts-cpu``.
+    """
+    return re.match(r"polars\s*(?:[<>=!~;\[]|$)", req) is not None
+
+
 EXTRAS_REQUIRING_PANDAS = frozenset(
     [
         "io",
@@ -34,6 +46,12 @@ EXTRAS_REQUIRING_PANDAS = frozenset(
         "hypotheses",
         "strategies",
         "xarray",
+    ]
+)
+
+EXTRAS_REQUIRING_TORCH = frozenset(
+    [
+        "torch",
     ]
 )
 
@@ -142,9 +160,21 @@ def _testing_requirements(
     pydantic = pydantic or PYDANTIC_VERSIONS[-1]
     polars = polars or POLARS_VERSIONS[-1]
 
-    _requirements = PYPROJECT["project"]["dependencies"]
+    _requirements = [
+        *PYPROJECT["project"]["dependencies"],
+        *PYPROJECT["project"]["optional-dependencies"]["cli"],
+    ]
     if extra is not None:
         _requirements += PYPROJECT["project"]["optional-dependencies"][extra]
+    # the strategies extra ships a built-in Faker synthesis backend; its tests
+    # exercise it, so the strategies env must install the opt-in strategy-faker
+    # dependency (kept separate in pyproject so end-user installs stay light).
+    # The pyspark env runs the PySpark data-synthesis tests, which need it too.
+    if extra in ("strategies", "pyspark"):
+        _requirements += PYPROJECT["project"]["optional-dependencies"].get(
+            "strategy-faker", []
+        )
+
     # narwhals backend tests run with polars+ibis co-installed (TEST-03).
     if extra == "narwhals":
         _requirements += PYPROJECT["project"]["optional-dependencies"].get(
@@ -158,6 +188,12 @@ def _testing_requirements(
     if extra in EXTRAS_REQUIRING_PANDAS:
         _requirements.extend(
             PYPROJECT["project"]["optional-dependencies"]["pandas"]
+        )
+
+    # torch extra requires torch and tensordict
+    if extra in EXTRAS_REQUIRING_TORCH:
+        _requirements.extend(
+            PYPROJECT["project"]["optional-dependencies"]["torch"]
         )
 
     _requirements = list(set(_requirements))
@@ -182,9 +218,16 @@ def _testing_requirements(
             req = f"{req}, {_numpy}"
         if req == "pyarrow" or req.startswith("pyarrow "):
             req = "pyarrow >= 13"
+        if req.startswith("pyspark"):
+            # pyspark 4.2.0 leaks "Worker Monitor" python worker threads
+            # (regression of SPARK-35009), exhausting the macOS CI runner's
+            # per-process thread limit and crashing the JVM with
+            # "OutOfMemoryError: unable to create native thread". Pin until
+            # fixed upstream.
+            req = "pyspark[connect] >= 3.2.0, < 4.2"
         if req == "ibis-framework" or req.startswith("ibis-framework "):
             req = "ibis-framework[duckdb] >= 11.0.0"
-        if req == "polars":
+        if _is_polars_req(req):
             req = f"polars=={polars}"
 
         # for some reason uv will try to install an old version of dask,
@@ -221,8 +264,15 @@ DATAFRAME_EXTRAS = {
     "ibis",
     "xarray",
     "narwhals",  # TEST-03: narwhals backend runs with polars+ibis co-installed
+    "pyarrow",  # pyarrow.Table validation, served by the narwhals backends
+    "datafusion",  # datafusion.DataFrame validation via the narwhals plugin
+    "torch",
 }
 for extra in OPTIONAL_DEPENDENCIES:
+    if extra == "cli":
+        # Typer is merged into every test env via _testing_requirements; no
+        # separate tests/cli matrix session.
+        continue
     if extra == "pandas":
         # Only test upper and lower bounds of pandas and pydantic with the
         # pandas extra. The other dataframe library intregations assume either
@@ -317,7 +367,18 @@ def tests(
         ]
         if not CI_RUN:
             cov_args.append("--cov-report=html")
-        args = [*cov_args, path]
+        if extra == "all":
+            paths = ["tests"]
+        elif extra is None:
+            paths = ["tests/base/", "tests/cli/"]
+        elif extra == "pyspark":
+            paths = [path, "tests/cli/"]
+        else:
+            paths = [path]
+        args = [*cov_args, *paths]
+
+    if not session.posargs and extra == "pyspark":
+        env = {**env, "PANDERA_RUN_SPARK_CLI": "1"}
 
     session.run("pytest", *args, env=env)
     # tests/common/ has no pyspark marker — pytest -m pyspark would deselect every test there.
@@ -340,6 +401,13 @@ def tests_narwhals_backend(session: Session, extra: str) -> None:
     or tests/ibis/ suite then exercises the narwhals backend rather than the
     native one. Tests that expose narwhals backend gaps should be marked
     xfail in the test files.
+
+    pandas is intentionally NOT in this matrix: the full tests/pandas/ suite
+    exercises features the narwhals backend does not support (column-level
+    coerce, index/multiindex validation, parsers, hypothesis strategies).
+    Narwhals-backed pandas coverage lives in tests/narwhals/ (test_pandas_e2e,
+    test_pandas_narwhals_register, and the backends/ parity suite), which runs
+    in the unit-tests-narwhals CI job.
     """
     deps = PYPROJECT["project"]["optional-dependencies"]
     requirements = [
@@ -351,7 +419,7 @@ def tests_narwhals_backend(session: Session, extra: str) -> None:
     # pin polars to its latest tested version when installing polars
     if extra == "polars":
         requirements = [
-            f"polars=={POLARS_VERSIONS[-1]}" if r == "polars" else r
+            f"polars=={POLARS_VERSIONS[-1]}" if _is_polars_req(r) else r
             for r in requirements
         ]
     if extra == "ibis":
@@ -444,6 +512,9 @@ def docs(session: Session) -> None:
             "sphinx-build",
             *args,
         )
+
+    # Ensure torch is available for TensorDictModel doctests
+    session.run("python", "-c", "import torch")
 
     session.run("xdoctest", PACKAGE, "--quiet")
 

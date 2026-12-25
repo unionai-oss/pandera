@@ -3,6 +3,7 @@
 import copy
 import itertools
 import traceback
+import warnings
 from collections.abc import Callable
 from typing import Any, TypeVar
 
@@ -11,6 +12,7 @@ from pydantic import BaseModel
 
 from pandera.api.base.error_handler import ErrorHandler, get_error_category
 from pandera.api.pandas.types import is_table
+from pandera.api.parsers import compile_column_parsers
 from pandera.backends.base import ColumnInfo, CoreCheckResult, CoreParserResult
 from pandera.backends.pandas.base import (
     PandasSchemaBackend,
@@ -28,6 +30,7 @@ from pandera.errors import (
     SchemaError,
     SchemaErrorReason,
     SchemaErrors,
+    SchemaWarning,
 )
 from pandera.validation_depth import validate_scope, validation_type
 
@@ -63,6 +66,17 @@ class DataFrameSchemaBackend(PandasSchemaBackend):
         if not is_table(check_obj):
             raise TypeError(f"expected pd.DataFrame, got {type(check_obj)}")
 
+        if getattr(schema, "strict", None) == "filter" and inplace:
+            warnings.warn(
+                "Using ``strict='filter'`` together with ``validate(..., "
+                "inplace=True)`` is deprecated and will no longer be "
+                "supported in a future version. Column filtering no longer "
+                "mutates the input DataFrame in place; use the filtered "
+                "DataFrame returned by ``validate`` instead.",
+                FutureWarning,
+                stacklevel=2,
+            )
+
         if getattr(schema, "drop_invalid_rows", False) and not lazy:
             raise SchemaDefinitionError(
                 "When drop_invalid_rows is True, lazy must be set to True."
@@ -82,6 +96,10 @@ class DataFrameSchemaBackend(PandasSchemaBackend):
 
         # Collect status of columns against schema
         column_info = self.collect_column_info(check_obj, schema)
+
+        # Warn about optional columns that are absent from the input, based on
+        # the data as provided (i.e. before add_missing_columns runs).
+        self.warn_missing_optional_columns(check_obj, schema)
 
         core_parsers: list[tuple[Callable[..., Any], tuple[Any, ...]]] = [
             (self.add_missing_columns, (schema, column_info, lazy)),
@@ -129,11 +147,12 @@ class DataFrameSchemaBackend(PandasSchemaBackend):
         if error_handler.collected_errors:
             if getattr(schema, "drop_invalid_rows", False):
                 # if the failure cases are a string, it means the error is
-                # a schema-level error.
+                # a schema-level error. If there are none, no row is named
+                # as failing. Neither can be fixed by dropping rows.
                 if any(
                     isinstance(err.failure_cases, str)
                     for err in error_handler.schema_errors
-                ):
+                ) or self.has_errors_without_failure_cases(error_handler):
                     raise SchemaErrors(
                         schema=schema,
                         schema_errors=error_handler.schema_errors,
@@ -146,6 +165,13 @@ class DataFrameSchemaBackend(PandasSchemaBackend):
                     schema_errors=error_handler.schema_errors,
                     data=check_obj,
                 )
+
+        # Propagate nested Column drop_invalid_rows to the container output
+        # (non-mutating, see _apply_nested_drop_invalid_rows).
+        if any(getattr(c, "drop_invalid_rows", False) for c in components):
+            check_obj = self._apply_nested_drop_invalid_rows(
+                check_obj, components, lazy
+            )
 
         return check_obj
 
@@ -272,6 +298,33 @@ class DataFrameSchemaBackend(PandasSchemaBackend):
         assert all(check_passed)
         return check_results
 
+    def _apply_nested_drop_invalid_rows(
+        self,
+        check_obj: pd.DataFrame,
+        components: list,
+        lazy: bool,
+    ) -> pd.DataFrame:
+        """Non-mutating propagation of nested Column drop_invalid_rows.
+
+        A ``drop_invalid_rows`` component returns a filtered frame *instead of*
+        raising. ``run_schema_component_checks`` discards that frame, so rebind
+        the container's local ``check_obj`` to it here. Unlike the earlier
+        pandas fix (PR #2521), the caller's frame is never mutated — the drop
+        is propagated through a plain frame assignment.
+        """
+        for schema_component in components:
+            if not getattr(schema_component, "drop_invalid_rows", False):
+                continue
+            try:
+                result = schema_component.validate(
+                    check_obj, lazy=lazy, inplace=True
+                )
+            except (SchemaError, SchemaErrors):
+                continue
+            if is_table(result):
+                check_obj = result
+        return check_obj
+
     @validate_scope(scope=ValidationScope.DATA)
     def run_checks(
         self,
@@ -322,6 +375,44 @@ class DataFrameSchemaBackend(PandasSchemaBackend):
                     )
                 )
         return check_results
+
+    def warn_missing_optional_columns(
+        self,
+        check_obj: pd.DataFrame,
+        schema,
+    ) -> None:
+        """Emit a warning for optional columns absent from the dataframe.
+
+        A column is considered here only when it is optional
+        (``required=False``) and not a regex column. The action is resolved
+        from the column's ``on_missing`` attribute, falling back to the
+        schema-wide ``on_missing_columns`` option. Currently only ``"warn"``
+        is supported; anything else (including ``None``) is a no-op, which
+        preserves the default behavior of silently ignoring missing optional
+        columns.
+        """
+        schema_default = getattr(schema, "on_missing_columns", None)
+        if schema_default is None and not any(
+            getattr(col, "on_missing", None) is not None
+            for col in schema.columns.values()
+        ):
+            return
+
+        for col_name, col_schema in schema.columns.items():
+            if (
+                col_schema.regex
+                or col_schema.required
+                or col_name in check_obj.columns
+            ):
+                continue
+            action = getattr(col_schema, "on_missing", None) or schema_default
+            if action == "warn":
+                warnings.warn(
+                    f"optional column '{col_name}' is missing from the "
+                    "dataframe",
+                    SchemaWarning,
+                    stacklevel=2,
+                )
 
     def collect_column_info(
         self,
@@ -481,7 +572,8 @@ class DataFrameSchemaBackend(PandasSchemaBackend):
                 schema_cols_dict[col_name] = None
 
         concat_ordered_cols = []
-        for col_name in check_obj.columns:
+        # Adjacent columns sharing a label are kept together
+        for col_name, same_label_cols in itertools.groupby(check_obj.columns):
             pop_cols = []
             for next_col_name in iter(schema_cols_dict):
                 if (
@@ -498,8 +590,8 @@ class DataFrameSchemaBackend(PandasSchemaBackend):
                         schema_cols_dict.pop(pop_col)
                     break
 
-            # Add current column
-            concat_ordered_cols.append(col_name)
+            # Add current column(s)
+            concat_ordered_cols.extend(same_label_cols)
 
             # Pop current column if it exists in schema
             schema_cols_dict.pop(col_name, None)
@@ -522,8 +614,23 @@ class DataFrameSchemaBackend(PandasSchemaBackend):
         # Append missing columns
         concat_obj = pd.concat([check_obj, missing_obj], axis=1)
 
-        # Set column order
-        concat_obj = concat_obj[concat_ordered_cols]
+        # Set column order by position, since selecting by label would
+        # repeat columns whose label appears more than once
+        n_cols = check_obj.shape[1]
+        missing_col_positions = {
+            col_name: n_cols + i
+            for i, col_name in enumerate(missing_obj.columns)
+        }
+        existing_col_positions = iter(range(n_cols))
+        concat_obj = concat_obj.iloc[
+            :,
+            [
+                missing_col_positions[col_name]
+                if col_name in missing_col_positions
+                else next(existing_col_positions)
+                for col_name in concat_ordered_cols
+            ],
+        ]
 
         return concat_obj
 
@@ -548,9 +655,10 @@ class DataFrameSchemaBackend(PandasSchemaBackend):
         # series is relatively slow due to copying the index for
         # each one. Coerce dtypes afterwards instead.
         for c in missing_obj.columns:
-            missing_obj[c] = missing_cols_schema[c].dtype.try_coerce(
-                missing_obj[c]
-            )
+            if missing_cols_schema[c].dtype is not None:
+                missing_obj[c] = missing_cols_schema[c].dtype.try_coerce(
+                    missing_obj[c]
+                )
 
         return missing_obj
 
@@ -622,12 +730,10 @@ class DataFrameSchemaBackend(PandasSchemaBackend):
             )
 
         if schema.strict == "filter":
-            if type(check_obj).__module__.startswith("pyspark.pandas"):
-                # NOTE: remove this when we have a separate backend for pyspark
-                # pandas.
-                check_obj = check_obj.drop(labels=filter_out_columns, axis=1)
-            else:
-                check_obj.drop(labels=filter_out_columns, inplace=True, axis=1)
+            # NOTE: use a non-inplace drop. pandas deprecated the ``inplace``
+            # parameter of ``DataFrame.drop`` (removed in pandas >= 3.0), which
+            # previously triggered a DeprecationWarning. See #2599.
+            check_obj = check_obj.drop(labels=filter_out_columns, axis=1)
 
         return check_obj
 
@@ -786,7 +892,13 @@ class DataFrameSchemaBackend(PandasSchemaBackend):
 
         if schema.dtype is not None:
             obj = _try_coercion(_coerce_df_dtype, obj)
-        if schema.index is not None and (schema.index.coerce or schema.coerce):
+        if (
+            schema.index is not None
+            and (schema.index.coerce or schema.coerce)
+            # coercion of an index with parsers is deferred to index-level
+            # validation so that parsers run before coercion
+            and not getattr(schema.index, "parsers", None)
+        ):
             index_schema = copy.deepcopy(schema.index)
             if schema.coerce:
                 # coercing at the dataframe-level should apply index coercion
@@ -808,7 +920,7 @@ class DataFrameSchemaBackend(PandasSchemaBackend):
     def run_parsers(self, schema, check_obj: T) -> T:
         """Run parsers"""
         parser_results: list[CoreParserResult] = []
-        for parser_index, parser in enumerate(schema.parsers):
+        for parser_index, parser in enumerate(compile_column_parsers(schema)):
             result = self.run_parser(
                 check_obj,
                 parser,
@@ -898,7 +1010,7 @@ class DataFrameSchemaBackend(PandasSchemaBackend):
         keep_setting = convert_uniquesettings(schema.report_duplicates)
         temp_unique: list[list] = (
             [schema.unique]
-            if all(isinstance(x, str) for x in schema.unique)
+            if not any(isinstance(x, list) for x in schema.unique)
             else schema.unique
         )
         for lst in temp_unique:

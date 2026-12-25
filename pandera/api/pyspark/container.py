@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import sys
-from typing import TYPE_CHECKING, overload
+from typing import TYPE_CHECKING, Literal, overload
 
 from pyspark.sql import SparkSession
 from pyspark.sql.types import StructField, StructType
@@ -14,6 +14,7 @@ from pandera.backends.pyspark.register import register_pyspark_backends
 from pandera.config import get_config_context
 from pandera.dtypes import DataType
 from pandera.engines import pyspark_engine
+from pandera.import_utils import strategy_import_error
 from pandera.utils import docstring_substitution
 
 from .types import (
@@ -156,6 +157,62 @@ class DataFrameSchema(_DataFrameSchema[PySparkDataFrameTypes]):
 
         return _compare_dict(self) == _compare_dict(other)
 
+    ############################
+    # Schema Strategy Methods #
+    ############################
+
+    @strategy_import_error
+    def strategy(
+        self,
+        *,
+        size: int | None = None,
+        n_regex_columns: int = 1,
+        synthesis_backend: str | None = None,
+        seed: int | None = None,
+    ):
+        """Create a data-synthesis strategy for generating a PySpark DataFrame.
+
+        :param size: number of elements to generate.
+        :param n_regex_columns: number of regex columns to generate.
+        :param synthesis_backend: optional data-synthesis backend name (e.g.
+            ``"faker"``); ``None`` uses the default path.
+        :param seed: deterministic seed.
+        :returns: an object whose ``.example()`` returns a PySpark DataFrame.
+        """
+        import pandera.strategies.pyspark_strategies as st
+
+        if synthesis_backend is None:
+            synthesis_backend = get_config_context().synthesis_backend
+
+        return st.dataframe_strategy(
+            self,
+            size=size,
+            n_regex_columns=n_regex_columns,
+            synthesis_backend=synthesis_backend,
+            seed=seed,
+        )
+
+    def example(
+        self,
+        size: int | None = None,
+        n_regex_columns: int = 1,
+        synthesis_backend: str | None = None,
+        seed: int | None = None,
+    ):
+        """Generate an example of a particular size as a PySpark DataFrame.
+
+        :param size: number of elements in the generated DataFrame.
+        :param synthesis_backend: optional data-synthesis backend name.
+        :param seed: deterministic seed.
+        :returns: a PySpark DataFrame.
+        """
+        return self.strategy(
+            size=size,
+            n_regex_columns=n_regex_columns,
+            synthesis_backend=synthesis_backend,
+            seed=seed,
+        ).example()
+
     #####################
     # Schema IO Methods #
     #####################
@@ -207,6 +264,20 @@ class DataFrameSchema(_DataFrameSchema[PySparkDataFrameTypes]):
         from pandera.io import pyspark_sql_io
 
         return pyspark_sql_io.to_yaml(self, stream=stream, minimal=minimal)
+
+    def to_script(
+        self,
+        fp: str | os.PathLike | None = None,
+        *,
+        minimal: bool = True,
+        script_type: Literal["schema", "model"] = "schema",
+    ) -> str | None:
+        """Write schema or model script (see :mod:`pandera.io.pyspark_sql_io`)."""
+        from pandera.io import pyspark_sql_io
+
+        return pyspark_sql_io.to_script(
+            self, fp, minimal=minimal, script_type=script_type
+        )
 
     @classmethod
     def from_json(cls, source) -> Self:

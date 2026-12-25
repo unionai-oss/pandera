@@ -39,8 +39,8 @@ class PanderaConfig:
     export PANDERA_USE_NARWHALS_BACKEND=True
     export SILENCE_WARNING_PYDANTIC_MODEL=true
 
-    ``use_narwhals_backend``: when ``True``, Polars, Ibis, and PySpark SQL use
-    the Narwhals-powered validation backend. Backends register lazily on first
+    ``use_narwhals_backend``: when ``True``, Polars, Ibis, PySpark SQL, and
+    pandas use the Narwhals-powered validation backend. Backends register lazily on first
     schema use; changing this flag via :func:`~pandera.config.set_config`
     re-registers backends that were already registered in the current process.
     """
@@ -54,6 +54,11 @@ class PanderaConfig:
     cache_dataframe: bool = False
     keep_cached_dataframe: bool = False
     use_narwhals_backend: bool = False
+    # Optional default data-synthesis backend name (e.g. "faker"). When set,
+    # any ``strategy()`` / ``example()`` call without an explicit
+    # ``synthesis_backend=`` uses it. ``None`` keeps the default pure-
+    # ``hypothesis`` behavior.
+    synthesis_backend: str | None = None
     silenced_warnings: list[str] = field(default_factory=list)
 
     def is_warning_silenced(self, warning_name: str) -> bool:
@@ -62,6 +67,22 @@ class PanderaConfig:
 
 
 _TRUTHY = {"true", "True", "1"}
+
+
+def _coerce_validation_depth(
+    validation_depth: ValidationDepth | str | None,
+) -> ValidationDepth | None:
+    """Coerce a user-supplied validation depth into a ``ValidationDepth``.
+
+    ``ValidationDepth`` is a plain ``Enum``, so an un-coerced string compares
+    unequal to every member. Every ``@validate_scope`` gate is a
+    ``config.validation_depth == ValidationDepth.X`` comparison, so storing
+    the raw string turns depth gating into a silent no-op. Coercing here also
+    makes an unknown value raise ``ValueError`` instead of disabling gating.
+    """
+    if validation_depth is None:
+        return None
+    return ValidationDepth(validation_depth)
 
 
 def _silenced_warnings_from_env() -> list[str]:
@@ -81,9 +102,9 @@ def _config_from_env_vars():
         os.environ.get("PANDERA_VALIDATION_ENABLED", "True") in _TRUTHY
     )
 
-    validation_depth = os.environ.get("PANDERA_VALIDATION_DEPTH", None)
-    if validation_depth is not None:
-        validation_depth = ValidationDepth(validation_depth)
+    validation_depth = _coerce_validation_depth(
+        os.environ.get("PANDERA_VALIDATION_DEPTH", None)
+    )
 
     cache_dataframe = (
         os.environ.get("PANDERA_CACHE_DATAFRAME", "False") in _TRUTHY
@@ -94,6 +115,7 @@ def _config_from_env_vars():
     use_narwhals_backend = (
         os.environ.get("PANDERA_USE_NARWHALS_BACKEND", "False") in _TRUTHY
     )
+    synthesis_backend = os.environ.get("PANDERA_SYNTHESIS_BACKEND", None)
 
     return PanderaConfig(
         validation_enabled=validation_enabled,
@@ -101,6 +123,7 @@ def _config_from_env_vars():
         cache_dataframe=cache_dataframe,
         keep_cached_dataframe=keep_cached_dataframe,
         use_narwhals_backend=use_narwhals_backend,
+        synthesis_backend=synthesis_backend,
         silenced_warnings=_silenced_warnings_from_env(),
     )
 
@@ -146,25 +169,30 @@ _CONTEXT_CONFIG = _ContextConfig(_copy_config(CONFIG))
 
 def set_config(
     validation_enabled: bool | None = None,
-    validation_depth: ValidationDepth | None = None,
+    validation_depth: ValidationDepth | str | None = None,
     cache_dataframe: bool | None = None,
     keep_cached_dataframe: bool | None = None,
     use_narwhals_backend: bool | None = None,
+    synthesis_backend: str | None = None,
     silenced_warnings: list[str] | None = None,
 ) -> None:
     """Set global configuration options.
 
     Args:
         validation_enabled: Enable or disable validation (default: None)
-        validation_depth: Validation depth level (SCHEMA_ONLY, DATA_ONLY, SCHEMA_AND_DATA)
+        validation_depth: Validation depth level (SCHEMA_ONLY, DATA_ONLY,
+            SCHEMA_AND_DATA), as a ``ValidationDepth`` or its string name
         cache_dataframe: Whether to cache dataframes during validation (default: None)
         keep_cached_dataframe: Whether to keep cached dataframes after validation (default: None)
         use_narwhals_backend: Enable Narwhals-powered backend for compatible backends (default: None)
+        synthesis_backend: Default data-synthesis backend name, or None for the
+            pure-``hypothesis`` default (default: None)
         silenced_warnings: List of warning names to silence (default: None)
 
     Note:
-        Changing ``use_narwhals_backend`` re-registers Polars, Ibis, and PySpark
-        validation backends that were already registered in the current process.
+        Changing ``use_narwhals_backend`` re-registers Polars, Ibis, PySpark,
+        and pandas validation backends that were already registered in the
+        current process.
         Backends that have not yet been registered pick up the new value on first
         schema use. See the Narwhals backend documentation for details.
     """
@@ -173,13 +201,15 @@ def set_config(
     if validation_enabled is not None:
         CONFIG.validation_enabled = validation_enabled
     if validation_depth is not None:
-        CONFIG.validation_depth = validation_depth
+        CONFIG.validation_depth = _coerce_validation_depth(validation_depth)
     if cache_dataframe is not None:
         CONFIG.cache_dataframe = cache_dataframe
     if keep_cached_dataframe is not None:
         CONFIG.keep_cached_dataframe = keep_cached_dataframe
     if use_narwhals_backend is not None:
         CONFIG.use_narwhals_backend = use_narwhals_backend
+    if synthesis_backend is not None:
+        CONFIG.synthesis_backend = synthesis_backend
     if silenced_warnings is not None:
         CONFIG.silenced_warnings = silenced_warnings
 
@@ -199,10 +229,11 @@ def set_config(
 @contextmanager
 def config_context(
     validation_enabled: bool | None = None,
-    validation_depth: ValidationDepth | None = None,
+    validation_depth: ValidationDepth | str | None = None,
     cache_dataframe: bool | None = None,
     keep_cached_dataframe: bool | None = None,
     use_narwhals_backend: bool | None = None,
+    synthesis_backend: str | None = None,
     silenced_warnings: list[str] | None = None,
 ):
     """Temporarily set pandera config options to custom settings."""
@@ -212,13 +243,17 @@ def config_context(
     if validation_enabled is not None:
         context_config.validation_enabled = validation_enabled
     if validation_depth is not None:
-        context_config.validation_depth = validation_depth
+        context_config.validation_depth = _coerce_validation_depth(
+            validation_depth
+        )
     if cache_dataframe is not None:
         context_config.cache_dataframe = cache_dataframe
     if keep_cached_dataframe is not None:
         context_config.keep_cached_dataframe = keep_cached_dataframe
     if use_narwhals_backend is not None:
         context_config.use_narwhals_backend = use_narwhals_backend
+    if synthesis_backend is not None:
+        context_config.synthesis_backend = synthesis_backend
     if silenced_warnings is not None:
         context_config.silenced_warnings = silenced_warnings.copy()
 

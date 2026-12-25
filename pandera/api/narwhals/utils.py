@@ -24,6 +24,25 @@ _SQL_LAZY_IMPLEMENTATIONS: frozenset = frozenset(
     }
 )
 
+# Eager pandas-like implementations. These are wrapped as ``nw.DataFrame``
+# (then ``.lazy()``-ed by the backend) and unwrap back to a pandas-API frame.
+# They share pandas dtype semantics (e.g. numpy object columns, NaN-based
+# missing integers) that the backend special-cases in a few places.
+_EAGER_PANDAS_LIKE_IMPLEMENTATIONS: frozenset = frozenset(
+    {
+        nw.Implementation.PANDAS,
+        nw.Implementation.MODIN,
+        nw.Implementation.CUDF,
+    }
+)
+
+
+def _is_pandas_like(frame) -> bool:
+    """True if frame is backed by an eager pandas-like implementation."""
+    if not isinstance(frame, (nw.DataFrame, nw.LazyFrame)):
+        return False
+    return frame.implementation in _EAGER_PANDAS_LIKE_IMPLEMENTATIONS
+
 
 def _to_native(frame):
     """Convert a Narwhals frame to its native backend frame.
@@ -76,6 +95,20 @@ def _is_lazy(frame) -> bool:
     if isinstance(frame, nw.DataFrame):
         return _is_sql_lazy(frame)
     return False
+
+
+def _is_plugin_lazy(frame) -> bool:
+    """True if frame is a ``nw.LazyFrame`` whose implementation is ``UNKNOWN``.
+
+    Narwhals plugins (e.g. ``narwhals-datafusion``) cannot add a member to
+    ``nw.Implementation``, so their frames report ``UNKNOWN`` and are missed
+    by ``_is_sql_lazy``. pandera assumes such a frame is a lazy query plan
+    without ``tail`` support, which holds for ``narwhals-datafusion``.
+    """
+    return (
+        isinstance(frame, nw.LazyFrame)
+        and frame.implementation is nw.Implementation.UNKNOWN
+    )
 
 
 def _unwrap_failure_cases(fc):

@@ -2,6 +2,7 @@
 
 import datetime as dt
 import warnings
+import zoneinfo
 from typing import Any, Optional
 
 import hypothesis
@@ -643,6 +644,56 @@ def test_pandas_datetime_time_zone_agnostic_invalid_data_raises():
         dtype._prepare_coerce_time_zone_agnostic(pd.Series(["not_a_datetime"]))
 
 
+def test_pandas_datetime_tz_aware_check_normalizes_timezone():
+    """Timezone-aware dtypes that render identically should match (GH#1839).
+
+    Libraries such as pendulum build timezone objects that pandas does not
+    recognize as canonical UTC, so a direct ``DatetimeTZDtype`` comparison
+    fails even though both render as ``datetime64[ns, UTC]``.
+    ``zoneinfo.ZoneInfo.no_cache`` reproduces this without depending on
+    pendulum.
+    """
+    # a non-canonical UTC tz object, like the one pendulum produces
+    noncanonical_utc = zoneinfo.ZoneInfo.no_cache("UTC")
+    data_dtype = pd.DatetimeTZDtype("ns", noncanonical_utc)
+    schema_dtype = pandas_engine.DateTime(tz="UTC")
+
+    # sanity check: this reproduces the underlying mismatch
+    assert data_dtype != schema_dtype.type
+    assert str(data_dtype) == str(schema_dtype.type)
+
+    # the engine check should treat them as equivalent
+    assert schema_dtype.check(pandas_engine.Engine.dtype(data_dtype))
+
+    # end-to-end: validating a tz-aware index built from such a tz object
+    index = (
+        pd.DatetimeIndex(["2023-01-01", "2023-01-02"])
+        .tz_localize(noncanonical_utc)
+        .as_unit("ns")
+    )
+    df = pd.DataFrame({"col1": [1.0, 2.0]}, index=index)
+    schema = pa.DataFrameSchema(
+        {".*": pa.Column(float, regex=True, nullable=False)},
+        index=pa.Index(dtype=pd.DatetimeTZDtype(tz="UTC")),
+        unique_column_names=True,
+    )
+    schema.validate(df)
+
+    # a genuinely different timezone must still fail
+    mismatched = pa.DataFrameSchema(
+        index=pa.Index(dtype=pd.DatetimeTZDtype(tz="America/New_York"))
+    )
+    with pytest.raises(SchemaError):
+        mismatched.validate(df)
+
+    # the fallback must not equate tz-aware with tz-naive datetime dtypes
+    naive_dtype = pandas_engine.Engine.dtype("datetime64[ns]")
+    assert not schema_dtype.check(naive_dtype)
+
+    # nor with arguments that aren't recognized dtypes at all
+    assert not schema_dtype.check("not_a_dtype")
+
+
 @hypothesis.settings(max_examples=1000)
 @pytest.mark.parametrize("to_df", [True, False])
 @given(
@@ -727,6 +778,47 @@ def test_pandas_arrow_dtype(data, dtype):
 
     coerced_data = dtype.coerce(data)
     assert coerced_data.dtype == dtype.type
+
+
+@pytest.mark.parametrize(
+    "pyarrow_dtype",
+    [
+        pyarrow.timestamp("us"),
+        pyarrow.timestamp("ns", tz="UTC"),
+        pyarrow.timestamp("ms", tz="Europe/Oslo"),
+        pyarrow.duration("s"),
+        pyarrow.time32("ms"),
+        pyarrow.time64("us"),
+    ],
+    ids=str,
+)
+def test_pandas_arrow_dtype_string_alias(pyarrow_dtype):
+    """The string alias of a parametrized pyarrow dtype, e.g.
+    "timestamp[us][pyarrow]", resolves like the pd.ArrowDtype itself."""
+    arrow_dtype = pd.ArrowDtype(pyarrow_dtype)
+
+    dtype = pandas_engine.Engine.dtype(str(arrow_dtype))
+
+    assert dtype == pandas_engine.Engine.dtype(arrow_dtype)
+    assert dtype.type == arrow_dtype
+
+
+@pytest.mark.parametrize(
+    ("alias", "pyarrow_dtype"),
+    [
+        ("float32[pyarrow]", pyarrow.float32()),
+        ("f8[pyarrow]", pyarrow.float64()),
+        ("i8[pyarrow]", pyarrow.int64()),
+        ("boolean[pyarrow]", pyarrow.bool_()),
+        ("date64[pyarrow]", pyarrow.date64()),
+    ],
+)
+def test_pandas_arrow_dtype_other_aliases(alias, pyarrow_dtype):
+    """Aliases that pandas maps to a registered pd.ArrowDtype keep that
+    dtype instead of being resolved from the bare pyarrow type."""
+    dtype = pandas_engine.Engine.dtype(alias)
+
+    assert dtype.type == pd.ArrowDtype(pyarrow_dtype)
 
 
 pandas_arrow_dtype_error_cases = (
@@ -884,3 +976,53 @@ def test_pandas_arrow_struct_dtype(data, expected_output):
             assert (
                 failure_case["failure_case"] == expected_value["failure_case"]
             )
+
+
+@pytest.mark.parametrize(
+    "numpy_dtype, scalar_type",
+    [
+        (np.dtype("S16"), np.bytes_),
+        (np.dtype("S1"), np.bytes_),
+        (np.dtype("U16"), np.str_),
+        (np.dtype("U100"), np.str_),
+    ],
+)
+def test_itemsize_parameterized_numpy_dtype(numpy_dtype, scalar_type):
+    """Itemsize-parameterized numpy dtypes resolve like their scalar type.
+
+    ``np.dtype("S16").name`` is ``"bytes128"``, which ``np.dtype`` cannot parse
+    back, so normalizing through ``name`` used to raise
+    ``TypeError: data type 'bytes128' not understood``. See
+    https://github.com/unionai-oss/pandera/issues/1270
+    """
+    assert pandas_engine.Engine.dtype(
+        numpy_dtype
+    ) == pandas_engine.Engine.dtype(scalar_type)
+
+
+def test_itemsize_parameterized_numpy_dtype_validates():
+    """A schema declared with a sized numpy dtype validates matching data."""
+    schema = pa.DataFrameSchema({"a": pa.Column(np.dtype("S16"))})
+    df = pd.DataFrame({"a": np.array([b"ab", b"cd"], dtype="S16")})
+    assert schema.validate(df).shape == (2, 1)
+
+
+@pytest.mark.parametrize(
+    "alias, expected_alias_of",
+    [
+        (np.intc, np.int32),
+        (np.uintc, np.uint32),
+        (np.longlong, np.int64),
+        (np.ulonglong, np.uint64),
+    ],
+)
+def test_platform_alias_numpy_dtype_still_normalized(alias, expected_alias_of):
+    """Platform-specific aliases must still normalize to fixed-width dtypes.
+
+    This is the behavior the ``name`` round-trip exists for, and it is not
+    reproduced by using ``np.dtype.type`` directly: ``np.dtype("longlong").type``
+    is ``np.longlong``, not ``np.int64``.
+    """
+    assert pandas_engine.Engine.dtype(alias).type == np.dtype(
+        expected_alias_of
+    )

@@ -41,7 +41,7 @@ export PANDERA_USE_NARWHALS_BACKEND=True
 ```python
 import pandera.polars as pa
 
-pa.set_config(use_narwhals_backend=True)
+pa.config.set_config(use_narwhals_backend=True)
 ```
 
 You can call {func}`~pandera.polars.set_config` before or after importing
@@ -51,12 +51,15 @@ for details on lazy registration and runtime re-registration.
 
 Then you can use pandera schemas to validate polars dataframes. In the example
 below we'll use the {ref}`class-based API <dataframe-models>` to define a
-{py:class}`~pandera.api.polars.model.DataFrameModel`, which we then use to
-validate a {py:class}`polars.LazyFrame` object.
+{py:class}`~pandera.api.polars.model.DataFrameModel` and validate a
+{py:class}`polars.LazyFrame`. The return type is ``LazyFrame[Schema]``, which
+preserves the schema for static type checkers. The result is still lazy, so
+call ``collect()`` to execute the query.
 
 ```{code-cell} python
 import pandera.polars as pa
 import polars as pl
+from pandera.typing.polars import LazyFrame
 
 
 class Schema(pa.DataFrameModel):
@@ -79,7 +82,8 @@ lf = pl.LazyFrame(
         'price': [8, 12, 10, 16, 20, 18],
     }
 )
-Schema.validate(lf).collect()
+validated_lf: LazyFrame[Schema] = Schema.validate(lf)
+validated_lf.collect()
 ```
 
 You can also use the {py:func}`~pandera.decorators.check_types` decorator to
@@ -120,11 +124,36 @@ schema.validate(df)
 
 ## Synthesizing data for testing
 
-:::{warning}
-The {ref}`data-synthesis-strategies` functionality is not yet supported in
-the polars integration. At this time you can use the polars-native
+`DataFrameSchema.strategy()` and `DataFrameSchema.example()` are supported for
+Polars and return a native `pl.DataFrame`. See
+{ref}`per-backend synthesis<synthesis-per-backend>` for the cross-backend contract.
+
+```{code-cell} python
+import pandera.polars as pa
+import polars as pl
+
+schema = pa.DataFrameSchema(
+    {
+        "a": pa.Column(int, pa.Check.in_range(1, 100)),
+        "b": pa.Column(str),
+    }
+)
+
+schema.example(size=3)
+```
+
+The generated frame validates against the schema like any other:
+
+```{code-cell} python
+schema.validate(schema.example(size=5))
+```
+
+:::{note}
+Synthesis is a separate capability from validation. `polars.DataFrame`s are
+eager, so `example()` materialises a frame directly; it does not produce a
+lazy `LazyFrame`, and it is unrelated to polars' native
 [parametric testing](https://docs.pola.rs/py-polars/html/reference/testing.html#parametric-testing)
-functions to generate test data for polars.
+helpers, which you can still use to build your own test data.
 :::
 
 ## How it works
@@ -509,12 +538,79 @@ class ModelWithAnnotated(pa.DataFrameModel):
 ```{testcode} polars
 class ModelWithDtypeKwargs(pa.DataFrameModel):
     list_col: pl.List = pa.Field(dtype_kwargs={"inner": pl.Int64()})
-    array_col: pl.Array = pa.Field(dtype_kwargs={"inner": pl.Int64(), "width": 3})
+    array_col: pl.Array = pa.Field(dtype_kwargs={"inner": pl.Int64(), "shape": 3})
     struct_col: pl.Struct = pa.Field(dtype_kwargs={"fields": {"a": pl.Utf8(), "b": pl.Float64()}})
 ```
 :::
 
 ::::
+
+(nested-schemas)=
+### Nested DataFrameModels/DataFrameSchemas
+
+:::{note}
+This feature is currently only supported for the `polars` backend.
+:::
+
+In addition to plain `pl.Struct` columns, you can compose a
+`DataFrameModel`/`DataFrameSchema` as a column of another one. The struct
+dtype is derived automatically from the nested schema's columns, and
+validating the outer dataframe also validates every field of the nested
+struct against the nested schema's own constraints -- dtypes, nullability,
+uniqueness, and checks -- including further levels of nesting:
+
+```python
+import polars as pl
+import pandera.polars as pa
+
+class Coordinates(pa.DataFrameModel):
+    x: int = pa.Field(nullable=False)
+    y: int = pa.Field(nullable=False)
+
+class Location(pa.DataFrameModel):
+    name: str
+    coordinates: Coordinates
+
+data = pl.DataFrame({
+    "name": ["home", "work"],
+    "coordinates": [{"x": 0, "y": 0}, {"x": 1, "y": 2}],
+})
+Location.validate(data)
+```
+
+This also works with the object-based `DataFrameSchema` API:
+
+```python
+coordinates_schema = pa.DataFrameSchema({
+    "x": pa.Column(int, nullable=False),
+    "y": pa.Column(int, nullable=False),
+})
+
+location_schema = pa.DataFrameSchema({
+    "name": pa.Column(str),
+    "coordinates": pa.Column(coordinates_schema, coerce=True),
+})
+
+location_schema.validate(data)
+```
+
+A nested column is coerced automatically (there's no need to set
+`coerce=True` on a `DataFrameModel` field), since coercion is how the
+nested schema's validation logic runs. If a nested field fails validation,
+the raised `SchemaError`/`SchemaErrors` reports which nested column failed
+and why.
+
+If the outer column itself is nullable (`pa.Field(nullable=True)` or
+`pa.Column(..., nullable=True)`), rows where the whole nested record is
+`null` are not validated against the nested schema's field-level
+constraints -- that's the outer column's own nullability to enforce.
+
+:::{warning}
+Nested `DataFrameModel`/`DataFrameSchema` columns are currently supported
+for `pl.Struct`-typed columns. Validating a `DataFrameModel`/`DataFrameSchema`
+nested inside a `pl.List` (i.e. a list of structs) is not yet supported.
+:::
+
 
 ### Time-agnostic DateTime
 
@@ -567,26 +663,33 @@ class DateTimeModel(pa.DataFrameModel):
 
 ::::
 
-### Embedding `Field` metadata in `Annotated`
+### Field metadata for typed model fields
 
-You can also embed a {func}`~pandera.api.dataframe.model_components.Field`
-directly inside {data}`typing.Annotated` to attach column-level metadata
-— such as `description`, `title`, `unique`, checks (`ge`, `le`, `isin`,
-…), or custom `metadata` — without providing an explicit `= pa.Field(...)`
-assignment. This works for plain types as well as parameterized polars
-dtypes:
+You can embed a backend-specific `pa.Field(...)` object as additional metadata
+in the typing-only {py:class}`pandera.typing.FieldType` descriptor. This
+attaches column-level metadata such as `description`, `title`, `unique`,
+checks such as `ge`, `le`, and `isin`, or custom `metadata` without a separate
+assignment. For parameterized polars dtypes, use the checker-friendly
+assignment form to pass `dtype_kwargs`:
+
+These metadata-in-type-argument examples are runtime syntax. When checking a
+model with `ty`, use `FieldType[T] = pa.Field(...)` so the type argument contains
+only types.
 
 ```{testcode} polars
 import polars as pl
+from pandera.typing import FieldType
+from pandera.engines import polars_engine as pe
 
 
 class ProductsModel(pa.DataFrameModel):
-    name: Annotated[str, pa.Field(description="Product name")]
-    price: Annotated[float, pa.Field(ge=0.0, description="Unit price")]
-    sku: Annotated[int, pa.Field(unique=True, title="SKU")]
-    created_at: Annotated[
-        pl.Datetime, "ms", "UTC", pa.Field(description="Created timestamp")
-    ]
+    name: FieldType[str, pa.Field(description="Product name")]
+    price: FieldType[float, pa.Field(ge=0.0, description="Unit price")]
+    sku: FieldType[int, pa.Field(unique=True, title="SKU")]
+    created_at: FieldType[pe.DateTime] = pa.Field(
+        dtype_kwargs={"time_unit": "ms", "time_zone": "UTC"},
+        description="Created timestamp",
+    )
 
 
 schema = ProductsModel.to_schema()

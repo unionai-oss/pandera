@@ -19,6 +19,40 @@ from pandera.engines.type_aliases import PandasObject
 from pandera.system import FLOAT_128_AVAILABLE
 
 
+def _check_integer_overflow(original: Any, coerced: Any) -> None:
+    """Raise if an integer-to-integer coercion silently wrapped around.
+
+    numpy integer casts wrap on overflow, so ``astype`` "succeeds" while
+    changing the value (``300`` to ``int8`` gives ``44``, ``-1`` to ``uint8``
+    gives ``255``). Only integer-to-integer casts are checked: float-to-integer
+    truncation is an intentional, documented cast.
+    """
+    original_kind = getattr(getattr(original, "dtype", None), "kind", None)
+    coerced_kind = getattr(getattr(coerced, "dtype", None), "kind", None)
+    if original_kind not in ("i", "u") or coerced_kind not in ("i", "u"):
+        return
+    if len(original) == 0:
+        return
+
+    # Compare against the target's bounds rather than round-tripping: a
+    # round-trip cannot detect every wrap (-1 -> uint64 -> int64 is -1 again).
+    # Reducing first keeps this to two passes, and int() is exact for the
+    # arbitrary-precision comparison against uint64 bounds.
+    #
+    # Use the container's own bound .min()/.max() methods rather than the
+    # np.min()/np.max() free functions: numpy's reduction dispatch calls
+    # obj.min(axis=..., out=..., **kwargs) under the hood, which modin and
+    # pyspark.pandas Series don't support, raising unrelated errors that get
+    # reported as coercion failures. The bound methods work uniformly across
+    # numpy arrays, pandas, modin, and pyspark.pandas.
+    info = np.iinfo(np.dtype(coerced.dtype))
+    if int(original.min()) < info.min or int(original.max()) > info.max:
+        raise OverflowError(
+            f"Cannot coerce {original.dtype} to {coerced.dtype}: value(s) "
+            f"outside [{info.min}, {info.max}] would wrap around."
+        )
+
+
 @immutable(init=True)
 class DataType(dtypes.DataType):
     """Base `DataType` for boxing Numpy data types."""
@@ -36,7 +70,8 @@ class DataType(dtypes.DataType):
             f"'{dtype_cls}' support is not guaranteed.\n"
             + "Usage Tip: Consider writing a custom "
             + "pandera.dtypes.DataType or opening an issue at "
-            + "https://github.com/pandera-dev/pandera"
+            + "https://github.com/pandera-dev/pandera",
+            stacklevel=2,
         )
 
     def __post_init__(self):
@@ -53,6 +88,7 @@ class DataType(dtypes.DataType):
         if type(data_container).__module__.startswith("modin.pandas"):
             # NOTE: this is a hack to enable catching of errors in modin
             coerced.__str__()
+        _check_integer_overflow(data_container, coerced)
         return coerced
 
     def coerce_value(self, value: Any) -> Any:
@@ -114,12 +150,46 @@ class Engine(metaclass=engine.Engine, base_pandera_dtypes=DataType):
 ###############################################################################
 
 
+def _contains_strings(data: Any) -> bool:
+    """Whether a 1-d container holds any ``str`` or ``bytes`` value."""
+    kind = getattr(data.dtype, "kind", None)
+    if kind in ("S", "U", "T"):
+        return len(data) > 0
+    if kind != "O":
+        return False
+    values = data.ravel() if isinstance(data, np.ndarray) else data
+    return any(isinstance(value, (str, bytes)) for value in values)
+
+
 @Engine.register_dtype(
     equivalents=["bool", bool, np.bool_, dtypes.Bool, dtypes.Bool()]
 )
 @immutable
 class Bool(DataType, dtypes.Bool):
     type = np.dtype("bool")
+
+    def coerce(
+        self, data_container: Union[PandasObject, np.ndarray]
+    ) -> Union[PandasObject, np.ndarray]:
+        # numpy casts every non-empty string to True, so "False", "0" and
+        # "no" would all become True. Treat strings as a coercion failure;
+        # the pandas "boolean" and polars Boolean types also reject them.
+        data: Any = data_container
+        columns = (
+            [data.iloc[:, i] for i in range(data.shape[1])]
+            if hasattr(data, "columns")
+            else [data]
+        )
+        if any(_contains_strings(column) for column in columns):
+            raise TypeError(f"strings cannot be coerced to type {self.type}")
+        return super().coerce(data_container)
+
+    def coerce_value(self, value: Any) -> Any:
+        if isinstance(value, (str, bytes)):
+            raise TypeError(
+                f"value {value!r} cannot be coerced to type {self.type}"
+            )
+        return super().coerce_value(value)
 
 
 def _build_number_equivalents(

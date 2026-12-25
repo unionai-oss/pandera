@@ -6,6 +6,7 @@ import polars as pl
 import pytest
 
 import pandera.polars as pa
+from pandera.errors import SchemaError
 from pandera.schema_inference.polars import (
     infer_dataframe_schema,
     infer_schema,
@@ -19,6 +20,35 @@ def test_infer_dataframe_schema_basic() -> None:
     assert isinstance(schema, pa.DataFrameSchema)
     assert schema.coerce is True
     assert set(schema.columns) == {"a", "b"}
+    b_checks = schema.columns["b"].checks
+    assert b_checks is not None
+    assert any(c.name == "str_length" for c in b_checks)
+
+
+@pytest.mark.parametrize("dtype", [pl.Int64, pl.UInt64])
+def test_infer_dataframe_schema_preserves_large_integer_bounds(
+    dtype: type[pl.DataType],
+) -> None:
+    """Infer exact bounds for signed and unsigned integers."""
+    lo, hi = 2**53 + 1, 2**53 + 3
+    dtypes = {"a": dtype}
+    df = pl.DataFrame({"a": [lo, hi]}, schema=dtypes)
+    schema = infer_dataframe_schema(df)
+
+    column_checks = schema.columns["a"].checks
+    assert column_checks is not None
+    checks = {check.name: check for check in column_checks}
+    lower = checks["greater_than_or_equal_to"].statistics["min_value"]
+    upper = checks["less_than_or_equal_to"].statistics["max_value"]
+    assert type(lower) is int
+    assert type(upper) is int
+    assert (lower, upper) == (lo, hi)
+
+    assert schema.validate(df).equals(df)
+    with pytest.raises(SchemaError, match="greater_than_or_equal_to"):
+        schema.validate(pl.DataFrame({"a": [lo - 1]}, schema=dtypes))
+    with pytest.raises(SchemaError, match="less_than_or_equal_to"):
+        schema.validate(pl.DataFrame({"a": [hi + 1]}, schema=dtypes))
 
 
 def test_infer_schema_lazyframe() -> None:

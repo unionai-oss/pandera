@@ -54,13 +54,21 @@ class FieldInfo(BaseFieldInfo):
         dtype: Any,
         checks: CheckArg | None = None,
         parsers: ParserArg | None = None,
+        nullable: bool = False,
         required: bool = True,
         name: str | None = None,
     ) -> dict[str, Any]:
         """Create a schema_components.Column from a field."""
+        nullable = self.nullable if self.nullable_explicit else nullable
+        required = self.required if self.required_explicit else required
+        # ``on_missing`` is only forwarded when explicitly set so that
+        # backends whose ``Column`` does not (yet) support it are unaffected.
+        extra = (
+            {} if self.on_missing is None else {"on_missing": self.on_missing}
+        )
         return self._get_schema_properties(
             dtype,
-            nullable=self.nullable,
+            nullable=nullable,
             unique=self.unique,
             coerce=self.coerce,
             regex=self.regex,
@@ -72,22 +80,27 @@ class FieldInfo(BaseFieldInfo):
             description=self.description,
             default=self.default,
             metadata=self.metadata,
+            **extra,
         )
 
     def index_properties(
         self,
         dtype: Any,
         checks: CheckArg | None = None,
+        parsers: ParserArg | None = None,
+        nullable: bool = False,
         name: str | None = None,
     ) -> dict[str, Any]:
         """Create a schema_components.Index from a field."""
+        nullable = self.nullable if self.nullable_explicit else nullable
         return self._get_schema_properties(
             dtype,
-            nullable=self.nullable,
+            nullable=nullable,
             unique=self.unique,
             coerce=self.coerce,
             name=name,
             checks=checks,
+            parsers=parsers,
             title=self.title,
             description=self.description,
             default=self.default,
@@ -108,7 +121,43 @@ class FieldInfo(BaseFieldInfo):
             "title": self.title,
             "description": self.description,
             "metadata": self.metadata,
+            "on_missing": self.on_missing,
         }
+
+
+class ParsedFieldInfo(FieldInfo):
+    """A :class:`FieldInfo` that also declares how its column is derived."""
+
+    __slots__ = ("parser", "source", "on_error")
+
+    # annotations only: ``__slots__`` provides the storage
+    parser: Any
+    source: Any
+    on_error: str
+
+    def column_properties(
+        self,
+        dtype: Any,
+        checks: CheckArg | None = None,
+        parsers: ParserArg | None = None,
+        nullable: bool = False,
+        required: bool = True,
+        name: str | None = None,
+    ) -> dict[str, Any]:
+        properties = super().column_properties(
+            dtype,
+            checks=checks,
+            parsers=parsers,
+            nullable=nullable,
+            required=required,
+            name=name,
+        )
+        properties.update(
+            parser=self.parser,
+            source=self.source,
+            on_error=self.on_error,
+        )
+        return properties
 
 
 def Field(
@@ -140,7 +189,8 @@ def Field(
     ] = None,
     str_matches: str | None = None,
     str_startswith: str | None = None,
-    nullable: bool = False,
+    nullable: bool | None = None,
+    required: bool | None = None,
     unique: bool = False,
     coerce: bool = False,
     regex: bool = False,
@@ -154,6 +204,7 @@ def Field(
     description: str | None = None,
     default: Any | None = None,
     metadata: dict[str, Any] | None = None,
+    on_missing: str | None = None,
     **kwargs: Any,
 ) -> Any:
     """Column or index field specification of a DataFrameModel.
@@ -196,6 +247,7 @@ def Field(
     :param str_startswith: Check that the column/index starts with a substring.
         See :func:`~pandera.api.checks.Check.str_startswith` for more information.
     :param nullable: Whether or not the column/index can contain null values.
+    :param required: Whether or not the column is allowed to be missing.
     :param unique: Whether column values should be unique.
     :param coerce: coerces the data type if ``True``.
     :param regex: whether or not the field name or alias is a regex pattern.
@@ -213,6 +265,12 @@ def Field(
     :param description: An arbitrary textual description of the field.
     :param default: Optional default value of the field.
     :param metadata: An optional key-value data.
+    :param on_missing: action to take when the field maps to an optional
+        column (``typing.Optional``) that is absent from the dataframe. By
+        default (``None``) a missing optional column passes silently; if
+        ``"warn"`` a :class:`~pandera.errors.SchemaWarning` is emitted. This
+        overrides the schema-wide ``on_missing_columns`` config option. Only
+        supported by the pandas backend for now.
     :param kwargs: Specify custom checks that have been registered with the
         :class:`~pandera.extensions.register_check_method` decorator.
     """
@@ -248,7 +306,9 @@ def Field(
 
     return FieldInfo(
         checks=checks or None,
-        nullable=nullable,
+        nullable=nullable if nullable is not None else False,
+        nullable_explicit=nullable is not None,
+        required=required,
         unique=unique,
         coerce=coerce,
         regex=regex,
@@ -259,7 +319,55 @@ def Field(
         default=default,
         dtype_kwargs=dtype_kwargs,
         metadata=metadata,
+        on_missing=on_missing,
     )
+
+
+def ParsedField(
+    *,
+    parser: Any,
+    source: Union[str, Iterable[str], None] = None,
+    on_error: str = "raise",
+    **field_kwargs: Any,
+) -> Any:
+    """Declare a column derived from other columns of the same dataframe.
+
+    ``ParsedField`` is :func:`Field` plus the provenance of the column's
+    values, so a model states where a column comes from instead of leaving it
+    to a schema-level ``parsers`` list:
+
+    .. code-block:: python
+
+        class Tickets(pa.DataFrameModel):
+            body: str
+            n_words: int = pa.ParsedField(
+                source="body",
+                parser=lambda s: s.str.split().str.len(),
+                ge=1,
+            )
+
+    :param parser: a callable producing the column's values, or an object
+        implementing the :class:`~pandera.api.parsers.ColumnParser` protocol.
+        A callable receives the source column as a ``Series`` when a single
+        source is declared, and the selected source columns as a
+        ``DataFrame`` otherwise.
+    :param source: the column(s) this column is derived from. Defaults to the
+        model's ``Config.parser_source``.
+    :param on_error: what to do when the parser fails.
+    :param field_kwargs: everything :func:`Field` accepts.
+    """
+    base = Field(**field_kwargs)
+    # Copy the FieldInfo's state rather than re-listing its arguments, so
+    # ParsedField keeps accepting everything Field does as Field evolves.
+    info = ParsedFieldInfo.__new__(ParsedFieldInfo)
+    for klass in type(base).__mro__:
+        for slot in getattr(klass, "__slots__", ()):
+            if hasattr(base, slot):
+                object.__setattr__(info, slot, getattr(base, slot))
+    object.__setattr__(info, "parser", parser)
+    object.__setattr__(info, "source", source)
+    object.__setattr__(info, "on_error", on_error)
+    return info
 
 
 def _check_dispatch():
@@ -423,4 +531,6 @@ def dataframe_parser(_fn=None, **parser_kwargs) -> ClassParser:
         )
         return parser_method
 
-    return _wrapper(_fn)  # type: ignore
+    if _fn:
+        return _wrapper(_fn)  # type: ignore
+    return _wrapper

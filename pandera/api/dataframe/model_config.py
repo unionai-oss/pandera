@@ -22,6 +22,9 @@ class BaseConfig(BaseModelConfig):
     title: str | None = None  #: human-readable label for schema
     description: str | None = None  #: arbitrary textual description
     coerce: bool = False  #: coerce types of all schema components
+
+    #: default ``source`` for ``ParsedField`` columns that do not set one
+    parser_source: Union[str, list[str], None] = None
     drop_invalid_rows: bool = False  #: drop invalid rows on validation
 
     #: make sure certain column combinations are unique
@@ -51,6 +54,12 @@ class BaseConfig(BaseModelConfig):
 
     #: add columns to dataframe if they are missing
     add_missing_columns: bool = False
+
+    #: action to take when an optional column is missing from the dataframe.
+    #: ``None`` (default) passes silently, ``"warn"`` emits a
+    #: :class:`~pandera.errors.SchemaWarning`. Overridable per field via
+    #: ``Field(on_missing=...)``.
+    on_missing_columns: str | None = None
 
     #: data format before validation. This option only applies to
     #: schemas used in the context of the pandera type constructor

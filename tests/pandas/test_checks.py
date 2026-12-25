@@ -99,6 +99,46 @@ def test_check_groupby() -> None:
             schema.validate(df)
 
 
+def test_check_groupby_scalar_keys() -> None:
+    """Regression test for issue #1235: groupby with a single string column
+    whose values are non-string scalars (e.g. integers) should not raise
+    TypeError from calling len() on a scalar group key."""
+    df = pd.DataFrame({"group": [1, 1, 2, 2], "val": [10, 20, 30, 40]})
+
+    # groupby as a plain string (not a list) produces scalar keys
+    schema = DataFrameSchema(
+        {
+            "group": Column(Int),
+            "val": Column(
+                Int,
+                Check(
+                    lambda d: all(s.gt(0).all() for s in d.values()),
+                    groupby="group",
+                ),
+            ),
+        }
+    )
+    result = schema.validate(df)
+    assert isinstance(result, pd.DataFrame)
+
+    # Also test with groups filter on scalar keys
+    schema_with_groups = DataFrameSchema(
+        {
+            "group": Column(Int),
+            "val": Column(
+                Int,
+                Check(
+                    lambda d: all(s.gt(0).all() for s in d.values()),
+                    groupby="group",
+                    groups=[1],
+                ),
+            ),
+        }
+    )
+    result2 = schema_with_groups.validate(df)
+    assert isinstance(result2, pd.DataFrame)
+
+
 def test_check_groupby_multiple_columns() -> None:
     """Tests uses of groupby to specify dependencies between one column and a
     number of other columns, including error handling."""
@@ -478,6 +518,40 @@ def test_prepare_series_check_output_df_level():
     # The last record should evaluate to True, since all values are null
     expected_output = [True, False, True, False, True, False, True]
     result = check(df)
+    assert result.check_output.tolist() == expected_output
+
+
+@pytest.mark.parametrize("dtype", ["Int64", "Float64"])
+@pytest.mark.parametrize(
+    "check, expected_output",
+    [
+        (Check.gt(1, ignore_na=False), [False, True, False, True]),
+        (Check.ge(1, ignore_na=False), [True, True, False, True]),
+    ],
+)
+def test_nullable_dtype_missing_values_fail(dtype, check, expected_output):
+    """Missing values in a nullable dtype fail when ignore_na=False."""
+    result = check(pd.Series([1, 2, None, 5], dtype=dtype))
+    assert result.check_output.tolist() == expected_output
+    assert not result.check_passed
+    assert len(result.failure_cases) == expected_output.count(False)
+
+
+@pytest.mark.parametrize(
+    "ignore_na, expected_output",
+    [(False, [False, True, False, False]), (True, [False, True, False, True])],
+)
+def test_dataframe_check_nullable_dtype_missing_values(
+    ignore_na, expected_output
+):
+    """Dataframe-level checks treat NA output as failed, unless the row is all null."""
+    df = pd.DataFrame(
+        {
+            "a": pd.Series([1, 2, None, None], dtype="Int64"),
+            "b": pd.Series([3, None, 1, None], dtype="Int64"),
+        }
+    )
+    result = Check(lambda df: df["a"] > 1, ignore_na=ignore_na)(df)
     assert result.check_output.tolist() == expected_output
 
 

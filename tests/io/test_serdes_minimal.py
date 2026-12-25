@@ -10,6 +10,11 @@ import yaml
 
 import pandera.pandas as pa
 from pandera.io import pandas_io
+from pandera.io._flat_checks import flat_value_to_list_entry
+from pandera.schema_statistics.common import (
+    deserialize_group_keys,
+    serialize_group_keys,
+)
 
 
 class TestPandasSerdesMinimal:
@@ -32,6 +37,7 @@ class TestPandasSerdesMinimal:
         assert "version" in full
         assert "version" not in mini
         assert full["schema_type"] == mini["schema_type"] == "dataframe"
+        assert full["api"] == mini["api"] == "pandas"
 
     def test_serialize_minimal_omits_default_column_fields(self) -> None:
         schema = pa.DataFrameSchema({"a": pa.Column(int, nullable=False)})
@@ -81,6 +87,7 @@ class TestPandasSerdesMinimal:
             schema, dataframe_library="dask", minimal=True
         )
         assert mini.get("dataframe_library") == "dask"
+        assert mini.get("api") == "dask"
 
     def test_schema_method_accepts_minimal(self) -> None:
         schema = pa.DataFrameSchema({"a": pa.Column(int)})
@@ -110,6 +117,47 @@ class TestPandasSerdesMinimal:
         assert "checks" not in col
         assert col["greater_than_or_equal_to"] == 1
         assert col["less_than_or_equal_to"] == 10
+
+    def test_flat_reader_classifies_groupby_as_check_option(self) -> None:
+        """``groupby``/``groups`` are options, as the ``checks:`` list has them."""
+        entry = flat_value_to_list_entry(
+            "greater_than",
+            {"min_value": 0, "groupby": ["grp"], "groups": ["x"]},
+        )
+        assert entry == {
+            "min_value": 0,
+            "options": {
+                "check_name": "greater_than",
+                "groupby": ["grp"],
+                "groups": ["x"],
+            },
+        }
+
+    def test_group_key_helpers_pass_through_a_single_key(self) -> None:
+        """A ``groups`` value that is not a sequence is handled as one key."""
+        assert serialize_group_keys(1) == 1
+        assert deserialize_group_keys(1) == 1
+
+    def test_group_keys_as_statistics_yaml_restores_tuples(self) -> None:
+        """A hand-written schema may carry ``groups`` next to the statistics."""
+        schema_yaml = """
+schema_type: dataframe
+columns:
+  values:
+    dtype: int64
+    checks:
+    - min_value: 1
+      groupby: [grp_a, grp_b]
+      groups: [[x, 1], [y, 2]]
+      options:
+        check_name: greater_than_or_equal_to
+  grp_a:
+    dtype: str
+  grp_b:
+    dtype: int64
+"""
+        check = pandas_io.from_yaml(schema_yaml).columns["values"].checks[0]
+        assert check.groups == [("x", 1), ("y", 2)]
 
     def test_legacy_checks_list_yaml_still_loads(self) -> None:
         """YAML using the previous ``checks:`` list shape still deserializes."""
@@ -162,6 +210,7 @@ class TestPolarsSerdesMinimal:
         assert "version" not in mini
         full = polars_io.serialize_schema(schema, minimal=False)
         assert "version" in full
+        assert mini["api"] == full["api"] == "polars"
 
     def test_minimal_strips_default_check_options(self) -> None:
         import pandera.polars as pl_pa
@@ -215,6 +264,8 @@ class TestIbisPysparkSerdesMinimal:
         assert "version" not in mini
         full = io_mod.serialize_schema(schema, minimal=False)
         assert "version" in full
+        expected_api = "ibis" if backend == "ibis" else "pyspark.sql"
+        assert mini["api"] == full["api"] == expected_api
 
 
 class TestXarraySerdesMinimal:

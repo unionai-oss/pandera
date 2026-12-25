@@ -9,6 +9,12 @@ import numpy as np
 import xarray as xr
 
 from pandera.api.checks import Check
+from pandera.schema_statistics.common import (
+    parse_checks as parse_checks_common,
+)
+from pandera.schema_statistics.common import (
+    string_length_check_statistics,
+)
 
 
 def infer_data_array_statistics(da: xr.DataArray) -> dict[str, Any]:
@@ -177,10 +183,9 @@ def get_dataset_schema_statistics(dataset_schema) -> dict[str, Any]:
 def parse_checks(checks) -> Union[list[dict[str, Any]], None]:
     """Convert Check objects to serializable statistics.
 
-    Follows the same format as
-    :func:`pandera.schema_statistics.pandas.parse_checks`: each entry is
-    a dict of check statistics with an ``"options"`` sub-dict containing
-    ``check_name`` and other metadata.
+    Delegates to :func:`pandera.schema_statistics.common.parse_checks`, the
+    implementation the other backends use, so an xarray payload carries the
+    same ``options`` -- including a custom ``error`` message.
 
     :param checks: list of Check objects.
     :returns: list of dicts with check statistics, or None.
@@ -188,34 +193,7 @@ def parse_checks(checks) -> Union[list[dict[str, Any]], None]:
     if not checks:
         return None
 
-    check_statistics: list[dict[str, Any]] = []
-
-    for check in checks:
-        if check not in Check:
-            warnings.warn(
-                "Only registered checks may be serialized to statistics. "
-                "Did you forget to register it with the extension API? "
-                f"Check `{check.name}` will be skipped."
-            )
-            continue
-
-        base_stats = {} if check.statistics is None else check.statistics
-
-        check_options = {
-            "check_name": check.name,
-            "raise_warning": check.raise_warning,
-            "n_failure_cases": check.n_failure_cases,
-            "ignore_na": check.ignore_na,
-        }
-        check_options = {
-            k: v for k, v in check_options.items() if v is not None
-        }
-
-        if check_options:
-            base_stats["options"] = check_options
-            check_statistics.append(base_stats)
-
-    return check_statistics if check_statistics else None
+    return parse_checks_common(checks)
 
 
 def parse_check_statistics(
@@ -240,6 +218,7 @@ def parse_check_statistics(
         if check_fn is None:
             warnings.warn(
                 f"Check `{check_name}` not found, skipping.",
+                stacklevel=2,
             )
             continue
         try:
@@ -265,6 +244,61 @@ def parse_check_statistics(
 def _get_dtype_string(da: xr.DataArray) -> str:
     """Get a string representation of the DataArray's dtype."""
     return str(da.dtype)
+
+
+def _xarray_value_is_missing(val: Any) -> bool:
+    if val is None:
+        return True
+    try:
+        if isinstance(val, (float, np.floating)) and np.isnan(float(val)):
+            return True
+    except (TypeError, ValueError):
+        pass
+    try:
+        if isinstance(val, np.datetime64) and np.isnat(val):
+            return True
+    except (TypeError, ValueError):
+        pass
+    return False
+
+
+def _xarray_element_str_len(val: Any) -> int | None:
+    if isinstance(val, (str, np.str_)):
+        return len(val)
+    if isinstance(val, (bytes, np.bytes_)):
+        return len(val)
+    return None
+
+
+def _xarray_should_infer_str_length(da: xr.DataArray) -> bool:
+    kind = getattr(da.dtype, "kind", None)
+    return kind in ("U", "S", "O")
+
+
+def _xarray_string_length_bounds(
+    da: xr.DataArray,
+) -> tuple[int, int] | None:
+    """Min/max string length for unicode, bytes, or object string arrays."""
+    arr = np.asarray(da.values)
+    if arr.dtype.kind in ("U", "S"):
+        flat = arr.ravel()
+        if flat.size == 0:
+            return None
+        lengths = np.char.str_len(flat)
+        return int(lengths.min()), int(lengths.max())
+    if arr.dtype.kind == "O":
+        lens: list[int] = []
+        for x in arr.ravel():
+            if _xarray_value_is_missing(x):
+                continue
+            elen = _xarray_element_str_len(x)
+            if elen is None:
+                return None
+            lens.append(elen)
+        if not lens:
+            return None
+        return min(lens), max(lens)
+    return None
 
 
 def _get_array_check_statistics(
@@ -298,6 +332,12 @@ def _get_array_check_statistics(
             "greater_than_or_equal_to": float(da.min().values),
             "less_than_or_equal_to": float(da.max().values),
         }
+    elif _xarray_should_infer_str_length(da):
+        bounds = _xarray_string_length_bounds(da)
+        if bounds is None:
+            check_stats = {}
+        else:
+            check_stats = string_length_check_statistics(*bounds)
     else:
         check_stats = {}
 

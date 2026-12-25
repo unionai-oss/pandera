@@ -182,6 +182,10 @@ def test_infer_dataframe_statistics(multi_index: bool, nullable: bool) -> None:
                 pa.Check.less_than_or_equal_to(10),
             ],
         ],
+        [
+            {"str_length": {"min_value": 1, "max_value": 5}},
+            [pa.Check.str_length(1, 5)],
+        ],
         [{}, None],
     ],
 )
@@ -193,6 +197,23 @@ def test_parse_check_statistics(check_stats, expectation) -> None:
     if checks is None:
         checks = []
     assert set(checks) == set(expectation)
+
+
+def test_parse_check_statistics_restores_tuple_group_keys() -> None:
+    """Test that group keys read back as lists are restored as tuples."""
+    checks = schema_statistics.parse_check_statistics(
+        {
+            "greater_than_or_equal_to": {
+                "min_value": 1,
+                "options": {
+                    "groupby": ["group_a", "group_b"],
+                    "groups": [["x", 1], ["y", 2]],
+                },
+            }
+        }
+    )
+    assert checks is not None
+    assert checks[0].groups == [("x", 1), ("y", 2)]
 
 
 def _test_statistics(statistics, expectations):
@@ -265,6 +286,41 @@ def test_infer_series_schema_statistics(series, expectation) -> None:
     """Test series statistics are correctly inferred."""
     statistics = schema_statistics.infer_series_statistics(series)
     _test_statistics(statistics, expectation)
+
+
+def test_infer_series_statistics_str_length_opt_in() -> None:
+    """``infer_str_length=True`` adds str_length checks for string values;
+    the default leaves string columns check-free so that inferred schemas
+    keep validating after a column's dtype is updated (issue #2047)."""
+    series = pd.Series(["a", "bcd", "ef"], name="str_series")
+
+    default_stats = schema_statistics.infer_series_statistics(series)
+    assert default_stats["checks"] is None
+
+    stats = schema_statistics.infer_series_statistics(
+        series, infer_str_length=True
+    )
+    assert stats["checks"] == {"str_length": {"min_value": 1, "max_value": 3}}
+
+
+def test_infer_dataframe_statistics_str_length_opt_in() -> None:
+    """``infer_str_length=True`` applies to string columns of a dataframe."""
+    df = pd.DataFrame({"s": ["a", "bcd"], "n": [1, 2]})
+
+    default_stats = schema_statistics.infer_dataframe_statistics(df)
+    assert default_stats["columns"]["s"]["checks"] is None
+
+    stats = schema_statistics.infer_dataframe_statistics(
+        df, infer_str_length=True
+    )
+    assert stats["columns"]["s"]["checks"] == {
+        "str_length": {"min_value": 1, "max_value": 3}
+    }
+    # numeric columns are unaffected by the flag
+    assert stats["columns"]["n"]["checks"] == {
+        "greater_than_or_equal_to": 1.0,
+        "less_than_or_equal_to": 2.0,
+    }
 
 
 @pytest.mark.parametrize(
@@ -382,10 +438,7 @@ def test_empty_series_schema_statistics(null_values, dtype):
                     "name": None,
                     "dtype": DEFAULT_INT,
                     "nullable": False,
-                    "checks": {
-                        "greater_than_or_equal_to": 0,
-                        "less_than_or_equal_to": 19,
-                    },
+                    "checks": None,
                 }
             ],
         ],
@@ -396,10 +449,7 @@ def test_empty_series_schema_statistics(null_values, dtype):
                     "name": "int_index",
                     "dtype": DEFAULT_INT,
                     "nullable": False,
-                    "checks": {
-                        "greater_than_or_equal_to": 1,
-                        "less_than_or_equal_to": 3,
-                    },
+                    "checks": None,
                 }
             ],
         ],
@@ -429,16 +479,13 @@ def test_empty_series_schema_statistics(null_values, dtype):
                     "name": "int_index",
                     "dtype": DEFAULT_INT,
                     "nullable": False,
-                    "checks": {
-                        "greater_than_or_equal_to": 10,
-                        "less_than_or_equal_to": 12,
-                    },
+                    "checks": None,
                 },
                 {
                     "name": "str_index",
                     "dtype": pandas_engine.Engine.dtype(pa.Category),
                     "nullable": False,
-                    "checks": {"isin": ["a", "b", "c"]},
+                    "checks": None,
                 },
             ],
         ],
@@ -605,6 +652,34 @@ def test_get_dataframe_schema_statistics():
     }
     statistics = schema_statistics.get_dataframe_schema_statistics(schema)
     assert statistics == expectation
+
+
+def test_get_dataframe_schema_statistics_preserves_column_default():
+    schema = pa.DataFrameSchema(columns={"a": pa.Column(int, default=1)})
+
+    statistics = schema_statistics.get_dataframe_schema_statistics(schema)
+
+    assert statistics["columns"]["a"]["default"] == 1
+
+
+def test_get_dataframe_schema_statistics_preserves_report_duplicates():
+    schema = pa.DataFrameSchema(
+        columns={
+            "a": pa.Column(int, unique=True, report_duplicates="exclude_first")
+        }
+    )
+
+    statistics = schema_statistics.get_dataframe_schema_statistics(schema)
+
+    assert statistics["columns"]["a"]["report_duplicates"] == "exclude_first"
+
+
+def test_get_dataframe_schema_statistics_omits_default_report_duplicates():
+    schema = pa.DataFrameSchema(columns={"a": pa.Column(int, unique=True)})
+
+    statistics = schema_statistics.get_dataframe_schema_statistics(schema)
+
+    assert "report_duplicates" not in statistics["columns"]["a"]
 
 
 def test_get_series_schema_statistics():
@@ -860,3 +935,64 @@ def test_parse_checks_invalid_builtin_stats_keeps_custom_error():
     ]
 
     assert schema_statistics.parse_checks([check]) == expectation
+
+
+def test_parse_checks_named_builtin_keeps_registered_name():
+    """A user-supplied ``name`` must not hide a built-in check."""
+    check = pa.Check.greater_than(1, name="positive")
+    expectation = [
+        {
+            "min_value": 1,
+            "options": {
+                "check_name": "greater_than",
+                "ignore_na": True,
+                "raise_warning": False,
+                "name": "positive",
+            },
+        }
+    ]
+
+    assert schema_statistics.parse_checks([check]) == expectation
+
+
+def test_parse_checks_named_builtin_keeps_custom_error():
+    """The default error is still recognized for a renamed built-in check."""
+    check = pa.Check.greater_than(
+        1,
+        name="positive",
+        error="custom gt error",
+    )
+    expectation = [
+        {
+            "min_value": 1,
+            "options": {
+                "check_name": "greater_than",
+                "ignore_na": True,
+                "raise_warning": False,
+                "name": "positive",
+                "error": "custom gt error",
+            },
+        }
+    ]
+
+    assert schema_statistics.parse_checks([check]) == expectation
+
+    unnamed = pa.Check.greater_than(1)
+    assert schema_statistics.parse_checks([unnamed]) == [
+        {
+            "min_value": 1,
+            "options": {
+                "check_name": "greater_than",
+                "ignore_na": True,
+                "raise_warning": False,
+            },
+        }
+    ]
+
+
+def test_parse_checks_unregistered_check_is_still_skipped():
+    """Checks with no registry entry are skipped, not looked up by guesswork."""
+    check = pa.Check(lambda check_obj: check_obj > 0, name="lambda")
+
+    with pytest.warns(UserWarning, match="Only registered checks"):
+        assert schema_statistics.parse_checks([check]) is None
