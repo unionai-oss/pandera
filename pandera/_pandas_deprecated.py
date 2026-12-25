@@ -32,10 +32,6 @@ if parse(np.__version__) < _min_numpy_version:
         "supported version."
     )
 
-from pandera._patch_numpy2 import _patch_numpy2
-
-_patch_numpy2()
-
 import pandera.backends.base.builtin_checks
 import pandera.backends.base.builtin_hypotheses
 import pandera.backends.pandas
@@ -58,15 +54,23 @@ from pandera.api.parsers import Parser
 from pandera.config import set_config
 from pandera.decorators import check_input, check_io, check_output, check_types
 from pandera.dtypes import (
+    UUID,
+    Address,
     Bool,
     Category,
+    City,
+    Company,
     Complex,
     Complex64,
     Complex128,
+    Country,
+    Currency,
     DataType,
     Date,
     DateTime,
     Decimal,
+    Email,
+    FirstName,
     Float,
     Float16,
     Float32,
@@ -76,6 +80,11 @@ from pandera.dtypes import (
     Int16,
     Int32,
     Int64,
+    Job,
+    LastName,
+    Name,
+    PhoneNumber,
+    State,
     String,
     Timedelta,
     Timestamp,
@@ -84,6 +93,7 @@ from pandera.dtypes import (
     UInt16,
     UInt32,
     UInt64,
+    ZipCode,
 )
 from pandera.engines.numpy_engine import Object
 from pandera.engines.pandas_engine import (
@@ -141,7 +151,7 @@ class DataFrameSchema(_DataFrameSchema):
     def __init__(self, *args, **kwargs):
         global _IMPORT_WARNING_ISSUED
         if not DISABLE_PANDERA_IMPORT_WARNING and not _IMPORT_WARNING_ISSUED:
-            warnings.warn(_future_warning, FutureWarning)
+            warnings.warn(_future_warning, FutureWarning, stacklevel=2)
             _IMPORT_WARNING_ISSUED = True
         super().__init__(*args, **kwargs)
 
@@ -152,7 +162,7 @@ class DataFrameModel(_DataFrameModel):
     def __init_subclass__(cls, **kwargs):
         global _IMPORT_WARNING_ISSUED
         if not DISABLE_PANDERA_IMPORT_WARNING and not _IMPORT_WARNING_ISSUED:
-            warnings.warn(_future_warning, FutureWarning)
+            warnings.warn(_future_warning, FutureWarning, stacklevel=2)
             _IMPORT_WARNING_ISSUED = True
         super().__init_subclass__(**kwargs)
 
@@ -180,6 +190,20 @@ __all__ = [
     "Int32",
     "Int64",
     "String",
+    "Address",
+    "City",
+    "Company",
+    "Country",
+    "Currency",
+    "Email",
+    "FirstName",
+    "Job",
+    "LastName",
+    "Name",
+    "PhoneNumber",
+    "State",
+    "UUID",
+    "ZipCode",
     "Timedelta",
     "Timestamp",
     "UInt",
