@@ -104,12 +104,18 @@ settings. With `pandera`, you can:
 1. Define dataframe models with the {ref}`class-based API <dataframe-models>` with
    pydantic-style syntax and validate dataframes using the typing syntax.
 1. {ref}`Synthesize data <data-synthesis-strategies>` from schema objects for
-   property-based testing with pandas data structures.
+   property-based testing, with native output for pandas, polars, ibis,
+   datafusion and PySpark, and opt-in {ref}`realistic backends
+   <synthesis-backends>`.
 1. {ref}`Lazily Validate <lazy-validation>` dataframes so that all validation
    rules are executed before raising an error.
 1. {ref}`Integrate <integrations>` with a rich ecosystem of python tools like
    [pydantic](https://pydantic-docs.helpmanual.io/),
    [fastapi](https://fastapi.tiangolo.com/) and [mypy](http://mypy-lang.org/).
+1. {ref}`Derive <derived-columns>` column values from other columns with
+   `ParsedField`/`ParsedColumn`, including asking a
+   {ref}`decision model <decisions>` to parse unstructured text into typed,
+   validated columns — see the {ref}`tutorial <decision-parsing-tutorial>`.
 
 (installation)=
 
@@ -160,6 +166,7 @@ pip install 'pandera[geopandas]'    # validate geopandas geodataframes
 pip install 'pandera[polars]'       # validate polars dataframes
 pip install 'pandera[ibis]'         # validate ibis tables
 pip install 'pandera[pyarrow]'      # validate pyarrow tables
+pip install 'pandera[datafusion]'   # validate datafusion dataframes
 pip install 'pandera[xarray]'       # validate xarray data structures
 pip install 'pandera[narwhals]'     # use the Narwhals-powered backend
 pip install 'pandera[cli]'          # command-line interface (Typer)
@@ -238,29 +245,6 @@ class Schema(pa.DataFrameModel):
 
 Schema.validate(df)
 ```
-
-:::{warning}
-Pandera `v0.24.0` introduces the `pandera.pandas` module, which is now the
-(highly) recommended way of defining `DataFrameSchema`s and `DataFrameModel`s
-for `pandas` data structures like `DataFrame`s. Defining a dataframe schema from
-the top-level `pandera` module will produce a `FutureWarning`:
-
-```python
-import pandera as pa
-
-schema = pa.DataFrameSchema({"col": pa.Column(str)})
-```
-
-Update your import to:
-
-```python
-import pandera.pandas as pa
-```
-
-And all of the rest of your pandera code should work. Using the top-level
-`pandera` module to access `DataFrameSchema` and the other pandera classes
-or functions will be deprecated in version `0.29.0`
-:::
 
 ## Informative Errors
 
@@ -350,37 +334,39 @@ lists corresponding to a `SchemaError`
 
 ## Supported Features by DataFrame Backend
 
-Currently, pandera provides five validation backends: `pandas`, `pyspark`, `polars`,
-`ibis`, and `pyarrow`. The table below shows which of pandera's features are available
-for the {ref}`supported dataframe libraries <dataframe-libraries>`:
+Currently, pandera provides six validation backends: `pandas`, `pyspark`, `polars`,
+`ibis`, `pyarrow`, and `datafusion`. The table below shows which of pandera's features
+are available for the {ref}`supported dataframe libraries <dataframe-libraries>`:
 
 :::{table}
 :widths: auto
 :align: left
 
-| feature | pandas | pyspark | polars | ibis | pyarrow |
-| :------ | ------ | ------- | ------ | ---- | ------- |
-| {ref}`DataFrameSchema validation <dataframeschemas>`                      | ✅ | ✅ | ✅ | ✅ | ✅ |
-| {ref}`DataFrameModel validation <dataframe-models>`                       | ✅ | ✅ | ✅ | ✅ | ✅ |
-| {ref}`Nested DataFrameModels/DataFrameSchemas <nested-schemas>`           | ❌ | ❌ | ✅ | ❌ | ❌ |
-| {ref}`SeriesSchema validation <seriesschemas>`                            | ✅ | 🚫 | ❌ | ❌ | ❌ |
-| {ref}`Index/MultiIndex validation <index-validation>`                     | ✅ | 🚫 | 🚫 | 🚫 | 🚫 |
-| {ref}`Built-in and custom Checks <checks>`                                | ✅ | ✅ | ✅ | ✅ | ✅ |
-| {ref}`Groupby checks <column-check-groups>`                               | ✅ | ❌ | ❌ | ❌ | ❌ |
-| {ref}`Custom check registration <extensions>`                             | ✅ | ✅ | ❌ | ❌ | ❌ |
-| {ref}`Hypothesis testing <hypothesis>`                                    | ✅ | ❌ | ❌ | ❌ | ❌ |
-| {ref}`Built-in <dtype-validation>` and {ref}`custom <dtypes>` `DataType`s | ✅ | ✅ | ✅ | ✅ | ✅ |
-| {ref}`Preprocessing with Parsers <parsers>`                               | ✅ | ❌ | ❌ | ❌ | ❌ |
-| {ref}`Data synthesis strategies <data-synthesis-strategies>`              | ✅ | ❌ | ❌ | ❌ | ❌ |
-| {ref}`Validation decorators <decorators>`                                 | ✅ | ✅ | ✅ | ✅ | ✅ |
-| {ref}`Lazy validation <lazy-validation>`                                  | ✅ | ✅ | ✅ | ✅ | ✅ |
-| {ref}`Dropping invalid rows <drop-invalid-rows>`                          | ✅ | ❌ | ✅ | ❌ | ✅ |
-| {ref}`Pandera configuration <configuration>`                              | ✅ | ✅ | ✅ | ✅ | ✅ |
-| {ref}`Schema Inference <schema-inference>`                                | ✅ | ❌ | ❌ | ❌ | ❌ |
-| {ref}`Schema persistence <schema-persistence>`                            | ✅ | ❌ | ❌ | ❌ | ❌ |
-| {ref}`Data Format Conversion <data-format-conversion>`                    | ✅ | ❌ | ❌ | ❌ | ✅ |
-| {ref}`Pydantic type support <pydantic-integration>`                       | ✅ | ❌ | ❌ | ❌ | ❌ |
-| {ref}`FastAPI support <fastapi-integration>`                              | ✅ | ❌ | ❌ | ❌ | ❌ |
+| feature | pandas | pyspark | polars | ibis | pyarrow | datafusion |
+| :------ | ------ | ------- | ------ | ---- | ------- | ---------- |
+| {ref}`DataFrameSchema validation <dataframeschemas>`                      | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| {ref}`DataFrameModel validation <dataframe-models>`                       | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| {ref}`Nested DataFrameModels/DataFrameSchemas <nested-schemas>`           | ❌ | ❌ | ✅ | ❌ | ❌ | ❌ |
+| {ref}`SeriesSchema validation <seriesschemas>`                            | ✅ | 🚫 | ❌ | ❌ | ❌ | ❌ |
+| {ref}`Index/MultiIndex validation <index-validation>`                     | ✅ | 🚫 | 🚫 | 🚫 | 🚫 | 🚫 |
+| {ref}`Built-in and custom Checks <checks>`                                | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| {ref}`Groupby checks <column-check-groups>`                               | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| {ref}`Custom check registration <extensions>`                             | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ |
+| {ref}`Hypothesis testing <hypothesis>`                                    | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| {ref}`Built-in <dtype-validation>` and {ref}`custom <dtypes>` `DataType`s | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| {ref}`Preprocessing with Parsers <parsers>`                               | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| {ref}`Derived columns (ParsedField/ParsedColumn) <derived-columns>`       | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| {ref}`Decision parsing & semantic checks <decisions>`                     | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| {ref}`Data synthesis strategies <data-synthesis-strategies>`              | ✅ | ✅ | ✅ | ✅ | ❌ | ✅ |
+| {ref}`Validation decorators <decorators>`                                 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| {ref}`Lazy validation <lazy-validation>`                                  | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| {ref}`Dropping invalid rows <drop-invalid-rows>`                          | ✅ | ❌ | ✅ | ❌ | ✅ | ✅ |
+| {ref}`Pandera configuration <configuration>`                              | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| {ref}`Schema Inference <schema-inference>`                                | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| {ref}`Schema persistence <schema-persistence>`                            | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| {ref}`Data Format Conversion <data-format-conversion>`                    | ✅ | ❌ | ❌ | ❌ | ✅ | ✅ |
+| {ref}`Pydantic type support <pydantic-integration>`                       | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| {ref}`FastAPI support <fastapi-integration>`                              | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
 
 :::
 
@@ -399,13 +385,18 @@ leverage the pandas validation backend.
 :::
 
 :::{note}
-The `pyarrow` backend is served entirely by the
-{ref}`Narwhals-powered backend <narwhals-backend>`, so it needs no opt-in
-configuration. Two caveats apply to its column above:
-{ref}`data format conversion <data-format-conversion>` covers the formats Arrow
-reads natively — `dict`, `parquet` and `feather` — and `coerce=True` is not yet
-implemented, so it emits a warning and reports a `WRONG_DATATYPE` error rather
-than casting. See {ref}`PyArrow <pyarrow>` for details.
+The `pyarrow` and `datafusion` backends are served entirely by the
+{ref}`Narwhals-powered backend <narwhals-backend>`, so they need no opt-in
+configuration. These caveats apply to their columns above:
+
+- `coerce=True` is not yet implemented, so it emits a warning and reports a
+  `WRONG_DATATYPE` error rather than casting.
+- {ref}`Data format conversion <data-format-conversion>` covers `dict`,
+  `parquet` and `feather`, plus `csv` and `json` for `datafusion`.
+- A `datafusion.DataFrame` is a lazy query plan, so data-level checks only run
+  when the validation depth is set to `SCHEMA_AND_DATA`.
+
+See {ref}`PyArrow <pyarrow>` and {ref}`DataFusion <datafusion>` for details.
 :::
 
 :::{important}
@@ -483,6 +474,15 @@ cli_guide
 ```
 
 ```{toctree}
+:caption: Tutorials
+:hidden: true
+:maxdepth: 2
+
+financial_reconciliation
+decision_parsing_tutorial
+```
+
+```{toctree}
 :caption: Advanced
 :hidden: true
 :maxdepth: 6
@@ -505,6 +505,7 @@ configuration
 
 supported_libraries
 xarray_guide/index
+pytorch_guide/index
 integrations
 ```
 

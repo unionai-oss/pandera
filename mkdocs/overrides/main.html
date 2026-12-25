@@ -1,0 +1,49 @@
+{# Pandera docs — Material overrides.
+
+   This `main.html` extends Material's base template. The `announce` block below
+   feeds the announcement banner (see the `.md-banner` styling in
+   css/pandera.css). The banner is intentionally non-dismissible: `announce.dismiss`
+   is not enabled in mkdocs.yml.
+
+   The banner links are made RELATIVE to the current docs version so they work on
+   any host — the Read the Docs preview (`.../en/<version>/...`) or production —
+   and at any page depth. We climb back to the version root with '../' * the page's
+   directory depth, then point at the page being announced.
+
+   Keep the announce text on ONE line: it is a single-line strip above the header,
+   and Material does not wrap it. Bump the version and re-point the link with each
+   release; the sentence should stay short enough to fit a laptop viewport.
+#}
+{% extends "base.html" %}
+
+{% block announce %}
+  {%- set _root = ("../" * page.url.count("/")) if (page and page.url) else "" -%}
+  📢 <strong>New in Pandera 0.37.0:</strong> synthesize realistic data with
+  <a href="{{ _root }}data_synthesis_strategies.html#synthesis-backends">Faker-backed
+    data synthesis</a> on every backend.
+{% endblock %}
+
+{#- Runnable code cells (Pyodide). A page opts in with front matter:
+
+      runnable:
+        packages: [pandas]
+
+    which turns its Python code blocks into cells with Run/Edit buttons that
+    execute in the reader's browser. See js/pyodide_runner.js and
+    hooks/pyodide_runtime.py. -#}
+{% block scripts %}
+  {{ super() }}
+  {%- if page and page.meta and page.meta.runnable %}
+    {%- set _pyo = config.extra.pyodide or {} -%}
+    {%- set _run = page.meta.runnable if page.meta.runnable is mapping else {} -%}
+    {%- set _cfg = {
+      "pyodideVersion": _pyo.version or "314.0.8",
+      "packages": _run.packages or _pyo.packages or ["pandas"],
+      "wheel": (base_url ~ "/" ~ _pyo.wheel) if _pyo.wheel else none,
+      "requirement": _pyo.requirement or "pandera",
+      "worker": base_url ~ "/js/pyodide_worker.js",
+    } %}
+    <script id="pandera-runtime-config" type="application/json">{{ _cfg | tojson }}</script>
+    <script src="{{ 'js/pyodide_runner.js' | url }}"></script>
+  {%- endif %}
+{% endblock %}

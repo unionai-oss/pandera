@@ -149,9 +149,13 @@ class ColumnBackend(ArraySchemaBackend):
             else:
                 if getattr(schema, "drop_invalid_rows", False):
                     # replace the check_obj with the validated
-                    check_obj = validate_column(
+                    validated_obj = validate_column(
                         check_obj, column_name, return_check_obj=True
                     )
+                    if validated_obj is None:
+                        # the errors were collected instead of dropping rows
+                        continue
+                    check_obj = validated_obj
 
                 validated_column = validate_column(
                     check_obj,
@@ -177,7 +181,8 @@ class ColumnBackend(ArraySchemaBackend):
         """Get matching column names based on regex column name pattern.
 
         :param schema: schema specification to use
-        :param columns: columns to regex pattern match
+        :param check_obj: dataframe whose column names are matched against
+            the regex pattern
         :returns: matching columns
         """
         columns = check_obj.columns
