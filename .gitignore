@@ -1,10 +1,13 @@
+.claude
 .claude/worktrees
 tmp
 .agent-workspace
 pandera/_version.py
 uv.lock
 *.db
-.vscode
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
 dask-worker-space
 spark-warehouse
 docs/source/_contents
@@ -134,3 +137,8 @@ docs/source/reference/generated
 # ignore markdown files copied from .github
 docs/source/CONTRIBUTING.md
 .aider*
+
+# MkDocs revamp (local build artifacts + tooling)
+.venv-mkdocs/
+site/
+mkdocs/site/

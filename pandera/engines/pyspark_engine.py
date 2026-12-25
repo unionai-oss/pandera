@@ -20,6 +20,7 @@ from pyspark.sql import DataFrame
 from pandera import dtypes, errors
 from pandera.dtypes import immutable
 from pandera.engines import engine
+from pandera.engines.semantic import register_semantic_dtypes
 
 PysparkObject = Union[DataFrame]
 
@@ -61,7 +62,8 @@ class DataType(dtypes.DataType):
             f"'{dtype_cls}' support is not guaranteed.\n"
             + "Usage Tip: Consider writing a custom "
             + "pandera.dtypes.DataType or opening an issue at "
-            + "https://github.com/pandera-dev/pandera"
+            + "https://github.com/pandera-dev/pandera",
+            stacklevel=2,
         )
 
     def __post_init__(self):
@@ -180,6 +182,10 @@ class String(DataType, dtypes.String):  # type: ignore
     """Semantic representation of a :class:`pyspark.sql.types.StringType`."""
 
     type = pst.StringType()  # type: ignore
+
+
+# Semantic string types (``pandera.dtypes.Name``, ``ZipCode``, ...).
+globals().update(register_semantic_dtypes(Engine, String, __name__))
 
 
 ###############################################################################
@@ -340,10 +346,11 @@ class Decimal(DataType, dtypes.Decimal):  # type: ignore
     ) -> Union[bool, Iterable[bool]]:
         try:
             pandera_dtype = Engine.dtype(pandera_dtype)
-            assert isinstance(pandera_dtype, Decimal), (
-                "The return is expected to be of Decimal class"
-            )
         except TypeError:  # pragma: no cover
+            return False
+        # A non-decimal dtype (e.g. StringType) is a mismatch, not a
+        # conversion failure.
+        if not isinstance(pandera_dtype, Decimal):
             return False
 
         # attempts to compare pyspark native type if possible
