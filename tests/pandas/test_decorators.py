@@ -1939,6 +1939,34 @@ def test_coroutines() -> None:
     asyncio.get_event_loop().run_until_complete(check_coros())
 
 
+@pytest.mark.parametrize(
+    "obj_getter, wrap, unwrap",
+    [
+        (None, lambda df: df, lambda out: out),
+        (1, lambda df: ("foo", df), lambda out: out[1]),
+        ("df", lambda df: {"df": df}, lambda out: out["df"]),
+    ],
+)
+def test_check_output_coroutine_returns_validated_output(
+    obj_getter, wrap, unwrap
+) -> None:
+    """Coroutines return the validated output, like regular functions do."""
+    schema = DataFrameSchema({"column1": Column(int, coerce=True)})
+
+    @check_output(schema, obj_getter)
+    async def output_coroutine():
+        return wrap(pd.DataFrame({"column1": ["1", "2"]}))
+
+    @check_io(out=(obj_getter, schema))
+    async def io_coroutine():
+        return wrap(pd.DataFrame({"column1": ["1", "2"]}))
+
+    expected = pd.DataFrame({"column1": [1, 2]})
+    for coroutine in (output_coroutine, io_coroutine):
+        out = unwrap(asyncio.run(coroutine()))
+        pd.testing.assert_frame_equal(out, expected)
+
+
 class Schema(DataFrameModel):
     column1: Series[int]
     column2: Series[float]
