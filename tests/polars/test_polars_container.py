@@ -229,6 +229,35 @@ def test_coerce_df_missing_column(ldf_basic, ldf_schema_basic):
     modified_ldf.pipe(ldf_schema_basic.validate)
 
 
+@pytest.mark.xfail(
+    condition=CONFIG.use_narwhals_backend,
+    reason="Narwhals backend does not support dtype coercion",
+    strict=True,
+)
+def test_coerce_errors_for_every_column():
+    """Lazy validation reports the coercion failures of every column."""
+    schema = DataFrameSchema(
+        {name: Column(pl.Int64, coerce=True) for name in ["a", "b", "c"]}
+    )
+    df = pl.DataFrame(
+        {"a": ["1", "x", "3"], "b": ["4", "5", "y"], "c": ["7", "8", "9"]}
+    )
+    with pytest.raises(pa.errors.SchemaErrors) as exc:
+        schema.validate(df, lazy=True)
+
+    failure_cases = exc.value.failure_cases
+    coercion = failure_cases.filter(pl.col("check") == "coerce_dtype('Int64')")
+    assert sorted(
+        coercion.select("column", "failure_case", "index").rows()
+    ) == [
+        ("a", "x", 1),
+        ("b", "y", 2),
+    ]
+    # "c" could be coerced, so it doesn't fail the dtype check
+    dtype_failures = failure_cases.filter(pl.col("check") == "dtype('Int64')")
+    assert sorted(dtype_failures["column"].to_list()) == ["a", "b"]
+
+
 def test_strict_filter(ldf_basic, ldf_schema_basic):
     """Test strictness and filtering schema logic."""
     # by default, strict is False, so by default it should pass
@@ -579,6 +608,73 @@ def test_drop_invalid_rows_nested_column():
     # validation is not lazy
     with pytest.raises(pa.errors.SchemaDefinitionError):
         data.pipe(schema.validate, lazy=False)
+
+
+@pytest.mark.parametrize("as_lazy", [False, True])
+def test_drop_invalid_rows_multiple_nested_columns(as_lazy):
+    """Multiple nested drop_invalid_rows columns drop the union of failing rows."""
+    schema = DataFrameSchema(
+        {
+            "a": Column(pl.Int64, C.ge(3), drop_invalid_rows=True),
+            "b": Column(pl.Int64, C.le(4), drop_invalid_rows=True),
+        }
+    )
+    frame = pl.DataFrame({"a": [1, 2, 3, 4, 5, 6], "b": [1, 2, 3, 4, 5, 6]})
+    if as_lazy:
+        frame = frame.lazy()
+
+    out = schema.validate(frame, lazy=True)
+    if as_lazy:
+        assert isinstance(out, pl.LazyFrame)
+        out = out.collect()
+    assert out["a"].to_list() == [3, 4]
+    assert out["b"].to_list() == [3, 4]
+
+
+@pytest.mark.parametrize("as_lazy", [False, True])
+def test_drop_invalid_rows_nested_column_mixed_failure(as_lazy):
+    """A failing non-drop column still raises SchemaErrors with unmodified data."""
+    schema = DataFrameSchema(
+        {
+            "a": Column(pl.Int64, C.ge(3), drop_invalid_rows=True),
+            "b": Column(pl.Int64, C.le(4)),
+        }
+    )
+    frame = pl.DataFrame({"a": [1, 2, 3, 4, 5, 6], "b": [1, 2, 3, 4, 5, 6]})
+    if as_lazy:
+        frame = frame.lazy()
+
+    with pytest.raises(pa.errors.SchemaErrors) as exc_info:
+        schema.validate(frame, lazy=True)
+
+    err_data = (
+        exc_info.value.data.collect()
+        if isinstance(exc_info.value.data, pl.LazyFrame)
+        else exc_info.value.data
+    )
+    assert len(err_data) == 6
+
+
+@pytest.mark.parametrize("as_lazy", [False, True])
+def test_drop_invalid_rows_schema_and_nested_column(as_lazy):
+    """Schema-level and column-level drop_invalid_rows combine without ShapeError."""
+    schema = DataFrameSchema(
+        {
+            "a": Column(pl.Int64, C.ge(3), drop_invalid_rows=True),
+            "b": Column(pl.Int64, C.le(4)),
+        },
+        drop_invalid_rows=True,
+    )
+    frame = pl.DataFrame({"a": [1, 2, 3, 4, 5, 6], "b": [1, 2, 3, 4, 5, 6]})
+    if as_lazy:
+        frame = frame.lazy()
+
+    out = schema.validate(frame, lazy=True)
+    if as_lazy:
+        assert isinstance(out, pl.LazyFrame)
+        out = out.collect()
+    assert out["a"].to_list() == [3, 4]
+    assert out["b"].to_list() == [3, 4]
 
 
 def test_set_defaults(ldf_basic, ldf_schema_basic):
