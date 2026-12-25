@@ -8,10 +8,12 @@ hypothesis >= 6.92.7
 pyyaml >= 5.1
 typing_inspect >= 0.6.0
 frictionless <= 4.40.8
+petl < 1.8.2
 pyarrow >= 13
 pyarrow-hotfix
 pydantic
 scipy
+faker >= 25
 pandas-stubs
 scipy-stubs
 pyspark[connect] >= 3.2.0
@@ -61,6 +63,13 @@ furo
 sphinxcontrib-typer >= 0.8.0
 cairosvg
 sphinx-docsearch
+mkdocs-material
+mkdocstrings[python]
+mkdocs-gen-files
+mkdocs-redirects
+pymdown-extensions
+mdx-truly-sane-lists
+duckdb
 grpcio
 ray
 typeguard

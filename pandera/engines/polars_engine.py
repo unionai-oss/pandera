@@ -31,6 +31,7 @@ from pandera.backends.polars.utils import horizontal_concat, polars_version
 from pandera.constants import CHECK_OUTPUT_KEY
 from pandera.dtypes import immutable
 from pandera.engines import PYDANTIC_V2, engine
+from pandera.engines.semantic import register_semantic_dtypes
 
 if TYPE_CHECKING:
     from pandera.api.polars.container import (
@@ -66,8 +67,10 @@ def polars_object_coercible(
     key = data_container.key or "*"
 
     # do a strict cast for list types since is_not_null() cannot correctly
-    # evaluate null values in lists.
-    strict = isinstance(type_, pl.List)
+    # evaluate null values in lists, and for struct types since a
+    # non-strict cast matches fields by name and drops the rest, while the
+    # actual coercion is strict (polars 2.2.0 changed struct casts this way).
+    strict = isinstance(type_, (pl.List, pl.Struct))
     coercible = data_container.lazyframe.cast(
         {key: type_}, strict=strict
     ).select(pl.col(key).is_not_null())
@@ -936,6 +939,10 @@ class String(DataType, dtypes.String):
     """Polars string data type."""
 
     type = pl.Utf8
+
+
+# Semantic string types (``pandera.dtypes.Name``, ``ZipCode``, ...).
+globals().update(register_semantic_dtypes(Engine, String, __name__))
 
 
 @Engine.register_dtype(equivalents=[pl.Categorical])

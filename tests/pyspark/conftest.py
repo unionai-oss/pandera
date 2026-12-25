@@ -2,6 +2,7 @@
 
 import datetime
 import os
+import shlex
 
 import pyspark
 import pyspark.sql.types as T
@@ -14,6 +15,35 @@ from pandera.config import CONFIG, PanderaConfig
 from pandera.errors import SchemaErrors
 
 PYSPARK_VERSION = version.parse(pyspark.__version__)
+
+# Limit Spark SQL execution thread pools for the test JVM.
+# Diagnostic experiments for #2509 observed substantial
+# thread accumulation in these pools, particularly with
+# PySpark 4.2.0 on macOS ARM64.
+# Configure the limits before JVM startup, preserving
+# explicitly supplied Spark configuration values.
+_THREAD_CAPS = {
+    "spark.sql.shuffleExchange.maxThreadThreshold": 32,
+    "spark.sql.resultQueryStage.maxThreadThreshold": 32,
+    "spark.sql.broadcastExchange.maxThreadThreshold": 16,
+}
+_submit_args = os.environ.get("PYSPARK_SUBMIT_ARGS", "pyspark-shell")
+_tokens = shlex.split(_submit_args)
+_existing_keys = set()
+
+for _index, _token in enumerate(_tokens):
+    if _token == "--conf" and _index + 1 < len(_tokens):
+        _existing_keys.add(_tokens[_index + 1].partition("=")[0])
+    elif _token.startswith("--conf="):
+        _existing_keys.add(_token[len("--conf="):].partition("=")[0])
+
+_missing = " ".join(
+    f"--conf {key}={value}"
+    for key, value in _THREAD_CAPS.items()
+    if key not in _existing_keys
+)
+if _missing:
+    os.environ["PYSPARK_SUBMIT_ARGS"] = f"{_missing} {_submit_args}"
 
 
 @pytest.fixture(autouse=True)
