@@ -151,6 +151,12 @@ def reshape_failure_cases(
             f"{type(failure_cases)}"
         )
 
+    if is_table(failure_cases) and is_multiindex(failure_cases.columns):
+        # use one tuple per column, like the column labels of column checks.
+        failure_cases = failure_cases.set_axis(
+            failure_cases.columns.to_flat_index(), axis=1
+        )
+
     if (
         is_table(failure_cases)
         and "column" in failure_cases.columns
