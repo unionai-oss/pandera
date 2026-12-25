@@ -412,9 +412,44 @@ _register_numpy_numbers(
 )
 
 
+def _parse_integer_strings(data_container: PandasObject) -> PandasObject:
+    """Replace the strings in a data container with Python integers."""
+    if isinstance(data_container, pd.DataFrame):
+        return data_container.apply(_parse_integer_strings)
+    if not any(isinstance(x, str) for x in data_container):
+        return data_container
+
+    # the object dtype keeps large integers exact when there are nulls
+    values = [int(x) if isinstance(x, str) else x for x in data_container]
+    if isinstance(data_container, pd.Index):
+        return pd.Index(values, dtype=object, name=data_container.name)
+    parsed = pd.Series(values, index=data_container.index, dtype=object)
+    return parsed.__finalize__(data_container)  # type: ignore[operator]
+
+
+@immutable
+class _MaskedInteger(DataType):
+    """Base class for the pandas nullable integer data types."""
+
+    def coerce(self, data_container: PandasObject) -> PandasObject:
+        """Coerce a data container, including a mix of strings and numbers.
+
+        pandas casts an object array holding only strings or only numbers to a
+        nullable integer dtype, but raises a ``TypeError`` if it holds both.
+        """
+        try:
+            return super().coerce(data_container)
+        except TypeError:
+            if not isinstance(
+                data_container, (pd.DataFrame, pd.Series, pd.Index)
+            ):
+                raise
+        return super().coerce(_parse_integer_strings(data_container))
+
+
 @Engine.register_dtype(equivalents=[pd.Int64Dtype, pd.Int64Dtype()])
 @immutable
-class INT64(DataType, dtypes.Int):
+class INT64(_MaskedInteger, dtypes.Int):
     """Semantic representation of a :class:`pandas.Int64Dtype`."""
 
     type = pd.Int64Dtype()  # type: ignore[assignment]
@@ -461,7 +496,7 @@ _register_numpy_numbers(
 
 @Engine.register_dtype(equivalents=[pd.UInt64Dtype, pd.UInt64Dtype()])
 @immutable
-class UINT64(DataType, dtypes.UInt):
+class UINT64(_MaskedInteger, dtypes.UInt):
     """Semantic representation of a :class:`pandas.UInt64Dtype`."""
 
     type = pd.UInt64Dtype()
