@@ -1349,7 +1349,6 @@ _SHARED_COMPONENT_OPTIONS = (
     "default",
     "metadata",
     "drop_invalid_rows",
-    "semantic",
 )
 
 
