@@ -450,6 +450,31 @@ class TestStrLengthArguments:
         with pytest.raises(ValueError):
             Check.str_length(*args, **kwargs)
     @staticmethod
+    @pytest.mark.parametrize(
+        "args, kwargs",
+        [
+            ((-1,), {}),
+            ((-1, 5), {}),
+            ((0, -1), {}),
+            ((), {"min_value": -1}),
+            ((), {"max_value": -1}),
+            ((), {"exact_value": -1}),
+            ((), {"min_value": float("nan")}),
+            ((), {"max_value": float("nan")}),
+            ((), {"exact_value": float("nan")}),
+        ],
+    )
+    def test_negative_or_nan_lengths_are_rejected(args, kwargs):
+        """A negative or NaN length can never match a string.
+
+        A negative exact/max length fails every string and a negative
+        minimum passes every string, so the result would not depend
+        on the data at all.
+        """
+        with pytest.raises(ValueError, match="non-negative"):
+            Check.str_length(*args, **kwargs)
+
+    @staticmethod
     def test_matches_the_in_range_message():
         """The same mistake reports the same way in both checks."""
         with pytest.raises(ValueError) as str_length_error:
@@ -465,7 +490,19 @@ class TestInRange:
     @staticmethod
     @pytest.mark.parametrize(
         "args",
-        [(None, 1), (1, None), (2, 1), (1, 1, False), (1, 1, True, False)],
+        [
+            (None, 1),
+            (1, None),
+            (2, 1),
+            (1, 1, False),
+            (1, 1, True, False),
+            # NaN bounds slip past the empty-interval comparison and
+            # would fail every value instead of raising here.
+            (float("nan"), 1),
+            (0, float("nan")),
+            (float("nan"), float("nan")),
+            (pd.NaT, pd.Timestamp("2020-01-01")),
+        ],
     )
     def test_argument_check(args):
         """Test invalid arguments"""
