@@ -1,8 +1,8 @@
 """Built-in Faker-backed data-synthesis backend (Mode A, realistic field values).
 
 The first production backend for the pluggable synthesis layer described in
-``specs/pluggable-data-synthesis.md``. It maps a field's ``semantic`` tag to a
-realistic `Faker <https://faker.readthedocs.io/>`__ provider and produces a
+``specs/pluggable-data-synthesis.md``. It maps a field's semantic dtype (e.g.
+:class:`pandera.dtypes.Name`) to a realistic `Faker <https://faker.readthedocs.io/>`__ provider and produces a
 realistic *base value*; the merged ``FieldConstraints`` are still enforced by
 the normal hypothesis machinery (or the engine-agnostic sampler in
 :mod:`pandera.strategies._values`), so generated data always satisfies the
@@ -19,7 +19,7 @@ from typing import Any, cast
 
 from pandera.api.synthesis import register_synthesis_backend
 from pandera.api.synthesis.protocol import FieldGenerator, SynthesisBackend
-from pandera.api.synthesis.semantic import SemanticType, coerce_semantic
+from pandera.api.synthesis.semantic import SemanticType
 from pandera.strategies.constraints import UNSET, FieldConstraints
 
 try:
@@ -34,19 +34,16 @@ _SEMANTIC_TO_FAKER: dict[SemanticType, str] = {
     SemanticType.FIRST_NAME: "first_name",
     SemanticType.LAST_NAME: "last_name",
     SemanticType.EMAIL: "email",
-    SemanticType.PHONE: "phone_number",
+    SemanticType.PHONE_NUMBER: "phone_number",
     SemanticType.ADDRESS: "address",
     SemanticType.CITY: "city",
     SemanticType.STATE: "state",
-    SemanticType.POSTAL_CODE: "postcode",
+    SemanticType.ZIP_CODE: "postcode",
     SemanticType.COUNTRY: "country",
     SemanticType.COMPANY: "company",
     SemanticType.JOB: "job",
-    SemanticType.BOOLEAN: "boolean",
     SemanticType.UUID: "uuid4",
     SemanticType.CURRENCY: "pricetag",
-    SemanticType.DATE: "date_object",
-    SemanticType.DATETIME: "date_time",
 }
 
 #: Candidate pool size used when an ``isin`` constraint is present: we pre-draw
@@ -56,7 +53,7 @@ _ISIN_POOL_SIZE = 500
 
 #: Canonical email regex, used by the narrow, documented inference channel
 #: (§5.4 of the spec): if a ``str_matches`` constraint equals this shape, pair
-#: the ``email`` semantic automatically (never overrides an explicit ``semantic``).
+#: the ``email`` category automatically (never overrides a semantic dtype).
 _EMAIL_REGEX = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
 
 
@@ -81,7 +78,10 @@ class _FakerFieldGenerator(FieldGenerator):
 
         ``None`` means "no opinion — use the default hypothesis path".
         """
-        semantic = coerce_semantic(semantic)
+        if isinstance(semantic, str) and not isinstance(
+            semantic, SemanticType
+        ):
+            semantic = SemanticType(semantic)
         if semantic is None:
             semantic = self._infer_semantic(constraints)
         if semantic is None or semantic not in _SEMANTIC_TO_FAKER:
@@ -129,7 +129,7 @@ class _FakerFieldGenerator(FieldGenerator):
         """Narrow, unambiguous inference from the schema (§5.4).
 
         Currently only the canonical email regex is recognised. This is opt-in
-        per backend and never overrides an explicit ``semantic``.
+        per backend and never overrides a semantic dtype.
         """
         if constraints.regex_fullmatch:
             if all(p == _EMAIL_REGEX for p in constraints.regex_fullmatch):
