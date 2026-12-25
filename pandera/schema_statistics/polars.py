@@ -24,9 +24,10 @@ def _infer_polars_series_checks(
             "less_than_or_equal_to": series.max(),
         }
     if dtypes.is_numeric(data_type) and not dtypes.is_bool(data_type):
+        cast_bound = int if dtypes.is_int(data_type) else float
         return {
-            "greater_than_or_equal_to": float(series.min()),
-            "less_than_or_equal_to": float(series.max()),
+            "greater_than_or_equal_to": cast_bound(series.min()),
+            "less_than_or_equal_to": cast_bound(series.max()),
         }
     if dtypes.is_category(data_type):
         return {"isin": series.drop_nulls().unique().to_list()}
@@ -98,16 +99,16 @@ def get_dataframe_schema_statistics(dataframe_schema) -> dict[str, Any]:
 def parse_checks(checks) -> Union[list[dict[str, Any]], None]:
     """Convert Check object to check statistics including options."""
 
-    def _has_custom_error(check: Check) -> bool:
+    def _has_custom_error(check: Check, registration_name: str) -> bool:
         """Determine whether a check has a user-defined error message."""
         if check.error is None:
             return False
 
-        if check.name is None or not Check.is_builtin_check(check.name):
+        if not Check.is_builtin_check(registration_name):
             return True
 
         try:
-            default_check = getattr(Check, check.name)(
+            default_check = getattr(Check, registration_name)(
                 **(check.statistics or {})
             )
         except (AttributeError, TypeError, ValueError):
@@ -118,23 +119,29 @@ def parse_checks(checks) -> Union[list[dict[str, Any]], None]:
     check_statistics = []
 
     for check in checks:
-        if check not in Check:
+        registration_name = check.registry_name
+        if registration_name is None:
             warnings.warn(
                 "Only registered checks may be serialized to statistics. "
                 "Did you forget to register it with the extension API? "
-                f"Check `{check.name}` will be skipped."
+                f"Check `{check.name}` will be skipped.",
+                stacklevel=2,
             )
             continue
 
         base_stats = {} if check.statistics is None else check.statistics
 
         check_options = {
-            "check_name": check.name,
+            "check_name": registration_name,
             "raise_warning": check.raise_warning,
             "n_failure_cases": check.n_failure_cases,
             "ignore_na": check.ignore_na,
+            "title": check.title,
+            "description": check.description,
         }
-        if _has_custom_error(check):
+        if check.name != registration_name:
+            check_options["name"] = check.name
+        if _has_custom_error(check, registration_name):
             check_options["error"] = check.error
 
         check_options = {

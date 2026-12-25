@@ -54,7 +54,10 @@ You can also provide the argument name as a string
 ```{code-cell} python
 @pa.check_input(in_schema, "dataframe")
 def preprocessor(dataframe):
-    ...
+    dataframe["column3"] = dataframe["column1"] + dataframe["column2"]
+    return dataframe
+
+preprocessor(dataframe=df)
 ```
 
 Or an integer representing the index in the positional arguments.
@@ -62,7 +65,10 @@ Or an integer representing the index in the positional arguments.
 ```{code-cell} python
 @pa.check_input(in_schema, 1)
 def preprocessor(foo, dataframe):
-    ...
+    dataframe["column3"] = dataframe["column1"] + dataframe["column2"]
+    return dataframe
+
+preprocessor("foo", df)
 ```
 
 ## Check Output

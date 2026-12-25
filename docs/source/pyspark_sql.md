@@ -39,7 +39,7 @@ export PANDERA_USE_NARWHALS_BACKEND=True
 ```python
 import pandera.pyspark as pa
 
-pa.set_config(use_narwhals_backend=True)
+pa.config.set_config(use_narwhals_backend=True)
 ```
 
 You can call {func}`~pandera.pyspark.set_config` before or after importing
@@ -407,6 +407,36 @@ tested for unique values may incur in a performance hit, given Spark's distribut
 nature. It only works with `Config`.
 
 Use with caution.
+:::
+
+## Synthesizing data for testing
+
+*new in 0.37.0*
+
+`DataFrameSchema.strategy()` and `DataFrameSchema.example()` are supported for
+PySpark SQL and return a `pyspark.sql.DataFrame`. See
+{ref}`per-backend synthesis<synthesis-per-backend>` for the cross-backend contract.
+
+```{code-cell} python
+:tags: [raises-exception]
+
+import pandera.pyspark as pa
+
+schema = pa.DataFrameSchema(
+    {
+        "a": pa.Column(int, pa.Check.in_range(1, 5)),
+        "b": pa.Column(str),
+    }
+)
+
+schema.example(size=3)
+```
+
+:::{note}
+Because Spark is distributed, synthesis happens on the driver and the result is
+materialised with `spark.createDataFrame`. That is what makes `seed=`
+reproducible for this backend. An active `SparkSession` is reused when one
+exists; otherwise a local single-threaded session is created for the call.
 :::
 
 

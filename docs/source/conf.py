@@ -223,9 +223,9 @@ html_theme = "furo"
 # documentation.
 
 announcement = """
-📢 New in Pandera 0.33.0: validate schemas from the command line with the
-<a href='./cli.html'>Pandera CLI</a>, and validate <a href='./pyarrow.html'>PyArrow</a>
-dataframes natively!
+📢 New in Pandera 0.37.0: synthesize realistic data with
+<a href='./data_synthesis_strategies.html#synthesis-backends'>Faker-backed
+data synthesis</a> on every backend.
 """
 
 html_logo = "_static/pandera-banner.png"
