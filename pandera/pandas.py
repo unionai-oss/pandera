@@ -30,6 +30,7 @@ from pandera.api import extensions
 from pandera.api.checks import Check
 from pandera.api.dataframe.model_components import (
     Field,
+    ParsedField,
     check,
     dataframe_check,
     dataframe_parser,
@@ -37,21 +38,34 @@ from pandera.api.dataframe.model_components import (
 )
 from pandera.api.hypotheses import Hypothesis
 from pandera.api.pandas.array import SeriesSchema
-from pandera.api.pandas.components import Column, Index, MultiIndex
+from pandera.api.pandas.components import (
+    Column,
+    Index,
+    MultiIndex,
+    ParsedColumn,
+)
 from pandera.api.pandas.container import DataFrameSchema
 from pandera.api.pandas.model import DataFrameModel
 from pandera.api.parsers import Parser
 from pandera.decorators import check_input, check_io, check_output, check_types
 from pandera.dtypes import (
+    UUID,
+    Address,
     Bool,
     Category,
+    City,
+    Company,
     Complex,
     Complex64,
     Complex128,
+    Country,
+    Currency,
     DataType,
     Date,
     DateTime,
     Decimal,
+    Email,
+    FirstName,
     Float,
     Float16,
     Float32,
@@ -61,6 +75,11 @@ from pandera.dtypes import (
     Int16,
     Int32,
     Int64,
+    Job,
+    LastName,
+    Name,
+    PhoneNumber,
+    State,
     String,
     Timedelta,
     Timestamp,
@@ -69,6 +88,7 @@ from pandera.dtypes import (
     UInt16,
     UInt32,
     UInt64,
+    ZipCode,
 )
 from pandera.engines.numpy_engine import Object
 from pandera.engines.pandas_engine import (
@@ -109,6 +129,20 @@ __all__ = [
     "Int32",
     "Int64",
     "String",
+    "Address",
+    "City",
+    "Company",
+    "Country",
+    "Currency",
+    "Email",
+    "FirstName",
+    "Job",
+    "LastName",
+    "Name",
+    "PhoneNumber",
+    "State",
+    "UUID",
+    "ZipCode",
     "Timedelta",
     "Timestamp",
     "UInt",
@@ -146,12 +180,14 @@ __all__ = [
     "DataFrameModel",
     # model_components
     "Field",
+    "ParsedField",
     "check",
     "dataframe_check",
     "parser",
     "dataframe_parser",
     # schema_components
     "Column",
+    "ParsedColumn",
     "Index",
     "MultiIndex",
     # schema_inference

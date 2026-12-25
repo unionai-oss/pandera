@@ -8,6 +8,7 @@ import pandas as pd
 import pytest
 
 import pandera.pandas as pa
+from pandera.api.dataframe.model import get_dtype_kwargs
 from pandera.api.pandas.model import _get_nullable_coercion_dtype
 from pandera.dtypes import DataType
 from pandera.typing import AnnotationInfo, DataFrame, Index, Series
@@ -385,15 +386,60 @@ class SchemaInvalidAnnotatedDtype(pa.DataFrameModel):
 
 def test_invalid_annotated_dtype():
     """
-    Test incorrect number of parameters for parametrized pandas extension
-    dtypes.
+    Test invalid parameters for parametrized pandas extension dtypes.
     """
+    # "utc" gets bound to `unit`, pandas rejects it
+    with pytest.raises(
+        TypeError, match="Cannot construct a 'DatetimeTZDtype'"
+    ):
+        SchemaInvalidAnnotatedDtype.to_schema()
+
+
+class SchemaAnnotatedDtypeOptionalParam(pa.DataFrameModel):
+    col: Series[Annotated[pd.CategoricalDtype, ["b", "a"]]]
+
+
+def test_annotated_dtype_optional_param():
+    """Test that dtype parameters with defaults can be omitted."""
+    _test_annotated_dtype(
+        SchemaAnnotatedDtypeOptionalParam,
+        pd.CategoricalDtype,
+        {"categories": ["b", "a"]},
+    )
+
+
+class SchemaAnnotatedDtypeTooManyParams(pa.DataFrameModel):
+    col: Series[Annotated[pd.PeriodDtype, "D", "extra"]]
+
+
+def test_annotated_dtype_too_many_params():
+    """Test too many parameters for parametrized pandas extension dtypes."""
     err_msg = re.escape(
-        "Annotation 'DatetimeTZDtype' requires all "
-        r"positional arguments ['unit', 'tz']."
+        "Annotation 'PeriodDtype' received 2 arguments but PeriodDtype only "
+        "accepts 1: ['freq']."
     )
     with pytest.raises(TypeError, match=err_msg):
-        SchemaInvalidAnnotatedDtype.to_schema()
+        SchemaAnnotatedDtypeTooManyParams.to_schema()
+
+
+def test_annotated_dtype_missing_required_param():
+    """Test that parameters without a default can't be omitted."""
+
+    class _Dtype:
+        def __init__(self, a, b, c=None): ...
+
+    annotation = AnnotationInfo(Annotated[_Dtype, 1])
+    err_msg = re.escape(
+        "Annotation '_Dtype' requires all positional arguments ['a', 'b']. "
+        "Missing: ['b']."
+    )
+    with pytest.raises(TypeError, match=err_msg):
+        get_dtype_kwargs(annotation)
+
+    assert get_dtype_kwargs(AnnotationInfo(Annotated[_Dtype, 1, 2])) == {
+        "a": 1,
+        "b": 2,
+    }
 
 
 def test_annotation_info_metadata_and_literal_annotations() -> None:
@@ -408,9 +454,14 @@ def test_annotation_info_metadata_and_literal_annotations() -> None:
     annotated_literal = AnnotationInfo(Annotated[Literal["value"], "metadata"])
     assert annotated_literal.arg == "value"
 
+    # ``arg`` keeps the whole ``Literal[...]`` so the dtype engine can map it
+    # to a categorical. It used to collapse to the first literal value, which
+    # was then handed to the engine as if it were a dtype -- raising for most
+    # values and silently mistyping the column for dtype-shaped ones such as
+    # ``Literal["int64", "float64"]``.
     literal = AnnotationInfo(Series[Literal["value"]])
     assert literal.literal
-    assert literal.arg == "value"
+    assert literal.arg == Literal["value"]
 
 
 class SchemaRedundantField(pa.DataFrameModel):
@@ -609,3 +660,49 @@ def test_nullable_coerce_dtype_passthrough_for_unknown_dtype() -> None:
         )
         is UnknownType
     )
+
+
+@pytest.mark.parametrize(
+    "module, prop",
+    [
+        ("pandera.typing.xarray", "is_generic_xarray"),
+        ("pandera.typing.tensordict", "is_generic_tensordict"),
+    ],
+)
+def test_missing_optional_backend_is_imported_once(
+    monkeypatch: pytest.MonkeyPatch, module: str, prop: str
+) -> None:
+    """A missing optional backend is looked up once, not on every access."""
+    import builtins
+    import sys
+
+    from pandera.typing import common
+
+    def clear_caches() -> None:
+        for name in ("_xarray_annotation_base", "_tensordict_annotation_base"):
+            getattr(getattr(common, name, None), "cache_clear", lambda: None)()
+
+    attempts = 0
+    real_import = builtins.__import__
+
+    def failing_import(name, *args, **kwargs):
+        nonlocal attempts
+        if name == module:
+            attempts += 1
+            raise ImportError(name)
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.delitem(sys.modules, module, raising=False)
+    monkeypatch.setattr(builtins, "__import__", failing_import)
+    clear_caches()
+    try:
+        results = [
+            getattr(AnnotationInfo(DataFrame[SchemaBool]), prop)
+            for _ in range(3)
+        ]
+    finally:
+        monkeypatch.undo()
+        clear_caches()
+
+    assert results == [False, False, False]
+    assert attempts == 1

@@ -1,67 +1,62 @@
-"""Semantic typing for realistic data synthesis.
+"""Semantic categories for realistic data synthesis.
 
-A generator cannot infer from a dtype alone whether a ``str`` column is a
-*name*, an *email*, or a *zip code* — all are ``str``. Realism therefore needs
-an explicit, opt-in ``semantic`` signal. :class:`SemanticType` enumerates the
-semantic categories the built-in backends understand.
+A generator cannot tell from ``str`` alone whether a column holds a *name*,
+an *email* or a *zip code*. Schemas say so with a semantic string data type,
+e.g. :class:`pandera.dtypes.Name` or :class:`pandera.dtypes.ZipCode`.
+:class:`SemanticType` enumerates the categories that synthesis backends
+receive through :meth:`FieldGenerator.generate`.
 
-The ``semantic`` tag is *pure metadata* for synthesis. It has **no validation
-semantics** and never affects ``validate()``. If a ``semantic`` is
-untranslatable to a realistic provider, synthesis silently falls back to the
-default (pure-``hypothesis``) path.
+The semantic category only matters for synthesis: a semantic dtype validates
+exactly like a plain string. If a backend cannot translate a category, it
+falls back to the default (pure-``hypothesis``) path.
 """
 
 from __future__ import annotations
 
 from enum import Enum
+from typing import Any
 
 
 class SemanticType(str, Enum):
     """Semantic category of a field, used to drive realistic generation.
 
-    Attached to a :class:`~pandera.api.pandas.components.Column`, Index, or
-    :func:`~pandera.api.dataframe.model_components.Field` via the ``semantic=``
-    keyword. A backend maps each value to a realistic provider; unmapped or
-    infeasible semantics cause a graceful fallback to hypothesis.
+    Each value is the category of one semantic data type (see
+    :class:`pandera.dtypes.SemanticString`). Pandera derives it from a
+    field's dtype and passes it to synthesis backends, which map it to a
+    realistic provider; unmapped or infeasible categories cause a graceful
+    fallback to hypothesis.
     """
 
     NAME = "name"
     FIRST_NAME = "first_name"
     LAST_NAME = "last_name"
     EMAIL = "email"
-    PHONE = "phone"
+    PHONE_NUMBER = "phone_number"
     ADDRESS = "address"
     CITY = "city"
     STATE = "state"
-    POSTAL_CODE = "postal_code"
+    ZIP_CODE = "zip_code"
     COUNTRY = "country"
     COMPANY = "company"
     JOB = "job"
-    DATE = "date"
-    DATETIME = "datetime"
-    BOOLEAN = "boolean"
     CURRENCY = "currency"
     UUID = "uuid"
 
 
-def coerce_semantic(
-    semantic: SemanticType | str | None,
-) -> SemanticType | None:
-    """Coerce a ``semantic`` value into a :class:`SemanticType` or ``None``.
+def semantic_from_dtype(pandera_dtype: Any) -> SemanticType | None:
+    """Return the semantic category of a semantic string data type.
 
-    ``None`` passes through unchanged; strings are validated against the enum
-    (raising ``ValueError`` for unknown values so schema authors fail fast at
-    definition time).
-
-    :param semantic: a :class:`SemanticType`, its string value, or ``None``.
-    :returns: the canonical :class:`SemanticType`, or ``None``.
-    :raises ValueError: if ``semantic`` is an unrecognised string.
+    :param pandera_dtype: a pandera data type (class or instance).
+    :returns: the :class:`SemanticType` it carries, or ``None`` for a data
+        type without one.
     """
-    if semantic is None:
+    value = getattr(pandera_dtype, "semantic", None)
+    if not isinstance(value, str) or not value:
         return None
-    if isinstance(semantic, SemanticType):
-        return semantic
-    return SemanticType(semantic)
+    try:
+        return SemanticType(value)
+    except ValueError:
+        return None
 
 
-__all__ = ["SemanticType", "coerce_semantic"]
+__all__ = ["SemanticType", "semantic_from_dtype"]

@@ -104,12 +104,18 @@ settings. With `pandera`, you can:
 1. Define dataframe models with the {ref}`class-based API <dataframe-models>` with
    pydantic-style syntax and validate dataframes using the typing syntax.
 1. {ref}`Synthesize data <data-synthesis-strategies>` from schema objects for
-   property-based testing with pandas data structures.
+   property-based testing, with native output for pandas, polars, ibis,
+   datafusion and PySpark, and opt-in {ref}`realistic backends
+   <synthesis-backends>`.
 1. {ref}`Lazily Validate <lazy-validation>` dataframes so that all validation
    rules are executed before raising an error.
 1. {ref}`Integrate <integrations>` with a rich ecosystem of python tools like
    [pydantic](https://pydantic-docs.helpmanual.io/),
    [fastapi](https://fastapi.tiangolo.com/) and [mypy](http://mypy-lang.org/).
+1. {ref}`Derive <derived-columns>` column values from other columns with
+   `ParsedField`/`ParsedColumn`, including asking a
+   {ref}`decision model <decisions>` to parse unstructured text into typed,
+   validated columns — see the {ref}`tutorial <decision-parsing-tutorial>`.
 
 (installation)=
 
@@ -240,29 +246,6 @@ class Schema(pa.DataFrameModel):
 Schema.validate(df)
 ```
 
-:::{warning}
-Pandera `v0.24.0` introduces the `pandera.pandas` module, which is now the
-(highly) recommended way of defining `DataFrameSchema`s and `DataFrameModel`s
-for `pandas` data structures like `DataFrame`s. Defining a dataframe schema from
-the top-level `pandera` module will produce a `FutureWarning`:
-
-```python
-import pandera as pa
-
-schema = pa.DataFrameSchema({"col": pa.Column(str)})
-```
-
-Update your import to:
-
-```python
-import pandera.pandas as pa
-```
-
-And all of the rest of your pandera code should work. Using the top-level
-`pandera` module to access `DataFrameSchema` and the other pandera classes
-or functions will be deprecated in version `0.29.0`
-:::
-
 ## Informative Errors
 
 If the dataframe does not pass validation checks, `pandera` provides
@@ -372,7 +355,9 @@ are available for the {ref}`supported dataframe libraries <dataframe-libraries>`
 | {ref}`Hypothesis testing <hypothesis>`                                    | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
 | {ref}`Built-in <dtype-validation>` and {ref}`custom <dtypes>` `DataType`s | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | {ref}`Preprocessing with Parsers <parsers>`                               | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
-| {ref}`Data synthesis strategies <data-synthesis-strategies>`              | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| {ref}`Derived columns (ParsedField/ParsedColumn) <derived-columns>`       | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| {ref}`Decision parsing & semantic checks <decisions>`                     | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| {ref}`Data synthesis strategies <data-synthesis-strategies>`              | ✅ | ✅ | ✅ | ✅ | ❌ | ✅ |
 | {ref}`Validation decorators <decorators>`                                 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | {ref}`Lazy validation <lazy-validation>`                                  | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | {ref}`Dropping invalid rows <drop-invalid-rows>`                          | ✅ | ❌ | ✅ | ❌ | ✅ | ✅ |
@@ -494,6 +479,7 @@ cli_guide
 :maxdepth: 2
 
 financial_reconciliation
+decision_parsing_tutorial
 ```
 
 ```{toctree}

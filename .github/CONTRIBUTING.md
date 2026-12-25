@@ -35,10 +35,23 @@ Pandera offers a `environment.yml` to set up a conda-based environment and
 ### Environment Setup
 
 This project recommends using [uv](https://docs.astral.sh/uv) to manage the
-development environment.
+development environment. If you don't have `uv` yet, install it with the
+standalone installer (see the
+[uv installation guide](https://docs.astral.sh/uv/getting-started/installation/)
+for other options, such as `pipx install uv`):
 
 ```bash
-pip install uv
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+Avoid `pip install uv` into your system Python: on Debian, Ubuntu and other
+distributions that mark it as externally managed
+([PEP 668](https://peps.python.org/pep-0668/)), it fails with
+`error: externally-managed-environment`.
+
+Then create the environment:
+
+```bash
 uv venv
 uv sync --all-extras
 source .venv/bin/activate
@@ -233,7 +246,9 @@ for each pull request.
 If specifying a single column DataFrame, this can be expressed as a one-liner:
 
 ```python
-DataFrameSchema({"col1": Column(...)})
+from pandera.pandas import Check, Column, DataFrameSchema
+
+DataFrameSchema({"col1": Column(int)})
 ```
 
 If specifying one column with multiple lines, or multiple columns:
@@ -244,8 +259,8 @@ DataFrameSchema(
         "col1": Column(
             int,
             checks=[
-                Check(...),
-                Check(...),
+                Check.ge(0),
+                Check.lt(100),
             ]
         ),
     }
@@ -270,10 +285,11 @@ DataFrameSchema(
             int,
             nullable=True,
             coerce=True,
-            ...
+            checks=Check.ge(0),
         ),
         "b": Column(
-            ...,
+            str,
+            checks=Check.isin(["x", "y", "z"]),
         )
     },
     strict=True)

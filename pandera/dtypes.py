@@ -9,6 +9,7 @@ from abc import ABC
 from collections.abc import Callable, Iterable
 from typing import (
     Any,
+    ClassVar,
     Literal,
     Optional,
     TypeVar,
@@ -16,6 +17,13 @@ from typing import (
 )
 
 from typing_extensions import overload
+
+from pandera._enum_literal import (
+    enum_categories,
+    enum_ordered,
+    literal_categories,
+    member_descriptions,
+)
 
 
 class DataType(ABC):
@@ -503,6 +511,146 @@ class String(DataType):
 
     def __str__(self) -> str:
         return "string"
+
+
+###############################################################################
+# semantic string types
+###############################################################################
+
+
+@immutable
+class SemanticString(String):
+    """Base class of semantic string data types.
+
+    A semantic string type is a :class:`String` that also says what the
+    values represent, e.g. a person's :class:`Name` or a :class:`ZipCode`.
+    It validates exactly like a plain string column. The meaning only
+    matters for data synthesis: a realistic synthesis backend such as
+    ``"faker"`` uses it to generate realistic values.
+    """
+
+    semantic: ClassVar[str] = ""
+    """Key of the semantic category understood by synthesis backends."""
+
+    def __str__(self) -> str:
+        return self.semantic or "string"
+
+
+@immutable
+class Name(SemanticString):
+    """A person's full name."""
+
+    semantic: ClassVar[str] = "name"
+
+
+@immutable
+class FirstName(SemanticString):
+    """A person's first name."""
+
+    semantic: ClassVar[str] = "first_name"
+
+
+@immutable
+class LastName(SemanticString):
+    """A person's last name."""
+
+    semantic: ClassVar[str] = "last_name"
+
+
+@immutable
+class Email(SemanticString):
+    """An email address."""
+
+    semantic: ClassVar[str] = "email"
+
+
+@immutable
+class PhoneNumber(SemanticString):
+    """A phone number."""
+
+    semantic: ClassVar[str] = "phone_number"
+
+
+@immutable
+class Address(SemanticString):
+    """A postal address."""
+
+    semantic: ClassVar[str] = "address"
+
+
+@immutable
+class City(SemanticString):
+    """A city name."""
+
+    semantic: ClassVar[str] = "city"
+
+
+@immutable
+class State(SemanticString):
+    """A state or province name."""
+
+    semantic: ClassVar[str] = "state"
+
+
+@immutable
+class ZipCode(SemanticString):
+    """A zip or postal code."""
+
+    semantic: ClassVar[str] = "zip_code"
+
+
+@immutable
+class Country(SemanticString):
+    """A country name."""
+
+    semantic: ClassVar[str] = "country"
+
+
+@immutable
+class Company(SemanticString):
+    """A company name."""
+
+    semantic: ClassVar[str] = "company"
+
+
+@immutable
+class Job(SemanticString):
+    """A job title."""
+
+    semantic: ClassVar[str] = "job"
+
+
+@immutable
+class Currency(SemanticString):
+    """A formatted price, e.g. ``"$1,234.56"``."""
+
+    semantic: ClassVar[str] = "currency"
+
+
+@immutable
+class UUID(SemanticString):
+    """A UUID in its string form."""
+
+    semantic: ClassVar[str] = "uuid"
+
+
+#: All built-in semantic string data types.
+SEMANTIC_STRING_DTYPES: tuple[type[SemanticString], ...] = (
+    Name,
+    FirstName,
+    LastName,
+    Email,
+    PhoneNumber,
+    Address,
+    City,
+    State,
+    ZipCode,
+    Country,
+    Company,
+    Job,
+    Currency,
+    UUID,
+)
 
 
 ###############################################################################
