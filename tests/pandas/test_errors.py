@@ -575,3 +575,22 @@ def test_describe_dtype_mismatch_falls_back_without_categories():
         Category(["a", "b"]), Category()
     )
     assert (expected, actual) == ("category", "category")
+
+
+@pytest.mark.parametrize(
+    "index",
+    [
+        ["a", None],
+        [1.0, np.nan],
+        pd.DatetimeIndex(["2024-01-01", None]),
+    ],
+)
+def test_failure_cases_keep_rows_with_null_index_labels(index):
+    """A null index label doesn't hide a failing value from the report."""
+    schema = SeriesSchema(int, Check.gt(0))
+
+    with pytest.raises(SchemaErrors) as exc:
+        schema.validate(pd.Series([-1, -2], index=index), lazy=True)
+
+    assert exc.value.failure_cases["failure_case"].tolist() == [-1, -2]
+    assert exc.value.failure_cases["index"].isna().tolist() == [False, True]
