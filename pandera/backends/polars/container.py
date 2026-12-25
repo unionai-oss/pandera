@@ -100,11 +100,24 @@ class DataFrameSchemaBackend(PolarsSchemaBackend):
                     exc,
                 )
             except SchemaErrors as exc:
-                error_handler.collect_errors(exc.schema_errors)
                 if parser == self.coerce_dtype:
                     # continue with the columns that could be coerced, so
                     # they aren't reported as having the wrong dtype
                     check_lf = _to_lazy(exc.data)
+                    if getattr(schema, "drop_invalid_rows", False) and all(
+                        err.check_output is not None
+                        for err in exc.schema_errors
+                    ):
+                        # drop the rows that can't be coerced first, so the
+                        # rest of the column is coerced and checked
+                        coercion_errors = ErrorHandler(lazy)
+                        coercion_errors.collect_errors(exc.schema_errors)
+                        check_lf = self.coerce_dtype(
+                            self.drop_invalid_rows(check_lf, coercion_errors),
+                            schema,
+                        )
+                        continue
+                error_handler.collect_errors(exc.schema_errors)
 
         # collect schema components
         components = self.collect_schema_components(
