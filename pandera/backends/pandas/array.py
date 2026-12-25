@@ -42,6 +42,15 @@ class ArraySchemaBackend(PandasSchemaBackend):
                         column, default_value
                     )
                 )
+            if isinstance(series, pd.Index):
+                missing = series.isna()
+                if not missing.any():
+                    return series
+                values = [
+                    copy.deepcopy(default_value) if is_missing else value
+                    for value, is_missing in zip(series.tolist(), missing)
+                ]
+                return pd.Index(values, dtype=object, name=series.name)
             missing = series.isna()
             if not missing.any():
                 return series
