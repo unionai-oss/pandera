@@ -12,6 +12,10 @@ from pandera.errors import SchemaError
 # produce multi-KB error strings.
 _MAX_CATEGORIES_IN_MESSAGE = 10
 
+# Same idea as above but for the failure-cases listed in vectorized error
+# messages — without this, large DataFrames can produce multi-MB strings.
+_MAX_FAILURE_CASES_IN_MESSAGE = 10
+
 
 def describe_dtype_mismatch(expected_dtype, actual_dtype) -> tuple[str, str]:
     """Describe an expected/actual dtype pair for a dtype-mismatch message.
@@ -105,21 +109,30 @@ def format_vectorized_error_message(
         "pyspark.pandas"
     ):
         failure_cases = reshaped_failure_cases.failure_case.to_numpy()
-        failure_cases_string = ", ".join(failure_cases.astype(str))
+        cases_list = failure_cases.astype(str).tolist()
     elif (
         isinstance(reshaped_failure_cases, pd.DataFrame)
         and "index" in reshaped_failure_cases.columns
     ):
         failure_cases = reshaped_failure_cases.failure_case
-        failure_cases_string = ", ".join(
+        cases_list = [
             f"{value!s} (index={index!r})"
             for index, value in zip(
                 reshaped_failure_cases["index"], failure_cases
             )
-        )
+        ]
     else:
         failure_cases = reshaped_failure_cases.failure_case
-        failure_cases_string = ", ".join(failure_cases.apply(str))
+        cases_list = failure_cases.apply(str).tolist()
+
+    if len(cases_list) > _MAX_FAILURE_CASES_IN_MESSAGE:
+        remaining = len(cases_list) - _MAX_FAILURE_CASES_IN_MESSAGE
+        failure_cases_string = (
+            ", ".join(cases_list[:_MAX_FAILURE_CASES_IN_MESSAGE])
+            + f", ... and {remaining} more"
+        )
+    else:
+        failure_cases_string = ", ".join(cases_list)
 
     return (
         f"{parent_schema.__class__.__name__} '{parent_schema.name}' failed "
