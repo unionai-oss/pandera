@@ -8,27 +8,44 @@ dependencies:
 
   # pandera dependencies
   - packaging >= 20.0
+  - typing_extensions
   - hypothesis >= 6.92.7
-  - numpy >= 1.19.0
-  - pandas
-  - scipy
-  - wrapt
-  - pyyaml >=5.1
+  - pyyaml >= 5.1
   - typing_inspect >= 0.6.0
-  - typing_extensions >= 3.7.4.3
   - frictionless <= 4.40.8  # v5.* introduces breaking changes
-  - pyarrow
+  # petl 1.8.2 removed petl.compat.next, which frictionless 4.x imports from
+  # (frictionless/steps/field/field_pack.py), so `import frictionless` fails.
+  # Cap it until frictionless 5.x is adopted.
+  - petl < 1.8.2
+  - pyarrow >= 13 # https://github.com/apache/arrow/pull/35113
+  - pyarrow-hotfix
   - pydantic
-  - multimethod <= 1.10.0
+
+  # hypotheses extra
+  - scipy
+
+  # strategy-faker extra
+  - faker >= 25
 
   # mypy extra
   - pandas-stubs
+  - scipy-stubs
 
   # pyspark extra
-  - pyspark >= 3.2.0
+  - pyspark[connect] >= 3.2.0
 
   # polars extra
-  - polars >= 0.20.0
+  - polars >= 1.20.0
+
+  # xarray extra
+  - xarray >= 2024.10.0
+
+  # narwhals extra
+  - narwhals >= 1.26.0
+
+  # torch extra
+  - torch
+  - tensordict
 
   # modin extra
   - modin
@@ -42,13 +59,14 @@ dependencies:
   - fastapi
 
   # testing and dependencies
-  - black >= 22.1.0
+  - black >= 24.0
 
   # testing
+  - numpy >= 1.24.4
+  - pandas >= 2.1.1
   - isort >= 5.7.0
   - joblib
-  - mypy = 1.10.0
-  - pylint <= 2.17.3
+  - mypy = 1.19.1
   - pytest
   - pytest-cov
   - pytest-xdist
@@ -56,7 +74,11 @@ dependencies:
   - pytz
   - xdoctest
   - nox
-  - importlib_metadata # required if python < 3.8
+  - uv
+  - setuptools # required in noxfile and not automatically provided by python >= 3.12
+
+  # ibis testing
+  - ibis-duckdb >= 11.0.0 # https://github.com/ibis-project/ibis/pull/11666
 
   # fastapi testing
   - uvicorn
@@ -77,20 +99,43 @@ dependencies:
   - asv >= 0.5.1
 
   # optional
-  - pre_commit
+  - prek
 
   - pip:
       # dask extra
       - dask[dataframe]
       - distributed
 
+      # ibis extra
+      - ibis-framework >= 9.0.0
+
+      # datafusion extra
+      - narwhals-datafusion >= 0.1.5
+
+      # decisions extra
+      - typesafe-sdk
+
       # docs
       - furo
+      - sphinxcontrib-typer >= 0.8.0
+      - cairosvg
+      - sphinx-docsearch
+      - mkdocs-material
+      - mkdocstrings[python]
+      - mkdocs-gen-files
+      - mkdocs-redirects
+      - pymdown-extensions
+      - mdx-truly-sane-lists
+      - duckdb
       - grpcio
       - ray
       - typeguard
       - types-click
-      - types-pyyaml
-      - types-pkg_resources
-      - types-requests
       - types-pytz
+      - types-pyyaml
+      - types-requests
+      - types-setuptools
+
+      # cli extra
+      - typer >= 0.12.3
+      - rich

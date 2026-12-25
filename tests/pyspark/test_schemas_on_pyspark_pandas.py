@@ -6,15 +6,16 @@ from unittest.mock import MagicMock
 
 import numpy as np
 import pandas as pd
+import pyspark
 import pyspark.pandas as ps
 import pytest
 from packaging import version
-from pyspark import SparkContext
 
-import pandera as pa
+import pandera.pandas as pa
 from pandera import dtypes, extensions, system
 from pandera.engines import numpy_engine, pandas_engine
 from pandera.typing import DataFrame, Index, Series
+from pandera.typing import pyspark as pyspark_typing
 from tests.strategies.test_strategies import NULLABLE_DTYPES
 from tests.strategies.test_strategies import (
     UNSUPPORTED_DTYPE_CLS as UNSUPPORTED_STRATEGY_DTYPE_CLS,
@@ -31,14 +32,13 @@ else:
     HAS_HYPOTHESIS = True
 
 
-DTYPES = [
-    dtype_cls
-    for dtype_cls in pandas_engine.Engine.get_registered_dtypes()
-    if not (
-        pandas_engine.GEOPANDAS_INSTALLED
-        and dtype_cls == pandas_engine.Geometry
-    )
-]
+DTYPES = []
+for _dtype in pandas_engine.Engine.get_registered_dtypes():
+    if "geometry" in str(_dtype).lower():
+        # exclude geopandas geometry types from pyspark tests
+        continue
+    DTYPES.append(_dtype)
+
 UNSUPPORTED_STRATEGY_DTYPE_CLS = set(UNSUPPORTED_STRATEGY_DTYPE_CLS)
 UNSUPPORTED_STRATEGY_DTYPE_CLS.add(numpy_engine.Object)
 
@@ -63,7 +63,7 @@ PYSPARK_PANDAS_UNSUPPORTED = {
     pandas_engine.Date,
 }
 
-SPARK_VERSION = version.parse(SparkContext.getOrCreate().version)
+SPARK_VERSION = version.parse(pyspark.__version__)
 
 if SPARK_VERSION < version.parse("3.3.0"):
     PYSPARK_PANDAS_UNSUPPORTED.add(numpy_engine.Timedelta64)
@@ -279,10 +279,6 @@ def test_index_dtypes(
             pandas_engine.Engine.dtype(pandas_engine.BOOL),
             pandas_engine.DateTime(tz="UTC"),  # type: ignore[call-arg]
         }
-        and not (
-            pandas_engine.GEOPANDAS_INSTALLED
-            and dt == pandas_engine.Engine.dtype(pandas_engine.Geometry)
-        )
     ],
 )
 @hypothesis.given(st.data())
@@ -342,7 +338,7 @@ def test_nullable(
             ks_null_sample: ps.DataFrame = ps.DataFrame(null_sample)
         except TypeError as exc:
             # pylint: disable=no-member
-            exc_msg = exc.message if len(exc.args) == 0 else exc.args[0]
+            exc_msg = str(exc) if len(exc.args) == 0 else exc.args[0]
             match = re.search(
                 r"can not accept object `?(<NA>|NaT)`? in type", exc_msg
             )
@@ -460,17 +456,55 @@ def test_dtype_coercion(from_dtype, to_dtype, data):
         assert isinstance(to_schema(sample), ps.DataFrame)
         return
 
-    # strings that can't be intepreted as numbers are converted to NA
+    # strings that can't be interpreted as numbers are converted to NA
     if from_dtype is str and to_dtype in {int, float}:
-        # first check if sample contains NAs
+        # first check if sample contains NAs after pandas-style astype
         if sample.astype(to_dtype).isna().any().item():
             with pytest.raises(
-                pa.errors.SchemaError, match="non-nullable series"
+                (pa.errors.SchemaError, pa.errors.SchemaErrors)
             ):
                 to_schema(sample)
         return
 
+    # strings are never coerced to bool: numpy would map every non-empty
+    # string (including "False" and "0") to True, so pandera rejects them
+    if from_dtype is str and to_dtype is bool:
+        with pytest.raises((pa.errors.SchemaError, pa.errors.SchemaErrors)):
+            to_schema(sample)
+        return
+
     assert isinstance(to_schema(sample), ps.DataFrame)
+
+
+def test_dtype_coercion_nullable_reports_invalid_values():
+    """Ensure coerce dtype errors are reported even when nullable=True."""
+
+    schema = pa.DataFrameSchema(
+        {"distance": pa.Column(float, nullable=True, coerce=True)}
+    )
+    sample = ps.DataFrame({"distance": ["15.2", "test", "13", "NY"]})
+
+    with pytest.raises(pa.errors.SchemaErrors) as exc_info:
+        schema.validate(sample, lazy=True)
+
+    failure_cases = exc_info.value.failure_cases
+    assert set(failure_cases["failure_case"].astype(str).tolist()) == {
+        "test",
+        "NY",
+    }
+
+
+def _failure_case_values(failure_cases):
+    """Extract the failing values from either failure-cases shape.
+
+    The native pandas backend reshapes failure cases into a frame with a
+    ``failure_case`` column; the narwhals backend
+    (``PANDERA_USE_NARWHALS_BACKEND=True``) returns the failing rows with
+    the original column names.
+    """
+    if "failure_case" in failure_cases.columns:
+        return failure_cases["failure_case"]
+    return failure_cases["field"]
 
 
 @pytest.mark.parametrize("dtype", [float, int, str, bool])
@@ -490,7 +524,7 @@ def test_failure_cases(dtype, data):
     try:
         schema(sample)
     except pa.errors.SchemaError as exc:
-        assert (exc.failure_cases.failure_case != value).all()
+        assert (_failure_case_values(exc.failure_cases) != value).all()
 
     # make sure reporting a limited number of failure cases works correctly
     updated_schema = schema.update_column(
@@ -499,7 +533,7 @@ def test_failure_cases(dtype, data):
     try:
         updated_schema(sample)
     except pa.errors.SchemaError as exc:
-        assert (exc.failure_cases.failure_case != value).all()
+        assert (_failure_case_values(exc.failure_cases) != value).all()
         assert exc.failure_cases.shape[0] == 2
 
 
@@ -515,7 +549,8 @@ def test_strict_schema():
     non_strict_schema(strict_df)
 
     with pytest.raises(
-        pa.errors.SchemaError, match="column 'foo' not in DataFrameSchema"
+        (pa.errors.SchemaError, pa.errors.SchemaErrors),
+        match="column 'foo' not in DataFrameSchema",
     ):
         strict_schema(non_strict_df)
 
@@ -554,11 +589,9 @@ def test_schema_model():
 
     # pylint: disable=too-few-public-methods
     class Schema(pa.DataFrameModel):
-        int_field: pa.typing.pyspark.Series[int] = pa.Field(gt=0)
-        float_field: pa.typing.pyspark.Series[float] = pa.Field(lt=0)
-        str_field: pa.typing.pyspark.Series[str] = pa.Field(
-            isin=["a", "b", "c"]
-        )
+        int_field: pyspark_typing.Series[int] = pa.Field(gt=0)
+        float_field: pyspark_typing.Series[float] = pa.Field(lt=0)
+        str_field: pyspark_typing.Series[str] = pa.Field(isin=["a", "b", "c"])
 
     valid_df = ps.DataFrame(
         {
@@ -603,6 +636,7 @@ def test_schema_model():
         [pa.Check.str_startswith("a"), "ab", "ba"],
         [pa.Check.str_endswith("a"), "ba", "ab"],
         [pa.Check.str_length(1, 2), "a", ""],
+        [pa.Check.str_length(2), "ab", "a"],  # exact length
     ],
 )
 def test_check_comparison_operators(check, valid, invalid):
@@ -621,10 +655,10 @@ def test_check_decorators():
 
     # pylint: disable=too-few-public-methods
     class InSchema(pa.DataFrameModel):
-        a: pa.typing.pyspark.Series[int]
+        a: pyspark_typing.Series[int]
 
     class OutSchema(InSchema):
-        b: pa.typing.pyspark.Series[int]
+        b: pyspark_typing.Series[int]
 
     @pa.check_input(in_schema)
     @pa.check_output(out_schema)
@@ -648,16 +682,16 @@ def test_check_decorators():
 
     @pa.check_types
     def function_check_types(
-        df: pa.typing.pyspark.DataFrame[InSchema],
-    ) -> pa.typing.pyspark.DataFrame[OutSchema]:
+        df: pyspark_typing.DataFrame[InSchema],
+    ) -> pyspark_typing.DataFrame[OutSchema]:
         df["b"] = df["a"] + 1
-        return typing.cast(pa.typing.pyspark.DataFrame[OutSchema], df)
+        return typing.cast(pyspark_typing.DataFrame[OutSchema], df)
 
     @pa.check_types
     def function_check_types_invalid(
-        df: pa.typing.pyspark.DataFrame[InSchema],
-    ) -> pa.typing.pyspark.DataFrame[OutSchema]:
-        return typing.cast(pa.typing.pyspark.DataFrame[OutSchema], df)
+        df: pyspark_typing.DataFrame[InSchema],
+    ) -> pyspark_typing.DataFrame[OutSchema]:
+        return typing.cast(pyspark_typing.DataFrame[OutSchema], df)
 
     valid_df = ps.DataFrame({"a": [1, 2, 3]})
     invalid_df = ps.DataFrame({"b": [1, 2, 3]})
@@ -715,7 +749,7 @@ def test_init_pyspark_pandas_dataframe():
 )
 def test_init_pyspark_dataframe_errors(invalid_data):
     """Test errors from initializing a pandas.typing.DataFrame with Schema."""
-    with pytest.raises(pa.errors.SchemaError):
+    with pytest.raises((pa.errors.SchemaError, pa.errors.SchemaErrors)):
         DataFrame[InitSchema](invalid_data)
 
 

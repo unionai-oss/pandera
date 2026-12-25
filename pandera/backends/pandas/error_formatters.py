@@ -1,11 +1,60 @@
 """Make schema error messages human-friendly."""
 
 import re
-from typing import Any, List, Union
+from typing import Any, Union
 
 import pandas as pd
 
 from pandera.errors import SchemaError
+
+# Cap how many categories are listed in a dtype-mismatch message; mirrors the
+# default ``n_failure_cases`` limit so high-cardinality categoricals don't
+# produce multi-KB error strings.
+_MAX_CATEGORIES_IN_MESSAGE = 10
+
+
+def describe_dtype_mismatch(expected_dtype, actual_dtype) -> tuple[str, str]:
+    """Describe an expected/actual dtype pair for a dtype-mismatch message.
+
+    Categorical dtypes all stringify to the bare word ``category``, so a
+    mismatch between two categoricals reads ``category, got category`` and names
+    nothing (see issue #2051). When both sides stringify identically and expose
+    ``.categories``, surface the categories on each side; when those match too,
+    surface the differing ``ordered`` flag instead. Non-colliding mismatches are
+    returned unchanged.
+    """
+    expected_str, actual_str = str(expected_dtype), str(actual_dtype)
+    if expected_str != actual_str:
+        return expected_str, actual_str
+
+    expected_categories = getattr(expected_dtype, "categories", None)
+    actual_categories = getattr(actual_dtype, "categories", None)
+    if expected_categories is None or actual_categories is None:
+        return expected_str, actual_str
+
+    def _describe(dtype, categories) -> str:
+        categories = tuple(categories)
+        if len(categories) > _MAX_CATEGORIES_IN_MESSAGE:
+            shown = ", ".join(
+                repr(c) for c in categories[:_MAX_CATEGORIES_IN_MESSAGE]
+            )
+            remaining = len(categories) - _MAX_CATEGORIES_IN_MESSAGE
+            return (
+                f"{dtype} with {len(categories)} categories "
+                f"({shown}, ... +{remaining} more)"
+            )
+        return f"{dtype} with categories {categories}"
+
+    expected_desc = _describe(expected_dtype, expected_categories)
+    actual_desc = _describe(actual_dtype, actual_categories)
+    if tuple(expected_categories) == tuple(actual_categories):
+        # Categories match on both sides, so the mismatch is the ``ordered``
+        # flag; surface it so the two descriptions differ.
+        expected_desc += (
+            f", ordered={getattr(expected_dtype, 'ordered', None)}"
+        )
+        actual_desc += f", ordered={getattr(actual_dtype, 'ordered', None)}"
+    return expected_desc, actual_desc
 
 
 def format_generic_error_message(
@@ -56,29 +105,26 @@ def format_vectorized_error_message(
         "pyspark.pandas"
     ):
         failure_cases = reshaped_failure_cases.failure_case.to_numpy()
+        failure_cases_string = ", ".join(failure_cases.astype(str))
+    elif (
+        isinstance(reshaped_failure_cases, pd.DataFrame)
+        and "index" in reshaped_failure_cases.columns
+    ):
+        failure_cases = reshaped_failure_cases.failure_case
+        failure_cases_string = ", ".join(
+            f"{value!s} (index={index!r})"
+            for index, value in zip(
+                reshaped_failure_cases["index"], failure_cases
+            )
+        )
     else:
         failure_cases = reshaped_failure_cases.failure_case
-
-    failure_cases_string = ", ".join(failure_cases.astype(str))
+        failure_cases_string = ", ".join(failure_cases.apply(str))
 
     return (
         f"{parent_schema.__class__.__name__} '{parent_schema.name}' failed "
         f"element-wise validator number {check_index}: "
         f"{check_str} failure cases: {failure_cases_string}"
-    )
-
-
-def scalar_failure_case(x) -> pd.DataFrame:
-    """Construct failure case from a scalar value.
-
-    :param x: a scalar value representing failure case.
-    :returns: DataFrame used for error reporting with ``SchemaErrors``.
-    """
-    return pd.DataFrame(
-        {
-            "index": [None],
-            "failure_case": [x],
-        }
     )
 
 
@@ -96,7 +142,7 @@ def reshape_failure_cases(
         representing how many failures of that case occurred.
 
     """
-    # pylint: disable=import-outside-toplevel,cyclic-import
+
     from pandera.api.pandas.types import is_field, is_multiindex, is_table
 
     if not (is_table(failure_cases) or is_field(failure_cases)):
@@ -156,7 +202,6 @@ def reshape_failure_cases(
 
 
 def _multiindex_to_frame(df):
-    # pylint: disable=import-outside-toplevel,cyclic-import
     from pandera.engines.utils import pandas_version
 
     if pandas_version().release >= (1, 5, 0):
@@ -164,13 +209,16 @@ def _multiindex_to_frame(df):
     return df.index.to_frame().drop_duplicates()
 
 
-def consolidate_failure_cases(schema_errors: List[SchemaError]):
+def consolidate_failure_cases(schema_errors: list[SchemaError]):
     """Consolidate schema error dicts to produce data for error message."""
+    from pandera.api.pandas.types import is_table
+
     assert schema_errors, (
         "schema_errors input cannot be empty. Check how the backend "
         "validation logic is handling/raising SchemaError(s)."
     )
     check_failure_cases = []
+    scalar_check_failure_cases = []
 
     column_order = [
         "schema_context",
@@ -200,26 +248,47 @@ def consolidate_failure_cases(schema_errors: List[SchemaError]):
             )
         )
 
-        if err.failure_cases is not None:
+        err_metadata = {
+            "schema_context": err.schema.__class__.__name__,
+            "check": check_identifier,
+            "check_number": err.check_index,
+        }
+
+        if is_table(err.failure_cases):
             if "column" in err.failure_cases:
                 column = err.failure_cases["column"]
+            elif err.column_name is not None:
+                column = err.column_name
             else:
                 column = err.schema.name
 
             failure_cases = err.failure_cases.assign(
-                schema_context=err.schema.__class__.__name__,
-                check=check_identifier,
-                check_number=err.check_index,
-                # if the column key is a tuple (for MultiIndex column
-                # names), explicitly wrap `column` in a list of the
-                # same length as the number of failure cases.
                 column=(
+                    # if the column key is a tuple (for MultiIndex column
+                    # names), explicitly wrap `column` in a list of the
+                    # same length as the number of failure cases.
                     [column] * err.failure_cases.shape[0]
                     if isinstance(column, tuple)
                     else column
                 ),
+                **err_metadata,
             )
             check_failure_cases.append(failure_cases[column_order])
+        else:
+            # assume that err.failure_cases is a scalar value
+            scalar_check_failure_cases.append(
+                {
+                    "column": err.schema.name,
+                    "failure_case": err.failure_cases,
+                    "index": None,
+                    **err_metadata,
+                }
+            )
+
+    if scalar_check_failure_cases:
+        check_failure_cases.append(
+            pd.DataFrame.from_records(scalar_check_failure_cases)
+        )
 
     # NOTE: this is a hack to support pyspark.pandas and modin
     concat_fn = pd.concat  # type: ignore
@@ -227,7 +296,6 @@ def consolidate_failure_cases(schema_errors: List[SchemaError]):
         type(x).__module__.startswith("pyspark.pandas")
         for x in check_failure_cases
     ):
-        # pylint: disable=import-outside-toplevel
         import pyspark.pandas as ps
 
         concat_fn = ps.concat  # type: ignore
@@ -235,11 +303,15 @@ def consolidate_failure_cases(schema_errors: List[SchemaError]):
             x if isinstance(x, ps.DataFrame) else ps.DataFrame(x)
             for x in check_failure_cases
         ]
+        return (
+            concat_fn(check_failure_cases)
+            .reset_index(drop=True)
+            .sort_values("schema_context", ascending=False)
+        )
     elif any(
         type(x).__module__.startswith("modin.pandas")
         for x in check_failure_cases
     ):
-        # pylint: disable=import-outside-toplevel
         import modin.pandas as mpd
 
         concat_fn = mpd.concat  # type: ignore

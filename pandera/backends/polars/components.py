@@ -1,15 +1,17 @@
 """Validation backend for polars components."""
 
 import warnings
-from typing import Any, Callable, Iterable, List, Optional, cast
+from collections.abc import Callable, Iterable
+from typing import Any, Optional, cast
 
 import polars as pl
 
-from pandera.api.base.error_handler import ErrorHandler
+from pandera.api.base.error_handler import ErrorHandler, get_error_category
 from pandera.api.polars.components import Column
 from pandera.api.polars.types import PolarsData
 from pandera.backends.base import CoreCheckResult
 from pandera.backends.polars.base import PolarsSchemaBackend, is_float_dtype
+from pandera.backends.polars.utils import horizontal_concat
 from pandera.config import ValidationDepth, ValidationScope, get_config_context
 from pandera.constants import CHECK_OUTPUT_KEY
 from pandera.errors import (
@@ -30,22 +32,23 @@ class ColumnBackend(PolarsSchemaBackend):
         # NOTE: is this even necessary?
         return check_obj if inplace else check_obj.clone()
 
-    # pylint: disable=too-many-locals
     def validate(
         self,
         check_obj: pl.LazyFrame,
         schema: Column,
         *,
-        head: Optional[int] = None,
-        tail: Optional[int] = None,
-        sample: Optional[int] = None,
-        random_state: Optional[int] = None,
+        head: int | None = None,
+        tail: int | None = None,
+        sample: int | None = None,
+        random_state: int | None = None,
         lazy: bool = False,
         inplace: bool = False,
     ) -> pl.LazyFrame:
-
         if inplace:
-            warnings.warn("setting inplace=True will have no effect.")
+            warnings.warn(
+                "setting inplace=True will have no effect.",
+                stacklevel=2,
+            )
 
         if schema.name is None:
             raise SchemaDefinitionError(
@@ -60,7 +63,7 @@ class ColumnBackend(PolarsSchemaBackend):
                 "When drop_invalid_rows is True, lazy must be set to True."
             )
 
-        core_parsers: List[Callable[..., Any]] = [
+        core_parsers: list[Callable[..., Any]] = [
             self.coerce_dtype,
             self.set_default,
         ]
@@ -70,37 +73,88 @@ class ColumnBackend(PolarsSchemaBackend):
                 check_obj = parser(check_obj, schema)
             except SchemaError as exc:
                 error_handler.collect_error(
-                    validation_type(exc.reason_code),
+                    get_error_category(exc.reason_code),
                     exc.reason_code,
                     exc,
                 )
             except SchemaErrors as exc:
                 error_handler.collect_errors(exc.schema_errors)
 
-        error_handler = self.run_checks_and_handle_errors(
-            error_handler,
-            schema,
-            check_obj,
-            head=head,
-            tail=tail,
-            sample=sample,
-            random_state=random_state,
-        )
+        if getattr(schema, "regex", False):
+            # Validate each regex-matched column separately so errors report
+            # the actual column name (e.g. "var_3") instead of the pattern
+            # (e.g. "var_.+").
+            column_keys_to_check = list(
+                self.get_regex_columns(schema, check_obj)
+            )
+            if not column_keys_to_check:
+                if schema.required:
+                    raise SchemaError(
+                        schema=schema,
+                        data=check_obj,
+                        message=(
+                            f"Column regex name='{schema.selector}' did not "
+                            "match any columns in the dataframe. Update the "
+                            "regex pattern so that it matches at least one "
+                            "column."
+                        ),
+                        failure_cases=check_obj.collect_schema().names(),
+                        check=f"no_regex_column_match('{schema.selector}')",
+                        reason_code=SchemaErrorReason.INVALID_COLUMN_NAME,
+                    )
+                # An optional (required=False) regex column that matches no
+                # columns has nothing to validate, so skip it instead of
+                # raising, mirroring the pandas backend (see issue #2364).
+                return check_obj
+            _orig_name = schema.name
+            _orig_regex = schema.regex
+            for column_name in column_keys_to_check:
+                single_col_obj = check_obj.select(pl.col(column_name))
+                schema.name = column_name
+                schema.regex = False
+                try:
+                    error_handler = self.run_checks_and_handle_errors(
+                        error_handler,
+                        schema,
+                        single_col_obj,
+                        head=head,
+                        tail=tail,
+                        sample=sample,
+                        random_state=random_state,
+                    )
+                finally:
+                    schema.name = _orig_name
+                    schema.regex = _orig_regex
+        else:
+            error_handler = self.run_checks_and_handle_errors(
+                error_handler,
+                schema,
+                check_obj,
+                head=head,
+                tail=tail,
+                sample=sample,
+                random_state=random_state,
+            )
 
-        if lazy and error_handler.collected_errors:
-            if getattr(schema, "drop_invalid_rows", False):
-                check_obj = self.drop_invalid_rows(check_obj, error_handler)
+        if error_handler.collected_errors:
+            if lazy:
+                if getattr(schema, "drop_invalid_rows", False):
+                    check_obj = self.drop_invalid_rows(
+                        check_obj, error_handler
+                    )
+                else:
+                    raise SchemaErrors(
+                        schema=schema,
+                        schema_errors=error_handler.schema_errors,
+                        data=check_obj,
+                    )
             else:
-                raise SchemaErrors(
-                    schema=schema,
-                    schema_errors=error_handler.schema_errors,
-                    data=check_obj,
-                )
+                raise error_handler.schema_errors[0]
 
         return check_obj
 
     def get_regex_columns(self, schema, check_obj) -> Iterable:
-        return check_obj.select(pl.col(schema.selector)).columns
+        return check_obj.select(pl.col(schema.selector)).collect_schema()
 
     def run_checks_and_handle_errors(
         self,
@@ -110,7 +164,7 @@ class ColumnBackend(PolarsSchemaBackend):
         **subsample_kwargs,
     ):
         """Run checks on schema"""
-        # pylint: disable=too-many-locals
+
         check_obj_subsample = self.subsample(check_obj, **subsample_kwargs)
 
         core_checks = [
@@ -124,7 +178,7 @@ class ColumnBackend(PolarsSchemaBackend):
             results = core_check(*args)
             if isinstance(results, CoreCheckResult):
                 results = [results]
-            results = cast(List[CoreCheckResult], results)
+            results = cast(list[CoreCheckResult], results)
             for result in results:
                 if result.passed:
                     continue
@@ -142,9 +196,10 @@ class ColumnBackend(PolarsSchemaBackend):
                         check_index=result.check_index,
                         check_output=result.check_output,
                         reason_code=result.reason_code,
+                        column_name=schema.name,
                     )
                     error_handler.collect_error(
-                        validation_type(result.reason_code),
+                        get_error_category(result.reason_code),
                         result.reason_code,
                         error,
                         original_exc=result.original_exc,
@@ -156,7 +211,6 @@ class ColumnBackend(PolarsSchemaBackend):
         self,
         check_obj: pl.LazyFrame,
         schema=None,
-        # pylint: disable=unused-argument
     ) -> pl.LazyFrame:
         """Coerce type of a pd.Series by type specified in dtype.
 
@@ -193,7 +247,7 @@ class ColumnBackend(PolarsSchemaBackend):
         self,
         check_obj: pl.LazyFrame,
         schema,
-    ) -> List[CoreCheckResult]:
+    ) -> list[CoreCheckResult]:
         """Check if a column is nullable.
 
         This check considers nulls and nan values as effectively equivalent.
@@ -214,12 +268,15 @@ class ColumnBackend(PolarsSchemaBackend):
         isna = check_obj.select(expr)
         passed = isna.select([pl.col("*").all()]).collect()
         results = []
-        for column in isna.columns:
+        for column in isna.collect_schema().names():
             if passed.select(column).item():
                 continue
             failure_cases = (
-                check_obj.with_context(
-                    isna.select(pl.col(column).alias(CHECK_OUTPUT_KEY))
+                horizontal_concat(
+                    items=[
+                        check_obj,
+                        isna.select(pl.col(column).alias(CHECK_OUTPUT_KEY)),
+                    ]
                 )
                 .filter(pl.col(CHECK_OUTPUT_KEY).not_())
                 .select(column)
@@ -247,7 +304,7 @@ class ColumnBackend(PolarsSchemaBackend):
         self,
         check_obj: pl.LazyFrame,
         schema,
-    ) -> List[CoreCheckResult]:
+    ) -> list[CoreCheckResult]:
         check_name = "field_uniqueness"
         if not schema.unique:
             return [
@@ -267,10 +324,13 @@ class ColumnBackend(PolarsSchemaBackend):
         for column in duplicates.columns:
             if duplicates.select(pl.col(column).any()).item():
                 failure_cases = (
-                    check_obj.with_context(
-                        duplicates.select(
-                            pl.col(column).alias("_duplicated")
-                        ).lazy()
+                    horizontal_concat(
+                        items=[
+                            check_obj,
+                            duplicates.select(
+                                pl.col(column).alias("_duplicated")
+                            ).lazy(),
+                        ]
                     )
                     .filter(pl.col("_duplicated"))
                     .select(column)
@@ -299,8 +359,7 @@ class ColumnBackend(PolarsSchemaBackend):
         self,
         check_obj: pl.LazyFrame,
         schema: Column,
-    ) -> List[CoreCheckResult]:
-
+    ) -> list[CoreCheckResult]:
         passed = True
         failure_cases = None
         msg = None
@@ -318,8 +377,7 @@ class ColumnBackend(PolarsSchemaBackend):
 
         results = []
         check_obj_subset = check_obj.select(schema.selector)
-        for column in check_obj_subset.columns:
-            obj_dtype = check_obj_subset.schema[column]
+        for column, obj_dtype in check_obj_subset.collect_schema().items():
             results.append(
                 CoreCheckResult(
                     passed=schema.dtype.check(
@@ -337,10 +395,9 @@ class ColumnBackend(PolarsSchemaBackend):
             )
         return results
 
-    # pylint: disable=unused-argument
     @validate_scope(scope=ValidationScope.DATA)
-    def run_checks(self, check_obj, schema) -> List[CoreCheckResult]:
-        check_results: List[CoreCheckResult] = []
+    def run_checks(self, check_obj, schema) -> list[CoreCheckResult]:
+        check_results: list[CoreCheckResult] = []
         for check_index, check in enumerate(schema.checks):
             try:
                 check_results.append(
@@ -352,9 +409,9 @@ class ColumnBackend(PolarsSchemaBackend):
                         schema.selector,
                     )
                 )
-            except Exception as err:  # pylint: disable=broad-except
+            except Exception as err:
                 # catch other exceptions that may occur when executing the Check
-                err_msg = f'"{err.args[0]}"' if len(err.args) > 0 else ""
+                err_msg = f'"{err.args[0]}"' if err.args else ""
                 msg = f"{err.__class__.__name__}({err_msg})"
                 check_results.append(
                     CoreCheckResult(
@@ -374,10 +431,13 @@ class ColumnBackend(PolarsSchemaBackend):
         if hasattr(schema, "default") and schema.default is None:
             return check_obj
 
-        default_value = pl.lit(schema.default, dtype=schema.dtype.type)
+        if isinstance(schema.default, pl.Expr):
+            default_value = schema.default
+        else:
+            default_value = pl.lit(schema.default, dtype=schema.dtype.type)
         expr = pl.col(schema.selector)
         if is_float_dtype(check_obj, schema.selector):
-            expr = expr.fill_nan(default_value)
+            expr = expr.fill_nan(default_value).fill_null(default_value)
         else:
             expr = expr.fill_null(default_value)
 

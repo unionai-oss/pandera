@@ -1,11 +1,16 @@
 """This module is to test the behaviour change based on defined config in pandera"""
 
-# pylint:disable=import-outside-toplevel,abstract-method
+from dataclasses import asdict
 
 import pyspark.sql.types as T
 import pytest
 
-from pandera.config import ValidationDepth, config_context, get_config_context
+from pandera.config import (
+    CONFIG,
+    ValidationDepth,
+    config_context,
+    get_config_context,
+)
 from pandera.pyspark import (
     Check,
     Column,
@@ -13,7 +18,15 @@ from pandera.pyspark import (
     DataFrameSchema,
     Field,
 )
-from tests.pyspark.conftest import spark_df
+from tests.pyspark.conftest import (
+    _cmp_errors,
+    spark_df,
+    validate_collecting_errors,
+)
+
+pytestmark = pytest.mark.parametrize(
+    "spark_session", ["spark", "spark_connect"]
+)
 
 
 class TestPanderaConfig:
@@ -21,8 +34,11 @@ class TestPanderaConfig:
 
     sample_data = [("Bread", 9), ("Cutter", 15)]
 
-    def test_disable_validation(self, spark, sample_spark_schema):
+    def test_disable_validation(
+        self, spark_session, sample_spark_schema, request
+    ):
         """This function validates that a none object is loaded if validation is disabled"""
+        spark = request.getfixturevalue(spark_session)
         pandera_schema = DataFrameSchema(
             {
                 "product": Column(T.StringType(), Check.str_startswith("B")),
@@ -42,17 +58,19 @@ class TestPanderaConfig:
             "validation_depth": ValidationDepth.SCHEMA_AND_DATA,
             "cache_dataframe": False,
             "keep_cached_dataframe": False,
+            "use_narwhals_backend": CONFIG.use_narwhals_backend,
+            "synthesis_backend": CONFIG.synthesis_backend,
+            "silenced_warnings": [],
         }
 
         with config_context(validation_enabled=False):
-            assert get_config_context().dict() == expected
+            assert asdict(get_config_context()) == expected
             assert pandera_schema.validate(input_df) == input_df
             assert TestSchema.validate(input_df) == input_df
 
-    # pylint:disable=too-many-locals
-    def test_schema_only(self, spark, sample_spark_schema):
+    def test_schema_only(self, spark_session, sample_spark_schema, request):
         """This function validates that only schema related checks are run not data level"""
-
+        spark = request.getfixturevalue(spark_session)
         pandera_schema = DataFrameSchema(
             {
                 "product": Column(T.StringType(), Check.str_startswith("B")),
@@ -65,6 +83,9 @@ class TestPanderaConfig:
             "validation_depth": ValidationDepth.SCHEMA_ONLY,
             "cache_dataframe": False,
             "keep_cached_dataframe": False,
+            "use_narwhals_backend": CONFIG.use_narwhals_backend,
+            "synthesis_backend": CONFIG.synthesis_backend,
+            "silenced_warnings": [],
         }
         input_df = spark_df(spark, self.sample_data, sample_spark_schema)
 
@@ -72,32 +93,27 @@ class TestPanderaConfig:
             validation_enabled=True,
             validation_depth=ValidationDepth.SCHEMA_ONLY,
         ):
-            assert get_config_context().dict() == expected
-            output_dataframeschema_df = pandera_schema.validate(input_df)
+            assert asdict(get_config_context()) == expected
+            _, schema_errors = validate_collecting_errors(
+                pandera_schema, input_df
+            )
 
         expected_dataframeschema = {
             "SCHEMA": {
                 "COLUMN_NOT_IN_DATAFRAME": [
                     {
                         "check": "column_in_dataframe",
-                        "column": None,
-                        "error": "column "
-                        "'price_val' not "
-                        "in dataframe "
-                        "Row(product='Bread', "
-                        "price=9)",
+                        "column": "price_val",
                         "schema": None,
                     }
                 ]
             }
         }
 
-        assert (
-            "DATA" not in dict(output_dataframeschema_df.pandera.errors).keys()
-        )
-        assert (
-            dict(output_dataframeschema_df.pandera.errors["SCHEMA"])
-            == expected_dataframeschema["SCHEMA"]
+        assert "DATA" not in dict(schema_errors).keys()
+        _cmp_errors(
+            dict(schema_errors["SCHEMA"]),
+            expected_dataframeschema["SCHEMA"],
         )
 
         class TestSchema(DataFrameModel):
@@ -110,37 +126,29 @@ class TestPanderaConfig:
             validation_enabled=True,
             validation_depth=ValidationDepth.SCHEMA_ONLY,
         ):
-            output_dataframemodel_df = TestSchema.validate(input_df)
+            _, model_errors = validate_collecting_errors(TestSchema, input_df)
 
         expected_dataframemodel = {
             "SCHEMA": {
                 "COLUMN_NOT_IN_DATAFRAME": [
                     {
                         "check": "column_in_dataframe",
-                        "column": "TestSchema",
-                        "error": "column "
-                        "'price_val' not "
-                        "in dataframe "
-                        "Row(product='Bread', "
-                        "price=9)",
+                        "column": "price_val",
                         "schema": "TestSchema",
                     }
                 ]
             }
         }
 
-        assert (
-            "DATA" not in dict(output_dataframemodel_df.pandera.errors).keys()
-        )
-        assert (
-            dict(output_dataframemodel_df.pandera.errors["SCHEMA"])
-            == expected_dataframemodel["SCHEMA"]
+        assert "DATA" not in dict(model_errors).keys()
+        _cmp_errors(
+            dict(model_errors["SCHEMA"]),
+            expected_dataframemodel["SCHEMA"],
         )
 
-    # pylint:disable=too-many-locals
-    def test_data_only(self, spark, sample_spark_schema):
+    def test_data_only(self, spark_session, sample_spark_schema, request):
         """This function validates that only data related checks are run not schema level"""
-
+        spark = request.getfixturevalue(spark_session)
         pandera_schema = DataFrameSchema(
             {
                 "product": Column(T.StringType(), Check.str_startswith("B")),
@@ -152,6 +160,9 @@ class TestPanderaConfig:
             "validation_depth": ValidationDepth.DATA_ONLY,
             "cache_dataframe": False,
             "keep_cached_dataframe": False,
+            "use_narwhals_backend": CONFIG.use_narwhals_backend,
+            "synthesis_backend": CONFIG.synthesis_backend,
+            "silenced_warnings": [],
         }
 
         input_df = spark_df(spark, self.sample_data, sample_spark_schema)
@@ -159,8 +170,10 @@ class TestPanderaConfig:
             validation_enabled=True,
             validation_depth=ValidationDepth.DATA_ONLY,
         ):
-            assert get_config_context().dict() == expected
-            output_dataframeschema_df = pandera_schema.validate(input_df)
+            assert asdict(get_config_context()) == expected
+            _, schema_errors = validate_collecting_errors(
+                pandera_schema, input_df
+            )
 
         expected_dataframeschema = {
             "DATA": {
@@ -168,26 +181,16 @@ class TestPanderaConfig:
                     {
                         "check": "str_startswith('B')",
                         "column": "product",
-                        "error": "column "
-                        "'product' "
-                        "with type "
-                        f"{str(T.StringType())} "
-                        "failed "
-                        "validation "
-                        "str_startswith('B')",
                         "schema": None,
                     }
                 ]
             }
         }
 
-        assert (
-            "SCHEMA"
-            not in dict(output_dataframeschema_df.pandera.errors).keys()
-        )
-        assert (
-            dict(output_dataframeschema_df.pandera.errors["DATA"])
-            == expected_dataframeschema["DATA"]
+        assert "SCHEMA" not in dict(schema_errors).keys()
+        _cmp_errors(
+            dict(schema_errors["DATA"]),
+            expected_dataframeschema["DATA"],
         )
 
         class TestSchema(DataFrameModel):
@@ -200,7 +203,7 @@ class TestPanderaConfig:
             validation_enabled=True,
             validation_depth=ValidationDepth.DATA_ONLY,
         ):
-            output_dataframemodel_df = TestSchema.validate(input_df)
+            _, model_errors = validate_collecting_errors(TestSchema, input_df)
 
         expected_dataframemodel = {
             "DATA": {
@@ -208,31 +211,23 @@ class TestPanderaConfig:
                     {
                         "check": "str_startswith('B')",
                         "column": "product",
-                        "error": "column "
-                        "'product' "
-                        "with type "
-                        f"{str(T.StringType())} "
-                        "failed "
-                        "validation "
-                        "str_startswith('B')",
                         "schema": "TestSchema",
                     }
                 ]
             }
         }
 
-        assert (
-            "SCHEMA"
-            not in dict(output_dataframemodel_df.pandera.errors).keys()
-        )
-        assert (
-            dict(output_dataframemodel_df.pandera.errors["DATA"])
-            == expected_dataframemodel["DATA"]
+        assert "SCHEMA" not in dict(model_errors).keys()
+        _cmp_errors(
+            dict(model_errors["DATA"]),
+            expected_dataframemodel["DATA"],
         )
 
-    # pylint:disable=too-many-locals
-    def test_schema_and_data(self, spark, sample_spark_schema):
+    def test_schema_and_data(
+        self, spark_session, sample_spark_schema, request
+    ):
         """This function validates that both data and schema level checks are validated"""
+        spark = request.getfixturevalue(spark_session)
         # self.remove_python_module_cache()
         pandera_schema = DataFrameSchema(
             {
@@ -245,6 +240,9 @@ class TestPanderaConfig:
             "validation_depth": ValidationDepth.SCHEMA_AND_DATA,
             "cache_dataframe": False,
             "keep_cached_dataframe": False,
+            "use_narwhals_backend": CONFIG.use_narwhals_backend,
+            "synthesis_backend": CONFIG.synthesis_backend,
+            "silenced_warnings": [],
         }
 
         input_df = spark_df(spark, self.sample_data, sample_spark_schema)
@@ -253,8 +251,10 @@ class TestPanderaConfig:
             validation_enabled=True,
             validation_depth=ValidationDepth.SCHEMA_AND_DATA,
         ):
-            assert get_config_context().dict() == expected
-            output_dataframeschema_df = pandera_schema.validate(input_df)
+            assert asdict(get_config_context()) == expected
+            _, schema_errors = validate_collecting_errors(
+                pandera_schema, input_df
+            )
 
         expected_dataframeschema = {
             "DATA": {
@@ -262,13 +262,6 @@ class TestPanderaConfig:
                     {
                         "check": "str_startswith('B')",
                         "column": "product",
-                        "error": "column "
-                        "'product' "
-                        "with type "
-                        f"{str(T.StringType())} "
-                        "failed "
-                        "validation "
-                        "str_startswith('B')",
                         "schema": None,
                     }
                 ]
@@ -277,27 +270,20 @@ class TestPanderaConfig:
                 "COLUMN_NOT_IN_DATAFRAME": [
                     {
                         "check": "column_in_dataframe",
-                        "column": None,
-                        "error": "column "
-                        "'price_val' "
-                        "not "
-                        "in "
-                        "dataframe "
-                        "Row(product='Bread', "
-                        "price=9)",
+                        "column": "price_val",
                         "schema": None,
                     }
                 ]
             },
         }
 
-        assert (
-            dict(output_dataframeschema_df.pandera.errors["DATA"])
-            == expected_dataframeschema["DATA"]
+        _cmp_errors(
+            dict(schema_errors["DATA"]),
+            expected_dataframeschema["DATA"],
         )
-        assert (
-            dict(output_dataframeschema_df.pandera.errors["SCHEMA"])
-            == expected_dataframeschema["SCHEMA"]
+        _cmp_errors(
+            dict(schema_errors["SCHEMA"]),
+            expected_dataframeschema["SCHEMA"],
         )
 
         class TestSchema(DataFrameModel):
@@ -310,7 +296,7 @@ class TestPanderaConfig:
             validation_enabled=True,
             validation_depth=ValidationDepth.SCHEMA_AND_DATA,
         ):
-            output_dataframemodel_df = TestSchema.validate(input_df)
+            _, model_errors = validate_collecting_errors(TestSchema, input_df)
 
         expected_dataframemodel = {
             "DATA": {
@@ -318,13 +304,6 @@ class TestPanderaConfig:
                     {
                         "check": "str_startswith('B')",
                         "column": "product",
-                        "error": "column "
-                        "'product' "
-                        "with type "
-                        f"{str(T.StringType())} "
-                        "failed "
-                        "validation "
-                        "str_startswith('B')",
                         "schema": "TestSchema",
                     }
                 ]
@@ -333,36 +312,29 @@ class TestPanderaConfig:
                 "COLUMN_NOT_IN_DATAFRAME": [
                     {
                         "check": "column_in_dataframe",
-                        "column": "TestSchema",
-                        "error": "column "
-                        "'price_val' "
-                        "not "
-                        "in "
-                        "dataframe "
-                        "Row(product='Bread', "
-                        "price=9)",
+                        "column": "price_val",
                         "schema": "TestSchema",
                     }
                 ]
             },
         }
 
-        assert (
-            dict(output_dataframemodel_df.pandera.errors["DATA"])
-            == expected_dataframemodel["DATA"]
+        _cmp_errors(
+            dict(model_errors["DATA"]),
+            expected_dataframemodel["DATA"],
         )
-        assert (
-            dict(output_dataframemodel_df.pandera.errors["SCHEMA"])
-            == expected_dataframemodel["SCHEMA"]
+        _cmp_errors(
+            dict(model_errors["SCHEMA"]),
+            expected_dataframemodel["SCHEMA"],
         )
 
     @pytest.mark.parametrize("cache_dataframe", [True, False])
     @pytest.mark.parametrize("keep_cached_dataframe", [True, False])
-    # pylint:disable=too-many-locals
     def test_cache_dataframe_settings(
         self,
         cache_dataframe,
         keep_cached_dataframe,
+        spark_session,
     ):
         """This function validates setters and getters for cache/keep_cache options."""
         # Set expected properties in Config object
@@ -372,9 +344,12 @@ class TestPanderaConfig:
             "validation_depth": ValidationDepth.SCHEMA_AND_DATA,
             "cache_dataframe": cache_dataframe,
             "keep_cached_dataframe": keep_cached_dataframe,
+            "use_narwhals_backend": CONFIG.use_narwhals_backend,
+            "synthesis_backend": CONFIG.synthesis_backend,
+            "silenced_warnings": [],
         }
         with config_context(
             cache_dataframe=cache_dataframe,
             keep_cached_dataframe=keep_cached_dataframe,
         ):
-            assert get_config_context().dict() == expected
+            assert asdict(get_config_context()) == expected

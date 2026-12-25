@@ -1,13 +1,9 @@
 """Model component base classes."""
 
+from collections.abc import Callable, Iterable
 from typing import (
     Any,
-    Callable,
-    Dict,
-    Iterable,
-    List,
     Optional,
-    Type,
     Union,
     cast,
 )
@@ -15,18 +11,18 @@ from typing import (
 from pandera.api.checks import Check
 from pandera.api.parsers import Parser
 
-CheckArg = Union[Check, List[Check]]
-ParserArg = Union[Parser, List[Parser]]
+CheckArg = Union[Check, list[Check]]
+ParserArg = Union[Parser, list[Parser]]
 AnyCallable = Callable[..., Any]
 
 
-def to_checklist(checks: Optional[CheckArg]) -> List[Check]:
+def to_checklist(checks: CheckArg | None) -> list[Check]:
     """Convert value to list of checks."""
     checks = checks or []
     return [checks] if isinstance(checks, Check) else checks
 
 
-def to_parserlist(parsers: Optional[ParserArg]) -> List[Parser]:
+def to_parserlist(parsers: ParserArg | None) -> list[Parser]:
     parsers = parsers or []
     return [parsers] if isinstance(parsers, Parser) else parsers
 
@@ -41,6 +37,9 @@ class BaseFieldInfo:
         "checks",
         "parses",
         "nullable",
+        "nullable_explicit",
+        "required",
+        "required_explicit",
         "unique",
         "coerce",
         "regex",
@@ -52,27 +51,34 @@ class BaseFieldInfo:
         "description",
         "default",
         "metadata",
+        "on_missing",
     )
 
     def __init__(
         self,
-        checks: Optional[CheckArg] = None,
-        parses: Optional[ParserArg] = None,
+        checks: CheckArg | None = None,
+        parses: ParserArg | None = None,
         nullable: bool = False,
+        nullable_explicit: bool = False,
+        required: bool | None = None,
         unique: bool = False,
         coerce: bool = False,
         regex: bool = False,
         alias: Any = None,
-        check_name: Optional[bool] = None,
-        dtype_kwargs: Optional[Dict[str, Any]] = None,
-        title: Optional[str] = None,
-        description: Optional[str] = None,
-        default: Optional[Any] = None,
-        metadata: Optional[dict] = None,
+        check_name: bool | None = None,
+        dtype_kwargs: dict[str, Any] | None = None,
+        title: str | None = None,
+        description: str | None = None,
+        default: Any | None = None,
+        metadata: dict | None = None,
+        on_missing: str | None = None,
     ) -> None:
         self.checks = to_checklist(checks)
         self.parses = to_parserlist(parses)
         self.nullable = nullable
+        self.nullable_explicit = nullable_explicit
+        self.required = required if required is not None else True
+        self.required_explicit = required is not None
         self.unique = unique
         self.coerce = coerce
         self.regex = regex
@@ -84,6 +90,7 @@ class BaseFieldInfo:
         self.description = description
         self.default = default
         self.metadata = metadata
+        self.on_missing = on_missing
 
     @property
     def name(self) -> str:
@@ -92,10 +99,10 @@ class BaseFieldInfo:
             return self.alias
         return self.original_name
 
-    def __set_name__(self, owner: Type, name: str) -> None:
+    def __set_name__(self, owner: type, name: str) -> None:
         self.original_name = name
 
-    def __get__(self, instance: Any, owner: Type) -> str:
+    def __get__(self, instance: Any, owner: type) -> str:
         return self.name
 
     def __str__(self):
@@ -109,26 +116,38 @@ class BaseFieldInfo:
         )
 
     def __hash__(self):
+        # Use identity-based hashing for un-named fields so that distinct
+        # ``FieldInfo`` instances embedded in ``typing.Annotated`` are not
+        # treated as equal by Python's ``Annotated`` cache (which would
+        # cause ``Annotated[T, pa.Field(...)]`` to be deduplicated across
+        # different model classes).
+        if self.original_name is None:
+            return id(self)
         return str(self.name).__hash__()
 
     def __eq__(self, other):
+        # Preserve the historical behavior of comparing named ``FieldInfo``
+        # instances to strings, but fall back to identity comparison for
+        # un-named instances (see ``__hash__`` for rationale).
+        if self.original_name is None:
+            return self is other
         return self.name == other
 
     def __ne__(self, other):
-        return self.name != other
+        return not self.__eq__(other)
 
     def __set__(self, instance: Any, value: Any) -> None:  # pragma: no cover
         raise AttributeError(f"Can't set the {self.original_name} field.")
 
 
-class BaseCheckInfo:  # pylint:disable=too-few-public-methods
+class BaseCheckInfo:
     """Captures extra information about a Check."""
 
     def __init__(self, check_fn: AnyCallable, **check_kwargs: Any):
         self.check_fn = check_fn
         self.check_kwargs = check_kwargs
 
-    def to_check(self, model_cls: Type) -> Check:
+    def to_check(self, model_cls: type) -> Check:
         """Create a Check from metadata."""
         name = self.check_kwargs.pop("name", None)
         if not name:
@@ -136,20 +155,20 @@ class BaseCheckInfo:  # pylint:disable=too-few-public-methods
                 self.check_fn, "__name__", self.check_fn.__class__.__name__
             )
 
-        def _adapter(arg: Any) -> Union[bool, Iterable[bool]]:
-            return self.check_fn(model_cls, arg)
+        def _adapter(arg: Any, **kwargs) -> Union[bool, Iterable[bool]]:
+            return self.check_fn(model_cls, arg, **kwargs)
 
         return Check(_adapter, name=name, **self.check_kwargs)
 
 
-class BaseParserInfo:  # pylint:disable=too-few-public-methods
+class BaseParserInfo:
     """Captures extra information about a Parse."""
 
     def __init__(self, parser_fn: AnyCallable, **parser_kwargs: Any) -> None:
         self.parser_fn = parser_fn
         self.parser_kwargs = parser_kwargs
 
-    def to_parser(self, model_cls: Type) -> Parser:
+    def to_parser(self, model_cls: type) -> Parser:
         """Create a Parser from metadata."""
         name = self.parser_kwargs.pop("name", None)
         if not name:

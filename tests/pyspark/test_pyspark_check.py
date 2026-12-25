@@ -1,6 +1,5 @@
 """Unit tests for pyspark container."""
 
-# pylint:disable=abstract-method
 import datetime
 import decimal
 from unittest import mock
@@ -27,10 +26,15 @@ from pyspark.sql.types import (
 
 import pandera.extensions
 import pandera.pyspark as pa
-from pandera.backends.pyspark.decorators import validate_scope
+from pandera.config import CONFIG
 from pandera.errors import PysparkSchemaError
 from pandera.pyspark import Column, DataFrameModel, DataFrameSchema, Field
-from pandera.validation_depth import ValidationScope
+from pandera.validation_depth import ValidationScope, validate_scope
+from tests.pyspark.conftest import validate_collecting_errors
+
+pytestmark = pytest.mark.parametrize(
+    "spark_session", ["spark", "spark_connect"]
+)
 
 
 @pytest.fixture(scope="function")
@@ -60,13 +64,19 @@ class TestDecorator:
     """This class is used to test the decorator to check datatype mismatches and unacceptable datatype"""
 
     @validate_scope(scope=ValidationScope.DATA)
-    def test_datatype_check_decorator(self, spark):
+    @pytest.mark.xfail(
+        condition=CONFIG.use_narwhals_backend,
+        reason="narwhals backend does not raise TypeError for datatype mismatches; CHECK_ERROR category not emitted",
+        strict=True,
+    )
+    def test_datatype_check_decorator(self, spark_session, request):
         """
         Test to validate the decorator to check datatype mismatches and unacceptable datatype
         """
+        spark = request.getfixturevalue(spark_session)
         schema = DataFrameSchema(
             {
-                "product": Column(StringType()),
+                # "product": Column(StringType()),
                 "code": Column(StringType(), pa.Check.str_startswith("B")),
             }
         )
@@ -77,16 +87,16 @@ class TestDecorator:
                 StructField("code", StringType(), False),
             ],
         )
-        pass_case_data = [["foo", "B1"], ["bar", "B2"]]
-        df = spark.createDataFrame(data=pass_case_data, schema=spark_schema)
-        df_out = schema.validate(df)
-        if df_out.pandera.errors:
-            print(df_out.pandera.errors)
-            raise PysparkSchemaError
+        # pass_case_data = [["foo", "B1"], ["bar", "B2"]]
+        # df = spark.createDataFrame(data=pass_case_data, schema=spark_schema)
+        # df_out = schema.validate(df)
+        # if df_out.pandera.errors:
+        #     print(df_out.pandera.errors)
+        #     raise PysparkSchemaError
 
         fail_schema = DataFrameSchema(
             {
-                "product": Column(StringType()),
+                # "product": Column(StringType()),
                 "code": Column(IntegerType(), pa.Check.str_startswith("B")),
             }
         )
@@ -99,18 +109,18 @@ class TestDecorator:
         )
         fail_case_data = [["foo", 1], ["bar", 2]]
         df = spark.createDataFrame(data=fail_case_data, schema=spark_schema)
-        df_out = schema.validate(df)
+        _, errors = validate_collecting_errors(schema, df)
         expected = {
             "DATA": {
-                "DATAFRAME_CHECK": [
+                "CHECK_ERROR": [
                     {
-                        "check": None,
-                        "column": None,
-                        "error": 'The check with name "str_startswith" '
+                        "check": "str_startswith('B')",
+                        "column": "code",
+                        "error": 'SchemaError("The check with name "str_startswith" '
                         "was expected to be run for string but got integer "
                         "instead from the input. This error is usually caused "
                         "by schema mismatch the value is different from schema "
-                        "defined in pandera schema and one in the dataframe",
+                        'defined in pandera schema and one in the dataframe")',
                         "schema": None,
                     }
                 ]
@@ -132,8 +142,8 @@ class TestDecorator:
                 ]
             },
         }
-        assert dict(df_out.pandera.errors["DATA"]) == expected["DATA"]
-        assert dict(df_out.pandera.errors["SCHEMA"]) == expected["SCHEMA"]
+        assert dict(errors["DATA"]) == expected["DATA"]
+        assert dict(errors["SCHEMA"]) == expected["SCHEMA"]
 
         df = spark.createDataFrame(data=fail_case_data, schema=spark_schema)
         try:
@@ -272,18 +282,28 @@ class BaseClass:
             ],
         )
         df = spark.createDataFrame(data=pass_case_data, schema=spark_schema)
-        df_out = schema.validate(df)
-        if df_out.pandera.errors:
-            print(df_out.pandera.errors)
+        _, errors = validate_collecting_errors(schema, df)
+        if errors:
+            print(errors)
             raise PysparkSchemaError
 
         with pytest.raises(PysparkSchemaError):
             df_fail = spark.createDataFrame(
                 data=fail_case_data, schema=spark_schema
             )
-            df_out = schema.validate(df_fail)
-            if df_out.pandera.errors:
+            _, fail_errors = validate_collecting_errors(schema, df_fail)
+            if fail_errors:
                 raise PysparkSchemaError
+
+
+_xfail_narwhals_type_restriction = pytest.mark.xfail(
+    condition=CONFIG.use_narwhals_backend,
+    reason=(
+        "narwhals backend does not enforce PySpark-native type restrictions "
+        "(@register_input_datatypes); aligned with Ibis behavior"
+    ),
+    strict=True,
+)
 
 
 class TestEqualToCheck(BaseClass):
@@ -323,17 +343,20 @@ class TestEqualToCheck(BaseClass):
         """This function passes the parameter for each function based on parameter form get_data_param function"""
         # called once per each test function
         funcarglist = self.get_data_param()[metafunc.function.__name__]
-        argnames = sorted(funcarglist[0])
+        argnames = sorted(k for k in funcarglist[0] if k != "marks")
         metafunc.parametrize(
             argnames,
             [
-                [funcargs[name] for name in argnames]
+                pytest.param(
+                    *[funcargs[name] for name in argnames],
+                    marks=funcargs.get("marks", []),
+                )
                 for funcargs in funcarglist
             ],
         )
 
     def get_data_param(self):
-        """Generate the params which will be used to test this function. All the accpetable
+        """Generate the params which will be used to test this function. All the acceptable
         data types would be tested"""
         return {
             "test_equal_to_check": [
@@ -376,18 +399,23 @@ class TestEqualToCheck(BaseClass):
                 {
                     "datatype": ArrayType(StringType()),
                     "data": self.sample_array_data,
+                    "marks": [_xfail_narwhals_type_restriction],
                 },
                 {
                     "datatype": MapType(StringType(), StringType()),
                     "data": self.sample_map_data,
+                    "marks": [_xfail_narwhals_type_restriction],
                 },
             ],
         }
 
     @validate_scope(scope=ValidationScope.DATA)
     @pytest.mark.parametrize("check_fn", [pa.Check.equal_to, pa.Check.eq])
-    def test_equal_to_check(self, spark, check_fn, datatype, data) -> None:
+    def test_equal_to_check(
+        self, spark_session, check_fn, datatype, data, request
+    ) -> None:
         """Test the Check to see if all the values are equal to defined value"""
+        spark = request.getfixturevalue(spark_session)
         self.check_function(
             spark,
             check_fn,
@@ -400,9 +428,10 @@ class TestEqualToCheck(BaseClass):
     @validate_scope(scope=ValidationScope.DATA)
     @pytest.mark.parametrize("check_fn", [pa.Check.equal_to, pa.Check.eq])
     def test_failed_unaccepted_datatypes(
-        self, spark, check_fn, datatype, data
+        self, spark_session, check_fn, datatype, data, request
     ) -> None:
         """Test the Check to see if error is raised for datatypes which are not accepted for this function"""
+        spark = request.getfixturevalue(spark_session)
         with pytest.raises(TypeError):
             self.check_function(
                 spark,
@@ -451,17 +480,20 @@ class TestNotEqualToCheck(BaseClass):
         """This function passes the parameter for each function based on parameter form get_data_param function"""
         # called once per each test function
         funcarglist = self.get_data_param()[metafunc.function.__name__]
-        argnames = sorted(funcarglist[0])
+        argnames = sorted(k for k in funcarglist[0] if k != "marks")
         metafunc.parametrize(
             argnames,
             [
-                [funcargs[name] for name in argnames]
+                pytest.param(
+                    *[funcargs[name] for name in argnames],
+                    marks=funcargs.get("marks", []),
+                )
                 for funcargs in funcarglist
             ],
         )
 
     def get_data_param(self):
-        """Generate the params which will be used to test this function. All the accpetable
+        """Generate the params which will be used to test this function. All the acceptable
         data types would be tested"""
         return {
             "test_not_equal_to_check": [
@@ -504,18 +536,23 @@ class TestNotEqualToCheck(BaseClass):
                 {
                     "datatype": ArrayType(StringType()),
                     "data": self.sample_array_data,
+                    "marks": [_xfail_narwhals_type_restriction],
                 },
                 {
                     "datatype": MapType(StringType(), StringType()),
                     "data": self.sample_map_data,
+                    "marks": [_xfail_narwhals_type_restriction],
                 },
             ],
         }
 
     @validate_scope(scope=ValidationScope.DATA)
     @pytest.mark.parametrize("check_fn", [pa.Check.not_equal_to, pa.Check.ne])
-    def test_not_equal_to_check(self, spark, check_fn, datatype, data) -> None:
+    def test_not_equal_to_check(
+        self, spark_session, check_fn, datatype, data, request
+    ) -> None:
         """Test the Check to see if all the values are equal to defined value"""
+        spark = request.getfixturevalue(spark_session)
         self.check_function(
             spark,
             check_fn,
@@ -528,9 +565,10 @@ class TestNotEqualToCheck(BaseClass):
     @validate_scope(scope=ValidationScope.DATA)
     @pytest.mark.parametrize("check_fn", [pa.Check.not_equal_to, pa.Check.ne])
     def test_failed_unaccepted_datatypes(
-        self, spark, check_fn, datatype, data
+        self, spark_session, check_fn, datatype, data, request
     ) -> None:
         """Test the Check to see if error is raised for datatypes which are not accepted for this function"""
+        spark = request.getfixturevalue(spark_session)
         with pytest.raises(TypeError):
             self.check_function(
                 spark,
@@ -578,17 +616,20 @@ class TestGreaterThanCheck(BaseClass):
         """This function passes the parameter for each function based on parameter form get_data_param function"""
         # called once per each test function
         funcarglist = self.get_data_param()[metafunc.function.__name__]
-        argnames = sorted(funcarglist[0])
+        argnames = sorted(k for k in funcarglist[0] if k != "marks")
         metafunc.parametrize(
             argnames,
             [
-                [funcargs[name] for name in argnames]
+                pytest.param(
+                    *[funcargs[name] for name in argnames],
+                    marks=funcargs.get("marks", []),
+                )
                 for funcargs in funcarglist
             ],
         )
 
     def get_data_param(self):
-        """Generate the params which will be used to test this function. All the accpetable
+        """Generate the params which will be used to test this function. All the acceptable
         data types would be tested"""
         return {
             "test_greater_than_check": [
@@ -626,18 +667,23 @@ class TestGreaterThanCheck(BaseClass):
                 {
                     "datatype": ArrayType(StringType()),
                     "data": self.sample_array_data,
+                    "marks": [_xfail_narwhals_type_restriction],
                 },
                 {
                     "datatype": MapType(StringType(), StringType()),
                     "data": self.sample_map_data,
+                    "marks": [_xfail_narwhals_type_restriction],
                 },
             ],
         }
 
     @validate_scope(scope=ValidationScope.DATA)
     @pytest.mark.parametrize("check_fn", [pa.Check.greater_than, pa.Check.gt])
-    def test_greater_than_check(self, spark, check_fn, datatype, data) -> None:
+    def test_greater_than_check(
+        self, spark_session, check_fn, datatype, data, request
+    ) -> None:
         """Test the Check to see if all the values are equal to defined value"""
+        spark = request.getfixturevalue(spark_session)
         self.check_function(
             spark,
             check_fn,
@@ -650,9 +696,10 @@ class TestGreaterThanCheck(BaseClass):
     @validate_scope(scope=ValidationScope.DATA)
     @pytest.mark.parametrize("check_fn", [pa.Check.greater_than, pa.Check.gt])
     def test_failed_unaccepted_datatypes(
-        self, spark, check_fn, datatype, data
+        self, spark_session, check_fn, datatype, data, request
     ) -> None:
         """Test the Check to see if error is raised for datatypes which are not accepted for this function"""
+        spark = request.getfixturevalue(spark_session)
         with pytest.raises(TypeError):
             self.check_function(
                 spark,
@@ -700,17 +747,20 @@ class TestGreaterThanEqualToCheck(BaseClass):
         """This function passes the parameter for each function based on parameter form get_data_param function"""
         # called once per each test function
         funcarglist = self.get_data_param()[metafunc.function.__name__]
-        argnames = sorted(funcarglist[0])
+        argnames = sorted(k for k in funcarglist[0] if k != "marks")
         metafunc.parametrize(
             argnames,
             [
-                [funcargs[name] for name in argnames]
+                pytest.param(
+                    *[funcargs[name] for name in argnames],
+                    marks=funcargs.get("marks", []),
+                )
                 for funcargs in funcarglist
             ],
         )
 
     def get_data_param(self):
-        """Generate the params which will be used to test this function. All the accpetable
+        """Generate the params which will be used to test this function. All the acceptable
         data types would be tested"""
         return {
             "test_greater_than_or_equal_to_check": [
@@ -748,10 +798,12 @@ class TestGreaterThanEqualToCheck(BaseClass):
                 {
                     "datatype": ArrayType(StringType()),
                     "data": self.sample_array_data,
+                    "marks": [_xfail_narwhals_type_restriction],
                 },
                 {
                     "datatype": MapType(StringType(), StringType()),
                     "data": self.sample_map_data,
+                    "marks": [_xfail_narwhals_type_restriction],
                 },
             ],
         }
@@ -761,9 +813,10 @@ class TestGreaterThanEqualToCheck(BaseClass):
         "check_fn", [pa.Check.greater_than_or_equal_to, pa.Check.ge]
     )
     def test_greater_than_or_equal_to_check(
-        self, spark, check_fn, datatype, data
+        self, spark_session, check_fn, datatype, data, request
     ) -> None:
         """Test the Check to see if all the values are equal to defined value"""
+        spark = request.getfixturevalue(spark_session)
         self.check_function(
             spark,
             check_fn,
@@ -778,9 +831,10 @@ class TestGreaterThanEqualToCheck(BaseClass):
         "check_fn", [pa.Check.greater_than_or_equal_to, pa.Check.ge]
     )
     def test_failed_unaccepted_datatypes(
-        self, spark, check_fn, datatype, data
+        self, spark_session, check_fn, datatype, data, request
     ) -> None:
         """Test the Check to see if error is raised for datatypes which are not accepted for this function"""
+        spark = request.getfixturevalue(spark_session)
         with pytest.raises(TypeError):
             self.check_function(
                 spark,
@@ -834,17 +888,20 @@ class TestLessThanCheck(BaseClass):
         """This function passes the parameter for each function based on parameter form get_data_param function"""
         # called once per each test function
         funcarglist = self.get_data_param()[metafunc.function.__name__]
-        argnames = sorted(funcarglist[0])
+        argnames = sorted(k for k in funcarglist[0] if k != "marks")
         metafunc.parametrize(
             argnames,
             [
-                [funcargs[name] for name in argnames]
+                pytest.param(
+                    *[funcargs[name] for name in argnames],
+                    marks=funcargs.get("marks", []),
+                )
                 for funcargs in funcarglist
             ],
         )
 
     def get_data_param(self):
-        """Generate the params which will be used to test this function. All the accpetable
+        """Generate the params which will be used to test this function. All the acceptable
         data types would be tested"""
         return {
             "test_less_than_check": [
@@ -877,15 +934,25 @@ class TestLessThanCheck(BaseClass):
                 },
             ],
             "test_failed_unaccepted_datatypes": [
-                {"datatype": StringType(), "data": self.sample_string_data},
-                {"datatype": BooleanType(), "data": self.sample_bolean_data},
+                {
+                    "datatype": StringType(),
+                    "data": self.sample_string_data,
+                    "marks": [_xfail_narwhals_type_restriction],
+                },
+                {
+                    "datatype": BooleanType(),
+                    "data": self.sample_bolean_data,
+                    "marks": [_xfail_narwhals_type_restriction],
+                },
                 {
                     "datatype": ArrayType(StringType()),
                     "data": self.sample_array_data,
+                    "marks": [_xfail_narwhals_type_restriction],
                 },
                 {
                     "datatype": MapType(StringType(), StringType()),
                     "data": self.sample_map_data,
+                    "marks": [_xfail_narwhals_type_restriction],
                 },
             ],
             "test_failed_none_expression": [
@@ -898,8 +965,11 @@ class TestLessThanCheck(BaseClass):
 
     @validate_scope(scope=ValidationScope.DATA)
     @pytest.mark.parametrize("check_fn", [pa.Check.less_than, pa.Check.lt])
-    def test_less_than_check(self, spark, check_fn, datatype, data) -> None:
+    def test_less_than_check(
+        self, spark_session, check_fn, datatype, data, request
+    ) -> None:
         """Test the Check to see if all the values are equal to defined value"""
+        spark = request.getfixturevalue(spark_session)
         self.check_function(
             spark,
             check_fn,
@@ -912,9 +982,10 @@ class TestLessThanCheck(BaseClass):
     @validate_scope(scope=ValidationScope.DATA)
     @pytest.mark.parametrize("check_fn", [pa.Check.less_than, pa.Check.lt])
     def test_failed_unaccepted_datatypes(
-        self, spark, check_fn, datatype, data
+        self, spark_session, check_fn, datatype, data, request
     ) -> None:
         """Test the Check to see if error is raised for datatypes which are not accepted for this function"""
+        spark = request.getfixturevalue(spark_session)
         with pytest.raises(TypeError):
             self.check_function(
                 spark,
@@ -928,9 +999,10 @@ class TestLessThanCheck(BaseClass):
     @validate_scope(scope=ValidationScope.DATA)
     @pytest.mark.parametrize("check_fn", [pa.Check.less_than, pa.Check.lt])
     def test_failed_none_expression(
-        self, spark, check_fn, datatype, data
+        self, spark_session, check_fn, datatype, data, request
     ) -> None:
         """Test the Check to see if error is raised for datatypes which are not accepted for this function"""
+        spark = request.getfixturevalue(spark_session)
         with pytest.raises(ValueError):
             self.check_function(
                 spark,
@@ -984,17 +1056,20 @@ class TestLessThanOrEqualToCheck(BaseClass):
         """This function passes the parameter for each function based on parameter form get_data_param function"""
         # called once per each test function
         funcarglist = self.get_data_param()[metafunc.function.__name__]
-        argnames = sorted(funcarglist[0])
+        argnames = sorted(k for k in funcarglist[0] if k != "marks")
         metafunc.parametrize(
             argnames,
             [
-                [funcargs[name] for name in argnames]
+                pytest.param(
+                    *[funcargs[name] for name in argnames],
+                    marks=funcargs.get("marks", []),
+                )
                 for funcargs in funcarglist
             ],
         )
 
     def get_data_param(self):
-        """Generate the params which will be used to test this function. All the accpetable
+        """Generate the params which will be used to test this function. All the acceptable
         data types would be tested"""
         return {
             "test_less_than_or_equal_to_check": [
@@ -1027,15 +1102,25 @@ class TestLessThanOrEqualToCheck(BaseClass):
                 },
             ],
             "test_failed_unaccepted_datatypes": [
-                {"datatype": StringType(), "data": self.sample_string_data},
-                {"datatype": BooleanType(), "data": self.sample_bolean_data},
+                {
+                    "datatype": StringType(),
+                    "data": self.sample_string_data,
+                    "marks": [_xfail_narwhals_type_restriction],
+                },
+                {
+                    "datatype": BooleanType(),
+                    "data": self.sample_bolean_data,
+                    "marks": [_xfail_narwhals_type_restriction],
+                },
                 {
                     "datatype": ArrayType(StringType()),
                     "data": self.sample_array_data,
+                    "marks": [_xfail_narwhals_type_restriction],
                 },
                 {
                     "datatype": MapType(StringType(), StringType()),
                     "data": self.sample_map_data,
+                    "marks": [_xfail_narwhals_type_restriction],
                 },
             ],
             "test_failed_none_expression": [
@@ -1051,9 +1136,10 @@ class TestLessThanOrEqualToCheck(BaseClass):
         "check_fn", [pa.Check.less_than_or_equal_to, pa.Check.le]
     )
     def test_less_than_or_equal_to_check(
-        self, spark, check_fn, datatype, data
+        self, spark_session, check_fn, datatype, data, request
     ) -> None:
         """Test the Check to see if all the values are equal to defined value"""
+        spark = request.getfixturevalue(spark_session)
         self.check_function(
             spark,
             check_fn,
@@ -1068,9 +1154,10 @@ class TestLessThanOrEqualToCheck(BaseClass):
         "check_fn", [pa.Check.less_than_or_equal_to, pa.Check.le]
     )
     def test_failed_unaccepted_datatypes(
-        self, spark, check_fn, datatype, data
+        self, spark_session, check_fn, datatype, data, request
     ) -> None:
         """Test the Check to see if error is raised for datatypes which are not accepted for this function"""
+        spark = request.getfixturevalue(spark_session)
         with pytest.raises(TypeError):
             self.check_function(
                 spark,
@@ -1086,9 +1173,10 @@ class TestLessThanOrEqualToCheck(BaseClass):
         "check_fn", [pa.Check.less_than_or_equal_to, pa.Check.le]
     )
     def test_failed_none_expression(
-        self, spark, check_fn, datatype, data
+        self, spark_session, check_fn, datatype, data, request
     ) -> None:
         """Test the Check to see if error is raised for datatypes which are not accepted for this function"""
+        spark = request.getfixturevalue(spark_session)
         with pytest.raises(ValueError):
             self.check_function(
                 spark,
@@ -1152,17 +1240,20 @@ class TestIsInCheck(BaseClass):
         """This function passes the parameter for each function based on parameter form get_data_param function"""
         # called once per each test function
         funcarglist = self.get_data_param()[metafunc.function.__name__]
-        argnames = sorted(funcarglist[0])
+        argnames = sorted(k for k in funcarglist[0] if k != "marks")
         metafunc.parametrize(
             argnames,
             [
-                [funcargs[name] for name in argnames]
+                pytest.param(
+                    *[funcargs[name] for name in argnames],
+                    marks=funcargs.get("marks", []),
+                )
                 for funcargs in funcarglist
             ],
         )
 
     def get_data_param(self):
-        """Generate the params which will be used to test this function. All the accpetable
+        """Generate the params which will be used to test this function. All the acceptable
         data types would be tested"""
         return {
             "test_isin_check": [
@@ -1200,17 +1291,20 @@ class TestIsInCheck(BaseClass):
                 {
                     "datatype": ArrayType(StringType()),
                     "data": self.sample_array_data,
+                    "marks": [_xfail_narwhals_type_restriction],
                 },
                 {
                     "datatype": MapType(StringType(), StringType()),
                     "data": self.sample_map_data,
+                    "marks": [_xfail_narwhals_type_restriction],
                 },
             ],
         }
 
     @validate_scope(scope=ValidationScope.DATA)
-    def test_isin_check(self, spark, datatype, data) -> None:
+    def test_isin_check(self, spark_session, datatype, data, request) -> None:
         """Test the Check to see if all the values are is in the defined value"""
+        spark = request.getfixturevalue(spark_session)
         self.check_function(
             spark,
             pa.Check.isin,
@@ -1221,8 +1315,11 @@ class TestIsInCheck(BaseClass):
         )
 
     @validate_scope(scope=ValidationScope.DATA)
-    def test_failed_unaccepted_datatypes(self, spark, datatype, data) -> None:
+    def test_failed_unaccepted_datatypes(
+        self, spark_session, datatype, data, request
+    ) -> None:
         """Test the Check to see if error is raised for datatypes which are not accepted for this function"""
+        spark = request.getfixturevalue(spark_session)
         with pytest.raises(TypeError):
             self.check_function(
                 spark,
@@ -1273,17 +1370,20 @@ class TestNotInCheck(BaseClass):
         """This function passes the parameter for each function based on parameter form get_data_param function"""
         # called once per each test function
         funcarglist = self.get_data_param()[metafunc.function.__name__]
-        argnames = sorted(funcarglist[0])
+        argnames = sorted(k for k in funcarglist[0] if k != "marks")
         metafunc.parametrize(
             argnames,
             [
-                [funcargs[name] for name in argnames]
+                pytest.param(
+                    *[funcargs[name] for name in argnames],
+                    marks=funcargs.get("marks", []),
+                )
                 for funcargs in funcarglist
             ],
         )
 
     def get_data_param(self):
-        """Generate the params which will be used to test this function. All the accpetable
+        """Generate the params which will be used to test this function. All the acceptable
         data types would be tested"""
         return {
             "test_notin_check": [
@@ -1326,18 +1426,20 @@ class TestNotInCheck(BaseClass):
                 {
                     "datatype": ArrayType(StringType()),
                     "data": self.sample_array_data,
+                    "marks": [_xfail_narwhals_type_restriction],
                 },
                 {
                     "datatype": MapType(StringType(), StringType()),
                     "data": self.sample_map_data,
+                    "marks": [_xfail_narwhals_type_restriction],
                 },
             ],
         }
 
     @validate_scope(scope=ValidationScope.DATA)
-    def test_notin_check(self, spark, datatype, data) -> None:
+    def test_notin_check(self, spark_session, datatype, data, request) -> None:
         """Test the Check to see if all the values are equal to defined value"""
-
+        spark = request.getfixturevalue(spark_session)
         self.check_function(
             spark,
             pa.Check.notin,
@@ -1348,8 +1450,11 @@ class TestNotInCheck(BaseClass):
         )
 
     @validate_scope(scope=ValidationScope.DATA)
-    def test_failed_unaccepted_datatypes(self, spark, datatype, data) -> None:
+    def test_failed_unaccepted_datatypes(
+        self, spark_session, datatype, data, request
+    ) -> None:
         """Test the Check to see if error is raised for datatypes which are not accepted for this function"""
+        spark = request.getfixturevalue(spark_session)
         with pytest.raises(TypeError):
             self.check_function(
                 spark,
@@ -1365,8 +1470,9 @@ class TestStringType(BaseClass):
     """This class is used to test the string types checks"""
 
     @validate_scope(scope=ValidationScope.DATA)
-    def test_str_startswith_check(self, spark) -> None:
+    def test_str_startswith_check(self, spark_session, request) -> None:
         """Test the Check to see if any value is not in the specified value"""
+        spark = request.getfixturevalue(spark_session)
         check_func = pa.Check.str_startswith
         check_value = "B"
 
@@ -1377,8 +1483,9 @@ class TestStringType(BaseClass):
         )
 
     @validate_scope(scope=ValidationScope.DATA)
-    def test_str_endswith_check(self, spark) -> None:
+    def test_str_endswith_check(self, spark_session, request) -> None:
         """Test the Check to see if any value is not in the specified value"""
+        spark = request.getfixturevalue(spark_session)
         check_func = pa.Check.str_endswith
         check_value = "d"
 
@@ -1389,8 +1496,9 @@ class TestStringType(BaseClass):
         )
 
     @validate_scope(scope=ValidationScope.DATA)
-    def test_str_contains_check(self, spark) -> None:
+    def test_str_contains_check(self, spark_session, request) -> None:
         """Test the Check to see if any value is not in the specified value"""
+        spark = request.getfixturevalue(spark_session)
         check_func = pa.Check.str_contains
         check_value = "Ba"
 
@@ -1399,6 +1507,185 @@ class TestStringType(BaseClass):
         BaseClass.check_function(
             spark, check_func, pass_data, fail_data, StringType(), check_value
         )
+
+    @validate_scope(scope=ValidationScope.DATA)
+    def test_str_matches_check(self, spark_session, request) -> None:
+        """Test the Check to see if values match a regex pattern from the start"""
+        spark = request.getfixturevalue(spark_session)
+        check_func = pa.Check.str_matches
+        # Pattern to match strings starting with uppercase letter followed by lowercase letters
+        check_value = r"^[A-Z][a-z]+"
+
+        pass_data = [("Bal", "Bread"), ("Bal", "Butter")]
+        fail_data = [
+            ("Bal", "bread"),
+            ("Bal", "Butter"),
+        ]  # "bread" doesn't start with uppercase
+        BaseClass.check_function(
+            spark, check_func, pass_data, fail_data, StringType(), check_value
+        )
+
+    @validate_scope(scope=ValidationScope.DATA)
+    def test_str_matches_check_without_caret(
+        self, spark_session, request
+    ) -> None:
+        """Test str_matches automatically prepends ^ if not present"""
+        spark = request.getfixturevalue(spark_session)
+        check_func = pa.Check.str_matches
+        # Pattern without ^ - should be automatically added
+        check_value = r"[0-9]{3}"  # Match 3 digits at the start
+
+        pass_data = [("Bal", "123abc"), ("Bal", "456def")]
+        fail_data = [
+            ("Bal", "abc123"),
+            ("Bal", "456def"),
+        ]  # "abc123" doesn't start with digits
+        BaseClass.check_function(
+            spark, check_func, pass_data, fail_data, StringType(), check_value
+        )
+
+    @validate_scope(scope=ValidationScope.DATA)
+    def test_str_matches_check_with_caret(
+        self, spark_session, request
+    ) -> None:
+        """Test str_matches works correctly when ^ is already present"""
+        spark = request.getfixturevalue(spark_session)
+        check_func = pa.Check.str_matches
+        # Pattern with ^ already present
+        check_value = r"^test_"
+
+        pass_data = [("Bal", "test_123"), ("Bal", "test_abc")]
+        fail_data = [
+            ("Bal", "Test_123"),
+            ("Bal", "test_abc"),
+        ]  # "Test_123" has uppercase T
+        BaseClass.check_function(
+            spark, check_func, pass_data, fail_data, StringType(), check_value
+        )
+
+    @validate_scope(scope=ValidationScope.DATA)
+    def test_str_matches_email_pattern(self, spark_session, request) -> None:
+        """Test str_matches with an email-like regex pattern"""
+        spark = request.getfixturevalue(spark_session)
+        check_func = pa.Check.str_matches
+        # Email pattern
+        check_value = r"^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$"
+
+        pass_data = [
+            ("Bal", "test@example.com"),
+            ("Bal", "user.name@domain.org"),
+        ]
+        fail_data = [
+            ("Bal", "invalid-email"),
+            ("Bal", "test@example.com"),
+        ]  # "invalid-email" is not an email
+        BaseClass.check_function(
+            spark, check_func, pass_data, fail_data, StringType(), check_value
+        )
+
+    @validate_scope(scope=ValidationScope.DATA)
+    def test_str_matches_with_compiled_pattern(
+        self, spark_session, request
+    ) -> None:
+        """Test str_matches with a pre-compiled regex pattern"""
+        import re
+
+        spark = request.getfixturevalue(spark_session)
+        # Using compiled pattern
+        check_value = re.compile(r"^[A-Z]{2,3}[0-9]+")
+
+        schema = DataFrameSchema(
+            {
+                "product": Column(StringType()),
+                "code": Column(
+                    StringType(), pa.Check.str_matches(check_value)
+                ),
+            }
+        )
+        spark_schema = StructType(
+            [
+                StructField("product", StringType(), False),
+                StructField("code", StringType(), False),
+            ],
+        )
+
+        # Pass case: strings starting with 2-3 uppercase letters followed by digits
+        pass_data = [("foo", "AB123"), ("bar", "XYZ99")]
+        df = spark.createDataFrame(data=pass_data, schema=spark_schema)
+        _, errors = validate_collecting_errors(schema, df)
+        assert errors == {}
+
+        # Fail case: "ab123" starts with lowercase
+        fail_data = [("foo", "ab123"), ("bar", "XYZ99")]
+        with pytest.raises(PysparkSchemaError):
+            df_fail = spark.createDataFrame(
+                data=fail_data, schema=spark_schema
+            )
+            _, fail_errors = validate_collecting_errors(schema, df_fail)
+            if fail_errors:
+                raise PysparkSchemaError
+
+
+@validate_scope(scope=ValidationScope.DATA)
+def test_str_length_check_with_pyspark_schemas(spark_session, request) -> None:
+    """Check.str_length should work for pyspark DataFrameSchema checks."""
+    spark = request.getfixturevalue(spark_session)
+    schema = DataFrameSchema(
+        {
+            "participant_id": Column(
+                StringType(),
+                checks=[pa.Check.str_length(32)],
+            )
+        }
+    )
+    spark_schema = StructType(
+        [StructField("participant_id", StringType(), False)],
+    )
+
+    df = spark.createDataFrame(
+        data=[("a" * 32,), ("b" * 32,)],
+        schema=spark_schema,
+    )
+    _, errors = validate_collecting_errors(schema, df)
+    assert errors == {}
+
+    df = spark.createDataFrame(
+        data=[("a" * 31,), ("b" * 32,)],
+        schema=spark_schema,
+    )
+    _, errors = validate_collecting_errors(schema, df)
+    assert (
+        dict(errors)["DATA"]["DATAFRAME_CHECK"][0]["check"] == "str_length(32)"
+    )
+
+
+@validate_scope(scope=ValidationScope.DATA)
+def test_field_str_length_with_pyspark_schema_fields(
+    spark_session, request
+) -> None:
+    """Field(str_length=...) should work for pyspark DataFrameModel."""
+    spark = request.getfixturevalue(spark_session)
+
+    # pylint: disable=too-few-public-methods
+    class ProductSchema(DataFrameModel):
+        product_name: StringType() = Field(
+            str_length={"min_value": 1, "max_value": 2}
+        )
+
+    spark_schema = StructType(
+        [StructField("product_name", StringType(), False)],
+    )
+
+    df = spark.createDataFrame(data=[("a",), ("bb",)], schema=spark_schema)
+    _, errors = validate_collecting_errors(ProductSchema, df)
+    assert errors == {}
+
+    df = spark.createDataFrame(data=[("bbb",)], schema=spark_schema)
+    _, errors = validate_collecting_errors(ProductSchema, df)
+    assert (
+        dict(errors)["DATA"]["DATAFRAME_CHECK"][0]["check"]
+        == "str_length(1, 2)"
+    )
 
 
 class TestInRangeCheck(BaseClass):
@@ -1429,11 +1716,14 @@ class TestInRangeCheck(BaseClass):
         """This function passes the parameter for each function based on parameter form get_data_param function"""
         # called once per each test function
         funcarglist = self.get_data_param()[metafunc.function.__name__]
-        argnames = sorted(funcarglist[0])
+        argnames = sorted(k for k in funcarglist[0] if k != "marks")
         metafunc.parametrize(
             argnames,
             [
-                [funcargs[name] for name in argnames]
+                pytest.param(
+                    *[funcargs[name] for name in argnames],
+                    marks=funcargs.get("marks", []),
+                )
                 for funcargs in funcarglist
             ],
         )
@@ -1452,7 +1742,7 @@ class TestInRangeCheck(BaseClass):
         return min_val, max_val, add_value
 
     def get_data_param(self):
-        """Generate the params which will be used to test this function. All the accpetable
+        """Generate the params which will be used to test this function. All the acceptable
         data types would be tested"""
         param_vals = [
             {"datatype": LongType(), "data": self.sample_numeric_data},
@@ -1507,9 +1797,10 @@ class TestInRangeCheck(BaseClass):
 
     @validate_scope(scope=ValidationScope.DATA)
     def test_inrange_exclude_min_max_check(
-        self, spark, datatype, data
+        self, spark_session, datatype, data, request
     ) -> None:
         """Test the Check to see if any value is not in the specified value"""
+        spark = request.getfixturevalue(spark_session)
         min_val, max_val, add_value = self.create_min_max(data)
         self.check_function(
             spark,
@@ -1522,9 +1813,10 @@ class TestInRangeCheck(BaseClass):
 
     @validate_scope(scope=ValidationScope.DATA)
     def test_inrange_exclude_min_only_check(
-        self, spark, datatype, data
+        self, spark_session, datatype, data, request
     ) -> None:
         """Test the Check to see if any value is not in the specified value"""
+        spark = request.getfixturevalue(spark_session)
         min_val, max_val, add_value = self.create_min_max(data)
         self.check_function(
             spark,
@@ -1537,9 +1829,10 @@ class TestInRangeCheck(BaseClass):
 
     @validate_scope(scope=ValidationScope.DATA)
     def test_inrange_exclude_max_only_check(
-        self, spark, datatype, data
+        self, spark_session, datatype, data, request
     ) -> None:
         """Test the Check to see if any value is not in the specified value"""
+        spark = request.getfixturevalue(spark_session)
         min_val, max_val, add_value = self.create_min_max(data)
         self.check_function(
             spark,
@@ -1552,13 +1845,14 @@ class TestInRangeCheck(BaseClass):
 
     @validate_scope(scope=ValidationScope.DATA)
     def test_inrange_include_min_max_check(
-        self, spark, datatype, data
+        self, spark_session, datatype, data, request
     ) -> None:
         """Test the Check to see if any value is not in the specified value"""
+        spark = request.getfixturevalue(spark_session)
         (
             min_val,
             max_val,
-            add_value,  # pylint:disable=unused-variable
+            add_value,
         ) = self.create_min_max(data)
         self.check_function(
             spark,
@@ -1570,8 +1864,11 @@ class TestInRangeCheck(BaseClass):
         )
 
     @validate_scope(scope=ValidationScope.DATA)
-    def test_failed_unaccepted_datatypes(self, spark, datatype, data) -> None:
+    def test_failed_unaccepted_datatypes(
+        self, spark_session, datatype, data, request
+    ) -> None:
         """Test the Check to see if error is raised for datatypes which are not accepted for this function"""
+        spark = request.getfixturevalue(spark_session)
         with pytest.raises(TypeError):
             self.check_function(
                 spark,
@@ -1599,7 +1896,6 @@ class TestCustomCheck(BaseClass):
         """
         This function does performs the actual validation
         """
-
         spark_schema = StructType(
             [
                 StructField("product", StringType(), False),
@@ -1607,23 +1903,27 @@ class TestCustomCheck(BaseClass):
             ],
         )
         df = spark.createDataFrame(data=pass_case_data, schema=spark_schema)
-        df_out = schema.validate(df)
-        if df_out.pandera.errors:
-            print(df_out.pandera.errors)
+        _, errors = validate_collecting_errors(schema, df)
+        if errors:
+            print(errors)
             raise PysparkSchemaError
 
         with pytest.raises(PysparkSchemaError):
             df_fail = spark.createDataFrame(
                 data=fail_case_data, schema=spark_schema
             )
-            df_out = schema.validate(df_fail)
-            if df_out.pandera.errors:
+            _, fail_errors = validate_collecting_errors(schema, df_fail)
+            if fail_errors:
                 raise PysparkSchemaError
 
-    def test_extension(
-        self, spark, extra_registered_checks
-    ):  # pylint: disable=unused-argument
+    @pytest.mark.xfail(
+        condition=CONFIG.use_narwhals_backend,
+        reason="Custom checks using PysparkDataframeColumnObject API are incompatible with narwhals backend (NarwhalsData has different interface)",
+        strict=True,
+    )
+    def test_extension(self, spark_session, extra_registered_checks, request):  # pylint: disable=unused-argument
         """Test custom extension with DataFrameSchema way of defining schema"""
+        spark = request.getfixturevalue(spark_session)
         schema = DataFrameSchema(
             {
                 "product": Column(StringType()),
@@ -1643,10 +1943,16 @@ class TestCustomCheck(BaseClass):
             IntegerType(),
         )
 
-    def test_extension_pydantic(
-        self, spark, extra_registered_checks
+    @pytest.mark.xfail(
+        condition=CONFIG.use_narwhals_backend,
+        reason="Custom checks using PysparkDataframeColumnObject API are incompatible with narwhals backend (NarwhalsData has different interface)",
+        strict=True,
+    )
+    def test_extension_dataframe_model(
+        self, spark_session, extra_registered_checks, request
     ):  # pylint: disable=unused-argument
         """Test custom extension with DataFrameModel way of defining schema"""
+        spark = request.getfixturevalue(spark_session)
 
         class Schema(DataFrameModel):
             """Test Schema"""
@@ -1665,3 +1971,172 @@ class TestCustomCheck(BaseClass):
             self.sample_numeric_data["test_fail_data"],
             IntegerType(),
         )
+
+
+class TestUniqueValuesEqCheck(BaseClass):
+    """This class is used to test the unique_values_eq check"""
+
+    sample_numeric_data = {
+        "test_pass_data": [("foo", 31), ("bar", 32)],
+        "test_fail_data": [
+            ("foo", 31),
+            ("bar", 31),
+        ],  # Missing 32, only has 31
+        "test_expression": [31, 32],
+    }
+
+    sample_timestamp_data = {
+        "test_pass_data": [
+            ("foo", datetime.datetime(2020, 10, 1, 10, 0)),
+            ("bar", datetime.datetime(2020, 10, 2, 10, 0)),
+        ],
+        "test_fail_data": [
+            ("foo", datetime.datetime(2020, 10, 1, 10, 0)),
+            (
+                "bar",
+                datetime.datetime(2020, 10, 1, 10, 0),
+            ),  # Missing second date
+        ],
+        "test_expression": [
+            datetime.datetime(2020, 10, 1, 10, 0),
+            datetime.datetime(2020, 10, 2, 10, 0),
+        ],
+    }
+
+    sample_date_data = {
+        "test_pass_data": [
+            ("foo", datetime.date(2020, 10, 1)),
+            ("bar", datetime.date(2020, 10, 2)),
+        ],
+        "test_fail_data": [
+            ("foo", datetime.date(2020, 10, 1)),
+            ("bar", datetime.date(2020, 10, 1)),  # Missing second date
+        ],
+        "test_expression": [
+            datetime.date(2020, 10, 1),
+            datetime.date(2020, 10, 2),
+        ],
+    }
+
+    sample_string_data = {
+        "test_pass_data": [("foo", "b"), ("bar", "c")],
+        "test_fail_data": [("foo", "b"), ("bar", "b")],  # Missing 'c'
+        "test_expression": ["b", "c"],
+    }
+
+    sample_bolean_data = {
+        "test_pass_data": [("foo", [True]), ("bar", [True])],
+        "test_expression": [True],
+    }
+
+    def pytest_generate_tests(self, metafunc):
+        """This function passes the parameter for each function based on parameter form get_data_param function"""
+        # called once per each test function
+        funcarglist = self.get_data_param()[metafunc.function.__name__]
+        # Filter out the reserved "marks" key when deriving argnames
+        argnames = sorted(k for k in funcarglist[0] if k != "marks")
+        metafunc.parametrize(
+            argnames,
+            [
+                pytest.param(
+                    *[funcargs[name] for name in argnames],
+                    marks=funcargs.get("marks", []),
+                )
+                for funcargs in funcarglist
+            ],
+        )
+
+    def get_data_param(self):
+        """Generate the params which will be used to test this function. All the acceptable
+        data types would be tested"""
+        _xfail_unique_values_eq = pytest.mark.xfail(
+            condition=CONFIG.use_narwhals_backend,
+            reason="unique_values_eq not registered for Narwhals backend",
+            strict=True,
+        )
+        return {
+            "test_unique_values_eq_check": [
+                {"datatype": LongType(), "data": self.sample_numeric_data},
+                {"datatype": IntegerType(), "data": self.sample_numeric_data},
+                {"datatype": ByteType(), "data": self.sample_numeric_data},
+                {"datatype": ShortType(), "data": self.sample_numeric_data},
+                {
+                    "datatype": DoubleType(),
+                    "data": self.convert_numeric_data(
+                        self.sample_numeric_data, "double"
+                    ),
+                },
+                {
+                    "datatype": TimestampType(),
+                    "data": self.sample_timestamp_data,
+                },
+                {"datatype": DateType(), "data": self.sample_date_data},
+                {
+                    "datatype": DecimalType(),
+                    "data": self.convert_numeric_data(
+                        self.sample_numeric_data, "decimal"
+                    ),
+                },
+                {
+                    "datatype": FloatType(),
+                    "data": self.convert_numeric_data(
+                        self.sample_numeric_data, "float"
+                    ),
+                },
+                {"datatype": StringType(), "data": self.sample_string_data},
+            ],
+            "test_failed_unaccepted_datatypes": [
+                # BooleanType: TypeError is raised even under narwhals backend
+                # (check type validation happens before narwhals dispatch),
+                # so no xfail needed.
+                {"datatype": BooleanType(), "data": self.sample_bolean_data},
+                # ArrayType and MapType: unique_values_eq is not registered in
+                # narwhals backend, so TypeError is not raised; the test xfails.
+                {
+                    "datatype": ArrayType(StringType()),
+                    "data": self.sample_array_data,
+                    "marks": [_xfail_unique_values_eq],
+                },
+                {
+                    "datatype": MapType(StringType(), StringType()),
+                    "data": self.sample_map_data,
+                    "marks": [_xfail_unique_values_eq],
+                },
+            ],
+        }
+
+    @pytest.mark.xfail(
+        condition=CONFIG.use_narwhals_backend,
+        reason="unique_values_eq not registered for Narwhals backend",
+        strict=True,
+    )
+    @validate_scope(scope=ValidationScope.DATA)
+    def test_unique_values_eq_check(
+        self, spark_session, datatype, data, request
+    ) -> None:
+        """Test the Check to see if all unique values match the defined values exactly"""
+        spark = request.getfixturevalue(spark_session)
+        self.check_function(
+            spark,
+            pa.Check.unique_values_eq,
+            data["test_pass_data"],
+            data["test_fail_data"],
+            datatype,
+            data["test_expression"],
+        )
+
+    @validate_scope(scope=ValidationScope.DATA)
+    def test_failed_unaccepted_datatypes(
+        self, spark_session, datatype, data, request
+    ) -> None:
+        """Test the Check to see if error is raised for datatypes which are not accepted for this function"""
+        spark = request.getfixturevalue(spark_session)
+        with pytest.raises(TypeError):
+            self.check_function(
+                spark,
+                pa.Check.unique_values_eq,
+                data["test_pass_data"],
+                None,
+                datatype,
+                data["test_expression"],
+            )

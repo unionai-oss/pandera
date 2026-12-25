@@ -15,23 +15,24 @@ Usage:
     generated with this script:
     $ ./generate_pip_deps_from_conda --compare
 """
+
 import argparse
 import re
 import sys
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Optional
 
 import yaml
 
 EXCLUDE = {"python"}
-RENAME: Dict[str, str] = {}
+RENAME: dict[str, str] = {"ibis-duckdb": "ibis-framework[duckdb]"}
 
 REPO_PATH = Path(__file__).resolve().absolute().parents[1]
 CONDA_REQUIREMENTS_FILE = REPO_PATH / "environment.yml"
-PIP_REQUIREMENTS_FILE = REPO_PATH / "requirements.in"
+PIP_REQUIREMENTS_FILE = REPO_PATH / "requirements.txt"
 
 
-def conda_package_to_pip(package: str) -> Optional[str]:
+def conda_package_to_pip(package: str) -> str | None:
     """
     Convert a conda package to its pip equivalent.
 
@@ -47,6 +48,8 @@ def conda_package_to_pip(package: str) -> Optional[str]:
         if compare not in package:
             continue
         pkg, version = package.split(compare)
+        pkg = pkg.strip()
+
         if pkg in EXCLUDE:
             return None
 
@@ -88,7 +91,7 @@ def main(conda_file: Path, pip_file: Path, compare: bool = False) -> bool:
     with open(conda_file) as conda_fd:
         deps = yaml.safe_load(conda_fd)["dependencies"]
 
-    pip_deps: List[str] = []
+    pip_deps: list[str] = []
     for dep in deps:
         if isinstance(dep, str):
             conda_dep = conda_package_to_pip(dep)

@@ -1,10 +1,17 @@
-"""Pandas Parsing, Validation, and Error Reporting Backends."""
+"""Pandas parsing, validation, and error-reporting backends."""
 
 import warnings
 from collections import defaultdict
-from typing import List, Optional, TypeVar, Union
+from contextvars import ContextVar
+from typing import Optional, TypeVar, Union
 
 import pandas as pd
+
+# Context var to preserve parsed column values when drop_invalid_rows is used
+# with custom parsers (fixes #2216: parsed values otherwise lost after drop).
+_parsed_column_values: ContextVar[dict[str, pd.Series] | None] = ContextVar(
+    "pandera_parsed_column_values", default=None
+)
 
 from pandera.api.base.checks import CheckResult
 from pandera.api.base.error_handler import ErrorHandler
@@ -19,7 +26,6 @@ from pandera.backends.pandas.error_formatters import (
     format_generic_error_message,
     format_vectorized_error_message,
     reshape_failure_cases,
-    scalar_failure_case,
 )
 from pandera.errors import (
     FailureCaseMetadata,
@@ -45,10 +51,10 @@ class PandasSchemaBackend(BaseSchemaBackend):
     def subsample(
         self,
         check_obj,
-        head: Optional[int] = None,
-        tail: Optional[int] = None,
-        sample: Optional[int] = None,
-        random_state: Optional[int] = None,
+        head: int | None = None,
+        tail: int | None = None,
+        sample: int | None = None,
+        random_state: int | None = None,
     ):
         pandas_obj_subsample = []
         if head is not None:
@@ -106,7 +112,7 @@ class PandasSchemaBackend(BaseSchemaBackend):
         """Handle check results, raising SchemaError on check failure.
 
         :param check_obj: data object to be validated.
-        :param schema: pandera schema object
+        :param schema: pandera schema object.
         :param check: Check object used to validate pandas object.
         :param check_index: index of check in the schema component check list.
         :param args: arguments to pass into check object.
@@ -121,8 +127,7 @@ class PandasSchemaBackend(BaseSchemaBackend):
 
         if not passed:
             if check_result.failure_cases is None:
-                # encode scalar False values explicitly
-                failure_cases = scalar_failure_case(check_result.check_passed)
+                failure_cases = check_result.check_passed
                 message = format_generic_error_message(
                     schema, check, check_index
                 )
@@ -140,6 +145,7 @@ class PandasSchemaBackend(BaseSchemaBackend):
                 warnings.warn(
                     message,
                     SchemaWarning,
+                    stacklevel=2,
                 )
                 return CoreCheckResult(
                     passed=True,
@@ -160,7 +166,7 @@ class PandasSchemaBackend(BaseSchemaBackend):
     def failure_cases_metadata(
         self,
         schema_name: str,
-        schema_errors: List[SchemaError],
+        schema_errors: list[SchemaError],
     ) -> FailureCaseMetadata:
         """Create failure cases metadata required for SchemaErrors exception."""
         failure_cases = consolidate_failure_cases(schema_errors)
@@ -188,19 +194,67 @@ class PandasSchemaBackend(BaseSchemaBackend):
             error_counts=error_counts,
         )
 
+    @staticmethod
+    def has_errors_without_failure_cases(error_handler: ErrorHandler) -> bool:
+        """Whether any collected error has no failure cases.
+
+        This happens when a column can't be coerced as a whole but each of
+        its values can on its own. No row is named as failing, so there is
+        nothing for ``drop_invalid_rows`` to drop.
+        """
+        return any(
+            err.failure_cases is None for err in error_handler.schema_errors
+        )
+
     def drop_invalid_rows(self, check_obj, error_handler: ErrorHandler):
-        """Remove invalid elements in a check obj according to failures in caught by the error handler."""
-        errors = error_handler.schema_errors
-        for err in errors:
-            index_values = err.failure_cases["index"]
-            if isinstance(check_obj.index, pd.MultiIndex):
-                # MultiIndex values are saved on the error as strings so need to be cast back
-                # to their original types
+        """Remove invalid elements in a check obj according to failures caught by the error handler."""
+        for err in error_handler.schema_errors:
+            if isinstance(err.failure_cases, str):
+                # if the failure cases are a string, it means the error is
+                # a schema-level error.
+                continue
+            # Reporting can truncate or omit failure cases from the full mask.
+            if isinstance(
+                err.failure_cases, (pd.Series, pd.DataFrame)
+            ) and isinstance(err.check_output, (pd.Series, pd.DataFrame)):
+                check_output = err.check_output
+                if isinstance(check_output, pd.DataFrame):
+                    check_output = check_output.all(axis="columns")
+                index_values = check_output.index[~check_output.astype(bool)]
+            elif isinstance(err.failure_cases, pd.Series):
+                # Series: use .index to get failing row indices
+                index_values = err.failure_cases.index
+            elif isinstance(check_obj.index, pd.MultiIndex):
                 index_tuples = err.failure_cases["index"].apply(eval)
                 index_values = pd.MultiIndex.from_tuples(index_tuples)
+            else:
+                index_values = err.failure_cases["index"]
+                # align dtypes so isin() matches (e.g. "1" vs 1)
+                try:
+                    if hasattr(check_obj.index, "dtype") and hasattr(
+                        index_values, "astype"
+                    ):
+                        index_values = index_values.astype(
+                            check_obj.index.dtype
+                        )
+                except (TypeError, ValueError):
+                    pass
 
             mask = ~check_obj.index.isin(index_values)
-
             check_obj = check_obj.loc[mask]
+
+        # Restore parsed column values that may have been overwritten (e.g. custom
+        # parser + drop_invalid_rows returning None in parsed column, #2216).
+        parsed = _parsed_column_values.get()
+        if parsed:
+            for colname, series in parsed.items():
+                if colname not in check_obj.columns:
+                    continue
+                try:
+                    restored = series.reindex(check_obj.index)
+                    check_obj.loc[:, colname] = restored.values
+                except Exception:
+                    pass
+            _parsed_column_values.set(None)
 
         return check_obj

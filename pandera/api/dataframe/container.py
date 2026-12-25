@@ -3,29 +3,25 @@
 from __future__ import annotations
 
 import copy
-import os
 import sys
 import warnings
 from pathlib import Path
 from typing import (
     Any,
-    Dict,
     Generic,
-    List,
     Optional,
     TypeVar,
     Union,
     cast,
-    overload,
 )
 
 from pandera import errors
-from pandera import strategies as st
-from pandera.api.base.schema import BaseSchema, inferred_schema_guard
+from pandera.api.base.schema import BaseSchema
 from pandera.api.base.types import CheckList, ParserList, StrictType
 from pandera.api.checks import Check
 from pandera.api.hypotheses import Hypothesis
 from pandera.api.parsers import Parser
+from pandera.constants import ON_MISSING_ACTIONS
 from pandera.dtypes import DataType, UniqueSettings
 from pandera.engines import PYDANTIC_V2
 
@@ -46,29 +42,30 @@ if PYDANTIC_V2:
 N_INDENT_SPACES = 4
 
 
-# pylint: disable=too-many-public-methods
 class DataFrameSchema(Generic[TDataObject], BaseSchema):
     def __init__(
         self,
-        columns: Optional[Dict[Any, Any]] = None,
-        checks: Optional[CheckList] = None,
-        parsers: Optional[ParserList] = None,
+        columns: dict[Any, Any] | None = None,
+        checks: CheckList | None = None,
+        parsers: ParserList | None = None,
+        parser_source: Union[str, list[str], None] = None,
         index=None,
-        dtype: Optional[Any] = None,
+        dtype: Any | None = None,
         coerce: bool = False,
         strict: StrictType = False,
-        name: Optional[str] = None,
+        name: str | None = None,
         ordered: bool = False,
-        unique: Optional[Union[str, List[str]]] = None,
+        unique: Union[str, list[str]] | None = None,
         report_duplicates: UniqueSettings = "all",
         unique_column_names: bool = False,
         add_missing_columns: bool = False,
-        title: Optional[str] = None,
-        description: Optional[str] = None,
-        metadata: Optional[dict] = None,
+        on_missing_columns: str | None = None,
+        title: str | None = None,
+        description: str | None = None,
+        metadata: dict | None = None,
         drop_invalid_rows: bool = False,
     ) -> None:
-        """Initialize DataFrameSchema validator.
+        """Library-agnostic base class for DataFrameSchema definitions.
 
         :param columns: a dict where keys are column names and values are
             Column objects specifying the datatypes and properties of a
@@ -94,12 +91,19 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
         :param ordered: whether or not to validate the columns order.
         :param unique: a list of columns that should be jointly unique.
         :param report_duplicates: how to report unique errors
-            - `exclude_first`: report all duplicates except first occurence
-            - `exclude_last`: report all duplicates except last occurence
+            - `exclude_first`: report all duplicates except first occurrence
+            - `exclude_last`: report all duplicates except last occurrence
             - `all`: (default) report all duplicates
         :param unique_column_names: whether or not column names must be unique.
         :param add_missing_columns: add missing column names with either default
             value, if specified in column schema, or NaN if column is nullable.
+        :param on_missing_columns: action to take when an optional column
+            (``required=False``) declared in the schema is absent from the
+            dataframe. By default (``None``) missing optional columns pass
+            silently. If ``"warn"``, a :class:`~pandera.errors.SchemaWarning`
+            is emitted for each missing optional column. This acts as the
+            default for every optional column; it can be overridden per column
+            with the ``on_missing`` argument on :class:`Column`.
         :param title: A human-readable label for the schema.
         :param description: An arbitrary textual description of the schema.
         :param metadata: An optional key-value data.
@@ -109,7 +113,7 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
 
         :examples:
 
-        >>> import pandera as pa
+        >>> import pandera.pandas as pa
         >>>
         >>> schema = pa.DataFrameSchema({
         ...     "str_column": pa.Column(str),
@@ -155,7 +159,9 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
         if isinstance(parsers, Parser):
             parsers = [parsers]
 
-        self._dtype: Optional[DataType] = None
+        self.parser_source = parser_source
+
+        self._dtype: DataType | None = None
 
         super().__init__(
             dtype=dtype,
@@ -167,7 +173,7 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
             metadata=metadata,
         )
 
-        self.columns: Dict[Any, Any] = (  # type: ignore [name-defined]
+        self.columns: dict[Any, Any] = (  # type: ignore[name-defined]
             {} if columns is None else columns
         )
 
@@ -175,15 +181,13 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
         self.strict: Union[bool, str] = strict
         self._coerce = coerce
         self.ordered = ordered
-        self._unique = unique
+        self._unique = [unique] if isinstance(unique, str) else unique
         self.report_duplicates = report_duplicates
         self.unique_column_names = unique_column_names
         self.add_missing_columns = add_missing_columns
+        self.on_missing_columns = on_missing_columns
         self.drop_invalid_rows = drop_invalid_rows
 
-        # this attribute is not meant to be accessed by users and is explicitly
-        # set to True in the case that a schema is created by infer_schema.
-        self._IS_INFERRED = False
         self.metadata = metadata
 
         self._validate_attributes()
@@ -191,9 +195,36 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
     def _validate_attributes(self):
         if self.strict not in (False, True, "filter"):
             raise errors.SchemaInitError(
-                "strict parameter must equal either `True`, `False`, "
-                "or `'filter'`."
+                "strict parameter must equal either `True`, `False`, or `'filter'`."
             )
+        if self.on_missing_columns not in (None, *ON_MISSING_ACTIONS):
+            raise errors.SchemaInitError(
+                "on_missing_columns must be one of "
+                f"{(None, *ON_MISSING_ACTIONS)}, got "
+                f"{self.on_missing_columns!r}."
+            )
+
+    def infer_columns(self, column_names: list) -> list:
+        """Return Column instances for the given column names using this schema's Column type.
+
+        Encapsulates the Column class lookup so backends need not reach into
+        framework-specific modules (pandera.api.polars.components, etc.).
+
+        If the schema already has column entries, infer the Column class from them.
+        Otherwise, fall back to importlib using the schema's own package — same
+        as the pattern this method replaces, but now encapsulated in the schema layer.
+
+        :param column_names: list of column name strings to create Column objects for.
+        :returns: list of Column objects constructed with (self.dtype, name=col_name).
+        """
+        if self.columns:
+            col_cls = type(next(iter(self.columns.values())))
+        else:
+            import importlib
+
+            _pkg = self.__class__.__module__.rsplit(".", 1)[0]
+            col_cls = importlib.import_module(f"{_pkg}.components").Column
+        return [col_cls(self.dtype, name=str(name)) for name in column_names]
 
     @property
     def dtype(
@@ -204,7 +235,7 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
 
     @dtype.setter
     def dtype(self, value: Any) -> None:
-        """Set the pandas dtype property."""
+        """Set the dtype property."""
         raise NotImplementedError
 
     @property
@@ -225,22 +256,12 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
         return self._unique
 
     @unique.setter
-    def unique(self, value: Optional[Union[str, List[str]]]) -> None:
+    def unique(self, value: Union[str, list[str]] | None) -> None:
         """Set unique attribute."""
         self._unique = [value] if isinstance(value, str) else value
 
-    # the _is_inferred getter and setter methods are not public
     @property
-    def _is_inferred(self) -> bool:
-        return self._IS_INFERRED
-
-    @_is_inferred.setter
-    def _is_inferred(self, value: bool) -> None:
-        self._IS_INFERRED = value
-
-    @property
-    def dtypes(self) -> Dict[str, DataType]:
-        # pylint:disable=anomalous-backslash-in-string
+    def dtypes(self) -> dict[str, DataType]:
         """
         A dict where the keys are column names and values are
         :class:`~pandera.dtypes.DataType` s for the column. Excludes columns
@@ -257,12 +278,13 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
                 f"{regex_columns}. Use the `get_dtypes` to get the datatypes "
                 "for these columns.",
                 UserWarning,
+                stacklevel=2,
             )
         return {n: c.dtype for n, c in self.columns.items() if not c.regex}
 
-    def get_metadata(self) -> Optional[dict]:
+    def get_metadata(self) -> dict[Any, Any]:
         """Provide metadata for columns and schema level"""
-        res: Dict[Any, Any] = {"columns": {}}
+        res: dict[Any, Any] = {"columns": {}}
         for k in self.columns.keys():
             res["columns"][k] = self.columns[k].properties["metadata"]
 
@@ -272,7 +294,7 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
         meta[self.name] = res
         return meta
 
-    def get_dtypes(self, check_obj: TDataObject) -> Dict[str, DataType]:
+    def get_dtypes(self, check_obj: TDataObject) -> dict[str, DataType]:
         """
         Same as the ``dtype`` property, but expands columns where
         ``regex == True`` based on the supplied dataframe.
@@ -297,25 +319,13 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
     def coerce_dtype(self, check_obj: TDataObject) -> TDataObject:
         return self.get_backend(check_obj).coerce_dtype(check_obj, schema=self)
 
-    def validate(
-        self,
-        check_obj: TDataObject,
-        head: Optional[int] = None,
-        tail: Optional[int] = None,
-        sample: Optional[int] = None,
-        random_state: Optional[int] = None,
-        lazy: bool = False,
-        inplace: bool = False,
-    ) -> TDataObject:
-        raise NotImplementedError
-
     def __call__(
         self,
         dataframe: TDataObject,
-        head: Optional[int] = None,
-        tail: Optional[int] = None,
-        sample: Optional[int] = None,
-        random_state: Optional[int] = None,
+        head: int | None = None,
+        tail: int | None = None,
+        sample: int | None = None,
+        random_state: int | None = None,
         lazy: bool = False,
         inplace: bool = False,
     ) -> TDataObject:
@@ -349,15 +359,20 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
             f"checks={self.checks}, "
             f"parsers={self.parsers}, "
             f"index={self.index.__repr__()}, "
-            f"coerce={self.coerce}, "
             f"dtype={self._dtype}, "
+            f"coerce={self.coerce}, "
             f"strict={self.strict}, "
             f"name={self.name}, "
             f"ordered={self.ordered}, "
-            f"unique_column_names={self.unique_column_names}"
-            f"metadata='{self.metadata}, "
+            f"unique={self.unique}, "
+            f"report_duplicates={self.report_duplicates}, "
             f"unique_column_names={self.unique_column_names}, "
-            f"add_missing_columns={self.add_missing_columns}"
+            f"add_missing_columns={self.add_missing_columns}, "
+            f"on_missing_columns={self.on_missing_columns}, "
+            f"title={self.title}, "
+            f"description={self.description}, "
+            f"metadata={self.metadata}, "
+            f"drop_invalid_rows={self.drop_invalid_rows}"
             ")>"
         )
 
@@ -417,7 +432,8 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
             f"{indent}ordered={self.ordered},\n"
             f"{indent}unique_column_names={self.unique_column_names},\n"
             f"{indent}metadata={self.metadata}, \n"
-            f"{indent}add_missing_columns={self.add_missing_columns}\n"
+            f"{indent}add_missing_columns={self.add_missing_columns},\n"
+            f"{indent}on_missing_columns={self.on_missing_columns}\n"
             ")>"
         )
 
@@ -425,12 +441,7 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
         if not isinstance(other, type(self)):
             return NotImplemented
 
-        def _compare_dict(obj):
-            return {
-                k: v for k, v in obj.__dict__.items() if k != "_IS_INFERRED"
-            }
-
-        return _compare_dict(self) == _compare_dict(other)
+        return self.__dict__ == other.__dict__
 
     if PYDANTIC_V2:
 
@@ -460,21 +471,22 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
     # Schema Transformation Methods #
     #################################
 
-    @inferred_schema_guard
-    def add_columns(self, extra_schema_cols: Dict[str, Any]) -> Self:
-        """Create a copy of the :class:`DataFrameSchema` with extra columns.
+    def add_columns(self, extra_schema_cols: dict[str, Any]) -> Self:
+        """
+        Create a copy of the :class:`~pandera.api.dataframe.container.DataFrameSchema`
+        with extra columns.
 
         :param extra_schema_cols: Additional columns of the format
         :type extra_schema_cols: DataFrameSchema
-        :returns: a new :class:`DataFrameSchema` with the extra_schema_cols
-            added.
+        :returns: a new :class:`~pandera.api.dataframe.container.DataFrameSchema`
+            with the extra_schema_cols added.
 
         :example:
 
         To add columns to the schema, pass a dictionary with column name and
         ``Column`` instance key-value pairs.
 
-        >>> import pandera as pa
+        >>> import pandera.pandas as pa
         >>>
         >>> example_schema = pa.DataFrameSchema(
         ...    {
@@ -501,7 +513,8 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
             ordered=False,
             unique_column_names=False,
             metadata=None,
-            add_missing_columns=False
+            add_missing_columns=False,
+            on_missing_columns=None
         )>
 
         .. seealso:: :func:`remove_columns`
@@ -514,15 +527,15 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
         }
         return cast(Self, schema_copy)
 
-    @inferred_schema_guard
-    def remove_columns(self, cols_to_remove: List[str]) -> Self:
-        """Removes columns from a :class:`DataFrameSchema` and returns a new
-        copy.
+    def remove_columns(self, cols_to_remove: list[str]) -> Self:
+        """
+        Removes columns from a :class:`~pandera.api.dataframe.container.DataFrameSchema`
+        and returns a new copy.
 
         :param cols_to_remove: Columns to be removed from the
             ``DataFrameSchema``
-        :type cols_to_remove: List
-        :returns: a new :class:`DataFrameSchema` without the cols_to_remove
+        :type cols_to_remove: list[str]
+        :returns: a new :class:`~pandera.api.dataframe.container.DataFrameSchema` without the cols_to_remove
         :raises: :class:`~pandera.errors.SchemaInitError`: if column not in
             schema.
 
@@ -531,7 +544,7 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
         To remove a column or set of columns from a schema, pass a list of
         columns to be removed:
 
-        >>> import pandera as pa
+        >>> import pandera.pandas as pa
         >>>
         >>> example_schema = pa.DataFrameSchema(
         ...     {
@@ -555,7 +568,8 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
             ordered=False,
             unique_column_names=False,
             metadata=None,
-            add_missing_columns=False
+            add_missing_columns=False,
+            on_missing_columns=None
         )>
 
         .. seealso:: :func:`add_columns`
@@ -564,7 +578,7 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
         schema_copy = copy.deepcopy(self)
 
         # ensure all specified keys are present in the columns
-        not_in_cols: List[str] = [
+        not_in_cols: list[str] = [
             x for x in cols_to_remove if x not in schema_copy.columns.keys()
         ]
         if not_in_cols:
@@ -577,24 +591,24 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
 
         return cast(Self, schema_copy)
 
-    @inferred_schema_guard
     def update_column(self, column_name: str, **kwargs) -> Self:
-        """Create copy of a :class:`DataFrameSchema` with updated column
-        properties.
+        """
+        Create copy of a :class:`~pandera.api.dataframe.container.DataFrameSchema`
+        with updated column properties.
 
         :param column_name:
         :param kwargs: key-word arguments supplied to
             :class:`~pandera.api.pandas.components.Column`
-        :returns: a new :class:`DataFrameSchema` with updated column
+        :returns: a new :class:`~pandera.api.dataframe.container.DataFrameSchema` with updated column
         :raises: :class:`~pandera.errors.SchemaInitError`: if column not in
             schema or you try to change the name.
 
         :example:
 
-        Calling ``schema.1`` returns the :class:`DataFrameSchema`
+        Calling ``schema.1`` returns the :class:`~pandera.api.dataframe.container.DataFrameSchema`
         with the updated column.
 
-        >>> import pandera as pa
+        >>> import pandera.pandas as pa
         >>>
         >>> example_schema = pa.DataFrameSchema({
         ...     "category" : pa.Column(str),
@@ -620,7 +634,8 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
             ordered=False,
             unique_column_names=False,
             metadata=None,
-            add_missing_columns=False
+            add_missing_columns=False,
+            on_missing_columns=None
         )>
 
         .. seealso:: :func:`rename_columns`
@@ -634,7 +649,9 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
         if column_name not in schema.columns:
             raise ValueError(f"column '{column_name}' not in {schema}")
         schema_copy = copy.deepcopy(schema)
-        column_copy = copy.deepcopy(schema.columns[column_name])
+        column_copy = copy.deepcopy(schema.columns[column_name]).set_name(
+            column_name
+        )
         new_column = column_copy.__class__(
             **{**column_copy.properties, **kwargs}
         )
@@ -643,23 +660,24 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
 
     def update_columns(
         self,
-        update_dict: Dict[str, Dict[str, Any]],
+        update_dict: dict[str, dict[str, Any]],
     ) -> Self:
         """
-        Create copy of a :class:`DataFrameSchema` with updated column
-        properties.
+        Create copy of a :class:`~pandera.api.dataframe.container.DataFrameSchema`
+        with updated column properties.
 
         :param update_dict:
-        :return: a new :class:`DataFrameSchema` with updated columns
+        :return: a new :class:`~pandera.api.dataframe.container.DataFrameSchema` with updated columns
         :raises: :class:`~pandera.errors.SchemaInitError`: if column not in
             schema or you try to change the name.
 
         :example:
 
-        Calling ``schema.update_columns`` returns the :class:`DataFrameSchema`
+        Calling ``schema.update_columns`` returns the
+        :class:`~pandera.api.dataframe.container.DataFrameSchema`
         with the updated columns.
 
-        >>> import pandera as pa
+        >>> import pandera.pandas as pa
         >>>
         >>> example_schema = pa.DataFrameSchema({
         ...     "category" : pa.Column(str),
@@ -686,17 +704,18 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
             ordered=False,
             unique_column_names=False,
             metadata=None,
-            add_missing_columns=False
+            add_missing_columns=False,
+            on_missing_columns=None
         )>
 
         """
-        # pylint: disable=import-outside-toplevel,import-outside-toplevel
-        from pandera.api.pandas.components import Column
+
+        from pandera.api.dataframe.components import ComponentSchema
 
         new_schema = copy.deepcopy(self)
 
         # ensure all specified keys are present in the columns
-        not_in_cols: List[str] = [
+        not_in_cols: list[str] = [
             x for x in update_dict.keys() if x not in new_schema.columns.keys()
         ]
         if not_in_cols:
@@ -704,7 +723,7 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
                 f"Keys {not_in_cols} not found in schema columns!"
             )
 
-        new_columns: Dict[str, Column] = {}
+        new_columns: dict[str, ComponentSchema] = {}
         for col in new_schema.columns:
             # check
             if update_dict.get(col):
@@ -729,12 +748,12 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
 
         return cast(Self, new_schema)
 
-    def rename_columns(self, rename_dict: Dict[str, str]) -> Self:
+    def rename_columns(self, rename_dict: dict[str, str]) -> Self:
         """Rename columns using a dictionary of key-value pairs.
 
         :param rename_dict: dictionary of 'old_name': 'new_name' key-value
             pairs.
-        :returns: :class:`DataFrameSchema` (copy of original)
+        :returns: :class:`~pandera.api.dataframe.container.DataFrameSchema` (copy of original)
         :raises: :class:`~pandera.errors.SchemaInitError` if column not in the
             schema.
 
@@ -743,7 +762,7 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
         To rename a column or set of columns, pass a dictionary of old column
         names and new column names, similar to the pandas DataFrame method.
 
-        >>> import pandera as pa
+        >>> import pandera.pandas as pa
         >>>
         >>> example_schema = pa.DataFrameSchema({
         ...     "category" : pa.Column(str),
@@ -771,7 +790,8 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
             ordered=False,
             unique_column_names=False,
             metadata=None,
-            add_missing_columns=False
+            add_missing_columns=False,
+            on_missing_columns=None
         )>
 
         .. seealso:: :func:`update_column`
@@ -780,7 +800,7 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
         new_schema = copy.deepcopy(self)
 
         # ensure all specified keys are present in the columns
-        not_in_cols: List[str] = [
+        not_in_cols: list[str] = [
             x for x in rename_dict.keys() if x not in new_schema.columns.keys()
         ]
         if not_in_cols:
@@ -791,13 +811,18 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
         # remove any mapping to itself as this is a no-op
         rename_dict = {k: v for k, v in rename_dict.items() if k != v}
 
-        # ensure all new keys are not present in the current column names
-        already_in_columns: List[str] = [
-            x for x in rename_dict.values() if x in new_schema.columns.keys()
-        ]
-        if already_in_columns:
+        # ensure column names are unique after renaming
+        seen_cols: set[str] = set()
+        duplicate_cols: set[str] = set()
+        for x in new_schema.columns.keys():
+            new_col = rename_dict.get(x, x)
+            if new_col in seen_cols:
+                duplicate_cols.add(new_col)
+            seen_cols.add(new_col)
+
+        if duplicate_cols:
             raise errors.SchemaInitError(
-                f"Keys {already_in_columns} already found in schema columns!"
+                f"Columns {sorted(duplicate_cols)} would be duplicated after renaming!"
             )
 
         # We iterate over the existing columns dict and replace those keys
@@ -815,31 +840,145 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
         new_schema.columns = new_columns
         return cast(Self, new_schema)
 
-    def select_columns(self, columns: List[Any]) -> Self:
+    def update_index(self, index_name: str, **kwargs) -> Self:
+        """
+        Create copy of a :class:`~pandera.api.dataframe.container.DataFrameSchema`
+        with updated index properties.
+
+        :param index_name:
+        :param kwargs: key-word arguments supplied to
+            :class:`~pandera.api.pandas.components.Index`
+        :returns: a new :class:`~pandera.api.dataframe.container.DataFrameSchema` with updated index
+        :raises: :class:`~pandera.errors.SchemaInitError`: if index not in
+            schema or you try to change the name.
+
+        :example:
+
+        Calling ``schema.1`` returns the :class:`~pandera.api.dataframe.container.DataFrameSchema`
+        with the updated index.
+
+        """
+
+        schema = self
+        if "name" in kwargs:
+            raise ValueError("cannot update 'name' of the index.")
+        if schema.index is None:
+            raise errors.SchemaInitError("index not in schema")
+        if index_name not in schema.index.names:
+            raise errors.SchemaInitError(
+                f"index '{index_name}' not in {schema}"
+            )
+
+        tmp_index_cols = schema.index.names
+        schema = schema.reset_index()
+        schema = schema.update_column(index_name, **kwargs)
+        schema = schema.set_index(tmp_index_cols)
+
+        return cast(Self, schema)
+
+    def update_indexes(self, update_dict: dict[str, dict[str, Any]]) -> Self:
+        """
+        Create copy of a :class:`~pandera.api.dataframe.container.DataFrameSchema`
+        with updated index properties.
+
+        :param update_dict:
+        :return: a new :class:`~pandera.api.dataframe.container.DataFrameSchema` with updated index
+        :raises: :class:`~pandera.errors.SchemaInitError`: if index not in
+            schema or you try to change the name.
+
+        """
+        schema = self
+
+        if schema.index is None:
+            raise errors.SchemaInitError("index not in schema")
+
+        # ensure all specified keys are present in the index
+        not_in_cols: list[str] = [
+            x for x in update_dict.keys() if x not in schema.index.names
+        ]
+        if not_in_cols:
+            raise errors.SchemaInitError(
+                f"Keys {not_in_cols} not found in schema indexes!"
+            )
+
+        tmp_index_cols = schema.index.names
+        schema = schema.reset_index()
+        schema = schema.update_columns(update_dict)
+        schema = schema.set_index(tmp_index_cols)
+
+        return cast(Self, schema)
+
+    def rename_indexes(self, rename_dict: dict[str, str]) -> Self:
+        """Rename indexes using a dictionary of key-value pairs.
+
+        :param rename_dict: dictionary of 'old_name': 'new_name' key-value
+            pairs.
+        :returns: :class:`~pandera.api.dataframe.container.DataFrameSchema` (copy of original)
+        :raises: :class:`~pandera.errors.SchemaInitError` if index not in the
+            schema.
+
+        :example:
+
+        To rename an index or set of indexes, pass a dictionary of old index
+        names and new index names, similar to the pandas DataFrame method.
+
+        .. seealso:: :func:`update_index`
+
+        """
+        new_schema = copy.deepcopy(self)
+
+        if new_schema.index is None:
+            raise errors.SchemaInitError("index not in schema")
+
+        # ensure all specified keys are present in the index
+        not_in_cols: list[str] = [
+            x for x in rename_dict.keys() if x not in new_schema.index.names
+        ]
+        if not_in_cols:
+            raise errors.SchemaInitError(
+                f"Keys {not_in_cols} not found in schema indexes!"
+            )
+
+        tmp_index_cols = new_schema.index.names
+        new_schema = new_schema.reset_index()
+
+        new_schema = new_schema.rename_columns(rename_dict)
+
+        new_schema = new_schema.set_index(
+            # Use the new name in the rename_dict if it exists
+            # otherwise use the original name
+            [cast(str, rename_dict.get(n, n)) for n in tmp_index_cols]
+        )
+
+        return cast(Self, new_schema)
+
+    def select_columns(self, columns: list[Any]) -> Self:
         """Select subset of columns in the schema.
 
         *New in version 0.4.5*
 
         :param columns: list of column names to select.
-        :returns:  :class:`DataFrameSchema` (copy of original) with only
-            the selected columns.
+        :returns: :class:`~pandera.api.dataframe.container.DataFrameSchema`
+            (copy of original) with only the selected columns, in the order specified.
         :raises: :class:`~pandera.errors.SchemaInitError` if column not in the
             schema.
 
         :example:
 
-        To subset a schema by column, and return a new schema:
+        To subset and reorder a schema by column, and return a new schema:
 
-        >>> import pandera as pa
+        >>> import pandera.pandas as pa
         >>>
         >>> example_schema = pa.DataFrameSchema({
-        ...     "category" : pa.Column(str),
-        ...     "probability": pa.Column(float)
+        ...     "category": pa.Column(str),
+        ...     "probability": pa.Column(float),
+        ...     "timestamp": pa.Column(pa.DateTime)
         ... })
         >>>
-        >>> print(example_schema.select_columns(['category']))
+        >>> print(example_schema.select_columns(['probability', 'category']))
         <Schema DataFrameSchema(
             columns={
+                'probability': <Schema Column(name=probability, type=DataType(float64))>
                 'category': <Schema Column(name=category, type=DataType(str))>
             },
             checks=[],
@@ -852,18 +991,17 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
             ordered=False,
             unique_column_names=False,
             metadata=None,
-            add_missing_columns=False
+            add_missing_columns=False,
+            on_missing_columns=None
         )>
 
         .. note:: If an index is present in the schema, it will also be
-            included in the new schema.
-
+            included in the new schema. The columns will be reordered
+            to match the order in ``columns``.
         """
-
         new_schema = copy.deepcopy(self)
-
         # ensure all specified keys are present in the columns
-        not_in_cols: List[str] = [
+        not_in_cols: list[str] = [
             x for x in columns if x not in new_schema.columns.keys()
         ]
         if not_in_cols:
@@ -872,24 +1010,24 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
             )
 
         new_columns = {
-            col_name: column
-            for col_name, column in self.columns.items()
-            if col_name in columns
+            col_name: new_schema.columns[col_name] for col_name in columns
         }
+
         new_schema.columns = new_columns
         return cast(Self, new_schema)
 
     def set_index(
-        self, keys: List[str], drop: bool = True, append: bool = False
+        self, keys: list[str], drop: bool = True, append: bool = False
     ) -> Self:
         """
-        A method for setting the :class:`Index` of a :class:`DataFrameSchema`,
+        A method for setting the :class:`Index` of a
+        :class:`~pandera.api.dataframe.container.DataFrameSchema`,
         via an existing :class:`Column` or list of columns.
 
         :param keys: list of labels
         :param drop: bool, default True
         :param append: bool, default False
-        :return: a new :class:`DataFrameSchema` with specified column(s) in the
+        :return: a new :class:`~pandera.api.dataframe.container.DataFrameSchema` with specified column(s) in the
             index.
         :raises: :class:`~pandera.errors.SchemaInitError` if column not in the
             schema.
@@ -900,7 +1038,7 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
         existing column, you can set an index within the schema from an
         existing column in the schema.
 
-        >>> import pandera as pa
+        >>> import pandera.pandas as pa
         >>>
         >>> example_schema = pa.DataFrameSchema({
         ...     "category" : pa.Column(str),
@@ -921,7 +1059,8 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
             ordered=False,
             unique_column_names=False,
             metadata=None,
-            add_missing_columns=False
+            add_missing_columns=False,
+            on_missing_columns=None
         )>
 
         If you have an existing index in your schema, and you would like to
@@ -960,23 +1099,24 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
             ordered=False,
             unique_column_names=False,
             metadata=None,
-            add_missing_columns=False
+            add_missing_columns=False,
+            on_missing_columns=None
         )>
 
         .. seealso:: :func:`reset_index`
 
         """
-        # pylint: disable=import-outside-toplevel,cyclic-import
+
         from pandera.api.pandas.components import Index, MultiIndex
 
         new_schema = copy.deepcopy(self)
 
-        keys_temp: List = (
+        keys_temp: list = (
             list(set(keys)) if not isinstance(keys, list) else keys
         )
 
         # ensure all specified keys are present in the columns
-        not_in_cols: List[str] = [
+        not_in_cols: list[str] = [
             x for x in keys_temp if x not in new_schema.columns.keys()
         ]
         if not_in_cols:
@@ -986,7 +1126,7 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
 
         # if there is already an index, append or replace according to
         # parameters
-        ind_list: List = (
+        ind_list: list = (
             []
             if new_schema.index is None or not append
             else (
@@ -1005,6 +1145,9 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
                     nullable=new_schema.columns[col].nullable,
                     unique=new_schema.columns[col].unique,
                     coerce=new_schema.columns[col].coerce,
+                    title=new_schema.columns[col].title,
+                    description=new_schema.columns[col].description,
+                    metadata=new_schema.columns[col].metadata,
                 )
             )
 
@@ -1019,15 +1162,16 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
         return cast(Self, new_schema)
 
     def reset_index(
-        self, level: Optional[List[str]] = None, drop: bool = False
+        self, level: list[str] | None = None, drop: bool = False
     ) -> Self:
         """
-        A method for resetting the :class:`Index` of a :class:`DataFrameSchema`
+        A method for resetting the :class:`Index` of a
+        :class:`~pandera.api.dataframe.container.DataFrameSchema`
 
         :param level: list of labels
-        :param drop: bool, default True
-        :return: a new :class:`DataFrameSchema` with specified column(s) in the
-            index.
+        :param drop: bool, default False
+        :return: a new :class:`~pandera.api.dataframe.container.DataFrameSchema`
+            with specified column(s) in the index.
         :raises: :class:`~pandera.errors.SchemaInitError` if no index set in
             schema.
         :examples:
@@ -1039,7 +1183,7 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
         To remove the entire index from the schema, just call the reset_index
         method with default parameters.
 
-        >>> import pandera as pa
+        >>> import pandera.pandas as pa
         >>>
         >>> example_schema = pa.DataFrameSchema(
         ...     {"probability" : pa.Column(float)},
@@ -1062,7 +1206,8 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
             ordered=False,
             unique_column_names=False,
             metadata=None,
-            add_missing_columns=False
+            add_missing_columns=False,
+            on_missing_columns=None
         )>
 
         This reclassifies an index (or indices) as a column (or columns).
@@ -1095,16 +1240,17 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
             ordered=False,
             unique_column_names=False,
             metadata=None,
-            add_missing_columns=False
+            add_missing_columns=False,
+            on_missing_columns=None
         )>
 
         .. seealso:: :func:`set_index`
 
         """
-        # pylint: disable=import-outside-toplevel,cyclic-import
+
         from pandera.api.pandas.components import Column, Index, MultiIndex
 
-        # explcit check for an empty list
+        # explicit check for an empty list
         if level == []:
             return self
 
@@ -1116,12 +1262,12 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
             )
 
         # ensure no duplicates
-        level_temp: Union[List[Any], List[str]] = (
+        level_temp: Union[list[Any], list[str]] = (
             new_schema.index.names if level is None else list(set(level))
         )
 
         # ensure all specified keys are present in the index
-        level_not_in_index: Union[List[Any], List[str], None] = (
+        level_not_in_index: Union[list[Any], list[str], None] = (
             [x for x in level_temp if x not in new_schema.index.names]
             if isinstance(new_schema.index, MultiIndex) and level_temp
             else (
@@ -1173,7 +1319,7 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
         )
 
         if not drop:
-            additional_columns: Dict[str, Any] = (
+            additional_columns: dict[str, Any] = (
                 {col: new_schema.index.columns.get(col) for col in level_temp}
                 if isinstance(new_schema.index, MultiIndex)
                 else {new_schema.index.name: new_schema.index}
@@ -1196,127 +1342,6 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
         new_schema.index = new_index
 
         return new_schema
-
-    #####################
-    # Schema IO Methods #
-    #####################
-
-    def to_script(self, fp: Optional[Union[str, Path]] = None) -> Self:
-        """Write DataFrameSchema to python script.
-
-        :param path: str, Path to write script
-        :returns: dataframe schema.
-        """
-        # pylint: disable=import-outside-toplevel,cyclic-import,redefined-outer-name
-        import pandera.io
-
-        return pandera.io.to_script(self, fp)
-
-    @classmethod
-    def from_yaml(cls, yaml_schema) -> Self:
-        """Create DataFrameSchema from yaml file.
-
-        :param yaml_schema: str, Path to yaml schema, or serialized yaml
-            string.
-        :returns: dataframe schema.
-        """
-        # pylint: disable=import-outside-toplevel,cyclic-import,redefined-outer-name
-        import pandera.io
-
-        return pandera.io.from_yaml(yaml_schema)
-
-    def to_yaml(self, stream: Optional[os.PathLike] = None) -> Optional[str]:
-        """Write DataFrameSchema to yaml file.
-
-        :param stream: file stream to write to. If None, dumps to string.
-        :returns: yaml string if stream is None, otherwise returns None.
-        """
-        # pylint: disable=import-outside-toplevel,cyclic-import,redefined-outer-name
-        import pandera.io
-
-        return pandera.io.to_yaml(self, stream=stream)
-
-    @classmethod
-    def from_json(cls, source) -> Self:
-        """Create DataFrameSchema from json file.
-
-        :param source: str, Path to json schema, or serialized yaml
-            string.
-        :returns: dataframe schema.
-        """
-        # pylint: disable=import-outside-toplevel,cyclic-import,redefined-outer-name
-        import pandera.io
-
-        return pandera.io.from_json(source)
-
-    @overload
-    def to_json(
-        self, target: None = None, **kwargs
-    ) -> str:  # pragma: no cover
-        ...
-
-    @overload
-    def to_json(
-        self, target: os.PathLike, **kwargs
-    ) -> None:  # pragma: no cover
-        ...
-
-    def to_json(
-        self, target: Optional[os.PathLike] = None, **kwargs
-    ) -> Optional[str]:
-        """Write DataFrameSchema to json file.
-
-        :param target: file target to write to. If None, dumps to string.
-        :returns: json string if target is None, otherwise returns None.
-        """
-        # pylint: disable=import-outside-toplevel,cyclic-import,redefined-outer-name
-        import pandera.io
-
-        return pandera.io.to_json(self, target, **kwargs)
-
-    ###########################
-    # Schema Strategy Methods #
-    ###########################
-
-    @st.strategy_import_error
-    def strategy(
-        self, *, size: Optional[int] = None, n_regex_columns: int = 1
-    ):
-        """Create a ``hypothesis`` strategy for generating a DataFrame.
-
-        :param size: number of elements to generate
-        :param n_regex_columns: number of regex columns to generate.
-        :returns: a strategy that generates pandas DataFrame objects.
-        """
-        return st.dataframe_strategy(
-            self.dtype,
-            columns=self.columns,
-            checks=self.checks,
-            unique=self.unique,
-            index=self.index,
-            size=size,
-            n_regex_columns=n_regex_columns,
-        )
-
-    def example(
-        self, size: Optional[int] = None, n_regex_columns: int = 1
-    ) -> TDataObject:
-        """Generate an example of a particular size.
-
-        :param size: number of elements in the generated DataFrame.
-        :returns: pandas DataFrame object.
-        """
-        # pylint: disable=import-outside-toplevel,cyclic-import,import-error
-        import hypothesis
-
-        with warnings.catch_warnings():
-            warnings.simplefilter(
-                "ignore",
-                category=hypothesis.errors.NonInteractiveExampleWarning,
-            )
-            return self.strategy(
-                size=size, n_regex_columns=n_regex_columns
-            ).example()
 
 
 def _validate_columns(

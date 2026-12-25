@@ -1,35 +1,36 @@
 """Pandera data types."""
 
-# pylint:disable=too-many-ancestors
 from __future__ import annotations
 
 import dataclasses
 import decimal
 import inspect
 from abc import ABC
+from collections.abc import Callable, Iterable
 from typing import (
     Any,
-    Callable,
-    Iterable,
+    ClassVar,
+    Literal,
     Optional,
-    Tuple,
-    Type,
     TypeVar,
     Union,
 )
 
-try:
-    # python 3.8+
-    from typing import Literal  # type: ignore[attr-defined]
-except ImportError:  # pragma: no cover
-    from typing_extensions import Literal  # type: ignore[assignment]
+from typing_extensions import overload
+
+from pandera._enum_literal import (
+    enum_categories,
+    enum_ordered,
+    literal_categories,
+    member_descriptions,
+)
 
 
 class DataType(ABC):
     """Base class of all Pandera data types."""
 
     type: Any = None
-    continuous: Optional[bool] = None
+    continuous: bool | None = None
     """Whether the number data type is continuous."""
     auto_coerce: bool = False
     """Whether to force coerce to be True in all cases"""
@@ -42,18 +43,18 @@ class DataType(ABC):
 
     def coerce(self, data_container: Any):
         """Coerce data container to the data type."""
-        raise NotImplementedError()
+        raise NotImplementedError
 
     def coerce_value(self, value: Any):
         """Coerce an value to a particular type."""
-        raise NotImplementedError()
+        raise NotImplementedError
 
     def try_coerce(self, data_container: Any):
         """Coerce data container to the data type,
         raises a :class:`~pandera.errors.ParserError` if the coercion fails
         :raises: :class:`~pandera.errors.ParserError`: if coercion fails
         """
-        raise NotImplementedError()
+        raise NotImplementedError
 
     def __call__(self, data_container: Any):
         """Coerce data container to the data type."""
@@ -61,8 +62,8 @@ class DataType(ABC):
 
     def check(
         self,
-        pandera_dtype: "DataType",
-        data_container: Optional[Any] = None,  # pylint:disable=unused-argument
+        pandera_dtype: DataType,
+        data_container: Any | None = None,
     ) -> Union[bool, Iterable[bool]]:
         """Check that pandera :class:`~pandera.dtypes.DataType` are equivalent.
 
@@ -79,18 +80,31 @@ class DataType(ABC):
         return f"DataType({str(self)})"
 
     def __str__(self) -> str:
-        raise NotImplementedError()
+        raise NotImplementedError
 
     def __hash__(self) -> int:
-        raise NotImplementedError()
+        raise NotImplementedError
 
 
 _Dtype = TypeVar("_Dtype", bound=DataType)
-_DataTypeClass = Type[_Dtype]
+_DataTypeClass = type[_Dtype]
+
+
+@overload
+def immutable(
+    pandera_dtype_cls: _DataTypeClass,
+    **dataclass_kwargs: Any,
+) -> _DataTypeClass: ...
+
+
+@overload
+def immutable(
+    **dataclass_kwargs: Any,
+) -> Callable[[_DataTypeClass], _DataTypeClass]: ...
 
 
 def immutable(
-    pandera_dtype_cls: Optional[_DataTypeClass] = None, **dataclass_kwargs: Any
+    pandera_dtype_cls: _DataTypeClass | None = None, **dataclass_kwargs: Any
 ) -> Union[_DataTypeClass, Callable[[_DataTypeClass], _DataTypeClass]]:
     """:func:`dataclasses.dataclass` decorator with different default values:
     `frozen=True`, `init=False`, `repr=False`.
@@ -110,7 +124,7 @@ def immutable(
         immutable_dtype = dataclasses.dataclass(**kwargs)(pandera_dtype_cls)
         if not kwargs["init"]:
 
-            def __init__(self):  # pylint:disable=unused-argument
+            def __init__(self):
                 pass
 
             # delattr(immutable_dtype, "__init__") doesn't work because
@@ -134,11 +148,11 @@ def immutable(
 class _Number(DataType):
     """Semantic representation of a numeric data type."""
 
-    exact: Optional[bool] = None
+    exact: bool | None = None
     """Whether the data type is an exact representation of a number."""
 
     def check(
-        self, pandera_dtype: "DataType", data_container: Optional[Any] = None
+        self, pandera_dtype: DataType, data_container: Any | None = None
     ) -> Union[bool, Iterable[bool]]:
         if self.__class__ is _Number:
             return isinstance(pandera_dtype, _Number)
@@ -147,9 +161,9 @@ class _Number(DataType):
 
 @immutable
 class _PhysicalNumber(_Number):
-    bit_width: Optional[int] = None
+    bit_width: int | None = None
     """Number of bits used by the machine representation."""
-    _base_name: Optional[str] = dataclasses.field(
+    _base_name: str | None = dataclasses.field(
         default=None, init=False, repr=False
     )
 
@@ -191,7 +205,7 @@ class Int(_PhysicalNumber):  # type: ignore
     """Whether the integer data type is signed."""
 
     def check(
-        self, pandera_dtype: "DataType", data_container: Optional[Any] = None
+        self, pandera_dtype: DataType, data_container: Any | None = None
     ) -> Union[bool, Iterable[bool]]:
         return (
             isinstance(pandera_dtype, Int)
@@ -298,7 +312,7 @@ class Float(_PhysicalNumber):  # type: ignore
     bit_width = 64
 
     def check(
-        self, pandera_dtype: "DataType", data_container: Optional[Any] = None
+        self, pandera_dtype: DataType, data_container: Any | None = None
     ) -> Union[bool, Iterable[bool]]:
         return (
             isinstance(pandera_dtype, Float)
@@ -352,7 +366,7 @@ class Complex(_PhysicalNumber):  # type: ignore
     bit_width = 128
 
     def check(
-        self, pandera_dtype: "DataType", data_container: Optional[Any] = None
+        self, pandera_dtype: DataType, data_container: Any | None = None
     ) -> Union[bool, Iterable[bool]]:
         return (
             isinstance(pandera_dtype, Complex)
@@ -413,8 +427,7 @@ class Decimal(_Number):
     scale: int = 0  # default 0 is aligned with pyarrow and various databases.
     """The number of digits after the decimal point."""
 
-    # pylint: disable=line-too-long
-    rounding: Optional[str] = dataclasses.field(
+    rounding: str | None = dataclasses.field(
         default_factory=lambda: decimal.getcontext().rounding
     )
     """
@@ -426,14 +439,14 @@ class Decimal(_Number):
         self,
         precision: int = DEFAULT_PYTHON_PREC,
         scale: int = 0,
-        rounding: Optional[str] = None,
+        rounding: str | None = None,
     ):
         super().__init__()
         if precision <= 0:
             raise ValueError(
                 f"Decimal precision {precision} must be positive."
             )
-        if scale is not None and scale > precision:
+        if scale is not None and not 0 <= scale <= precision:
             raise ValueError(
                 f"Decimal scale {scale} must be between 0 and {precision}."
             )
@@ -464,11 +477,11 @@ class Decimal(_Number):
 class Category(DataType):  # type: ignore
     """Semantic representation of a categorical data type."""
 
-    categories: Optional[Tuple[Any]] = None  # tuple to ensure safe hash
+    categories: tuple[Any] | None = None  # tuple to ensure safe hash
     ordered: bool = False
 
     def __init__(
-        self, categories: Optional[Iterable[Any]] = None, ordered: bool = False
+        self, categories: Iterable[Any] | None = None, ordered: bool = False
     ):
         # Define __init__ to avoid exposing pylint errors to end users.
         super().__init__()
@@ -477,7 +490,7 @@ class Category(DataType):  # type: ignore
         object.__setattr__(self, "ordered", ordered)
 
     def check(
-        self, pandera_dtype: "DataType", data_container: Optional[Any] = None
+        self, pandera_dtype: DataType, data_container: Any | None = None
     ) -> Union[bool, Iterable[bool]]:
         if isinstance(pandera_dtype, Category) and (
             self.categories is None or pandera_dtype.categories is None
@@ -498,6 +511,146 @@ class String(DataType):
 
     def __str__(self) -> str:
         return "string"
+
+
+###############################################################################
+# semantic string types
+###############################################################################
+
+
+@immutable
+class SemanticString(String):
+    """Base class of semantic string data types.
+
+    A semantic string type is a :class:`String` that also says what the
+    values represent, e.g. a person's :class:`Name` or a :class:`ZipCode`.
+    It validates exactly like a plain string column. The meaning only
+    matters for data synthesis: a realistic synthesis backend such as
+    ``"faker"`` uses it to generate realistic values.
+    """
+
+    semantic: ClassVar[str] = ""
+    """Key of the semantic category understood by synthesis backends."""
+
+    def __str__(self) -> str:
+        return self.semantic or "string"
+
+
+@immutable
+class Name(SemanticString):
+    """A person's full name."""
+
+    semantic: ClassVar[str] = "name"
+
+
+@immutable
+class FirstName(SemanticString):
+    """A person's first name."""
+
+    semantic: ClassVar[str] = "first_name"
+
+
+@immutable
+class LastName(SemanticString):
+    """A person's last name."""
+
+    semantic: ClassVar[str] = "last_name"
+
+
+@immutable
+class Email(SemanticString):
+    """An email address."""
+
+    semantic: ClassVar[str] = "email"
+
+
+@immutable
+class PhoneNumber(SemanticString):
+    """A phone number."""
+
+    semantic: ClassVar[str] = "phone_number"
+
+
+@immutable
+class Address(SemanticString):
+    """A postal address."""
+
+    semantic: ClassVar[str] = "address"
+
+
+@immutable
+class City(SemanticString):
+    """A city name."""
+
+    semantic: ClassVar[str] = "city"
+
+
+@immutable
+class State(SemanticString):
+    """A state or province name."""
+
+    semantic: ClassVar[str] = "state"
+
+
+@immutable
+class ZipCode(SemanticString):
+    """A zip or postal code."""
+
+    semantic: ClassVar[str] = "zip_code"
+
+
+@immutable
+class Country(SemanticString):
+    """A country name."""
+
+    semantic: ClassVar[str] = "country"
+
+
+@immutable
+class Company(SemanticString):
+    """A company name."""
+
+    semantic: ClassVar[str] = "company"
+
+
+@immutable
+class Job(SemanticString):
+    """A job title."""
+
+    semantic: ClassVar[str] = "job"
+
+
+@immutable
+class Currency(SemanticString):
+    """A formatted price, e.g. ``"$1,234.56"``."""
+
+    semantic: ClassVar[str] = "currency"
+
+
+@immutable
+class UUID(SemanticString):
+    """A UUID in its string form."""
+
+    semantic: ClassVar[str] = "uuid"
+
+
+#: All built-in semantic string data types.
+SEMANTIC_STRING_DTYPES: tuple[type[SemanticString], ...] = (
+    Name,
+    FirstName,
+    LastName,
+    Email,
+    PhoneNumber,
+    Address,
+    City,
+    State,
+    ZipCode,
+    Country,
+    Company,
+    Job,
+    Currency,
+    UUID,
+)
 
 
 ###############################################################################
@@ -533,6 +686,14 @@ class Timedelta(DataType):
 
 
 @immutable
+class Time(DataType):
+    """Semantic representation of a time-of-day data type."""
+
+    def __str__(self) -> str:
+        return "time"
+
+
+@immutable
 class Binary(DataType):
     """Semantic representation of a delta time data type."""
 
@@ -546,8 +707,8 @@ class Binary(DataType):
 
 
 def is_subdtype(
-    arg1: Union[DataType, Type[DataType]],
-    arg2: Union[DataType, Type[DataType]],
+    arg1: Union[DataType, type[DataType]],
+    arg2: Union[DataType, type[DataType]],
 ) -> bool:
     """Returns True if first argument is lower/equal in DataType hierarchy."""
     arg1_cls = arg1 if inspect.isclass(arg1) else arg1.__class__
@@ -555,58 +716,58 @@ def is_subdtype(
     return issubclass(arg1_cls, arg2_cls)  # type: ignore
 
 
-def is_int(pandera_dtype: Union[DataType, Type[DataType]]) -> bool:
+def is_int(pandera_dtype: Union[DataType, type[DataType]]) -> bool:
     """Return True if :class:`pandera.dtypes.DataType` is an integer."""
     return is_subdtype(pandera_dtype, Int)
 
 
-def is_uint(pandera_dtype: Union[DataType, Type[DataType]]) -> bool:
+def is_uint(pandera_dtype: Union[DataType, type[DataType]]) -> bool:
     """Return True if :class:`pandera.dtypes.DataType` is
     an unsigned integer."""
     return is_subdtype(pandera_dtype, UInt)
 
 
-def is_float(pandera_dtype: Union[DataType, Type[DataType]]) -> bool:
+def is_float(pandera_dtype: Union[DataType, type[DataType]]) -> bool:
     """Return True if :class:`pandera.dtypes.DataType` is a float."""
     return is_subdtype(pandera_dtype, Float)
 
 
-def is_complex(pandera_dtype: Union[DataType, Type[DataType]]) -> bool:
+def is_complex(pandera_dtype: Union[DataType, type[DataType]]) -> bool:
     """Return True if :class:`pandera.dtypes.DataType` is a complex number."""
     return is_subdtype(pandera_dtype, Complex)
 
 
-def is_numeric(pandera_dtype: Union[DataType, Type[DataType]]) -> bool:
+def is_numeric(pandera_dtype: Union[DataType, type[DataType]]) -> bool:
     """Return True if :class:`pandera.dtypes.DataType` is a numeric."""
     return is_subdtype(pandera_dtype, _Number)
 
 
-def is_bool(pandera_dtype: Union[DataType, Type[DataType]]) -> bool:
+def is_bool(pandera_dtype: Union[DataType, type[DataType]]) -> bool:
     """Return True if :class:`pandera.dtypes.DataType` is a boolean."""
     return is_subdtype(pandera_dtype, Bool)
 
 
-def is_string(pandera_dtype: Union[DataType, Type[DataType]]) -> bool:
+def is_string(pandera_dtype: Union[DataType, type[DataType]]) -> bool:
     """Return True if :class:`pandera.dtypes.DataType` is a string."""
     return is_subdtype(pandera_dtype, String)
 
 
-def is_category(pandera_dtype: Union[DataType, Type[DataType]]) -> bool:
+def is_category(pandera_dtype: Union[DataType, type[DataType]]) -> bool:
     """Return True if :class:`pandera.dtypes.DataType` is a category."""
     return is_subdtype(pandera_dtype, Category)
 
 
-def is_datetime(pandera_dtype: Union[DataType, Type[DataType]]) -> bool:
+def is_datetime(pandera_dtype: Union[DataType, type[DataType]]) -> bool:
     """Return True if :class:`pandera.dtypes.DataType` is a datetime."""
     return is_subdtype(pandera_dtype, DateTime)
 
 
-def is_timedelta(pandera_dtype: Union[DataType, Type[DataType]]) -> bool:
+def is_timedelta(pandera_dtype: Union[DataType, type[DataType]]) -> bool:
     """Return True if :class:`pandera.dtypes.DataType` is a timedelta."""
     return is_subdtype(pandera_dtype, Timedelta)
 
 
-def is_binary(pandera_dtype: Union[DataType, Type[DataType]]) -> bool:
+def is_binary(pandera_dtype: Union[DataType, type[DataType]]) -> bool:
     """Return True if :class:`pandera.dtypes.DataType` is a timedelta."""
     return is_subdtype(pandera_dtype, Binary)
 

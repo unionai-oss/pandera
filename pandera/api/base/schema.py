@@ -8,22 +8,21 @@ together to implement the pandera schema specification.
 import inspect
 import os
 from abc import ABC
-from functools import wraps
-from typing import Any, Dict, Optional, Tuple, Type, Union
+from typing import Any, Optional, Union
+
+from typing_extensions import Self
 
 from pandera.backends.base import BaseSchemaBackend
 from pandera.dtypes import DataType
 from pandera.errors import BackendNotFoundError
 
-DtypeInputTypes = Union[str, type, DataType, Type]
+DtypeInputTypes = Union[str, type, DataType, type]
 
 
 class BaseSchema(ABC):
     """Core schema specification."""
 
-    BACKEND_REGISTRY: Dict[
-        Tuple[Type, Type], Type[BaseSchemaBackend]
-    ] = {}  # noqa
+    BACKEND_REGISTRY: dict[tuple[type, type], type[BaseSchemaBackend]] = {}  # noqa
 
     def __init__(
         self,
@@ -47,7 +46,6 @@ class BaseSchema(ABC):
         self.description = description
         self.metadata = metadata
         self.drop_invalid_rows = drop_invalid_rows
-        self._register_default_backends()
 
     def validate(
         self,
@@ -85,7 +83,7 @@ class BaseSchema(ABC):
         """Coerce object to the expected type."""
         raise NotImplementedError
 
-    def to_yaml(self, stream: Optional[os.PathLike] = None) -> Optional[str]:
+    def to_yaml(self, stream: os.PathLike | None = None) -> str | None:
         """Write DataFrameSchema to yaml file."""
         raise NotImplementedError
 
@@ -95,18 +93,25 @@ class BaseSchema(ABC):
         raise NotImplementedError
 
     @classmethod
-    def register_backend(cls, type_: Type, backend: Type[BaseSchemaBackend]):
+    def register_backend(
+        cls,
+        type_: type,
+        backend: type[BaseSchemaBackend],
+        *,
+        force: bool = False,
+    ):
         """Register a schema backend for this class."""
-        if (cls, type_) not in cls.BACKEND_REGISTRY:
-            cls.BACKEND_REGISTRY[(cls, type_)] = backend
+        key = (cls, type_)
+        if force or key not in cls.BACKEND_REGISTRY:
+            cls.BACKEND_REGISTRY[key] = backend
 
     @classmethod
     def get_backend(
         cls,
-        check_obj: Optional[Any] = None,
-        check_type: Optional[Type] = None,
+        check_obj: Any | None = None,
+        check_type: type | None = None,
     ) -> BaseSchemaBackend:
-        """Get the backend associated with the type of ``check_obj`` ."""
+        """Get the backend associated with the type of ``check_obj``."""
         if check_obj is not None:
             check_obj_cls = type(check_obj)
         elif check_type is not None:
@@ -115,6 +120,8 @@ class BaseSchema(ABC):
             raise ValueError(
                 "Must pass in one of `check_obj` or `check_type`."
             )
+
+        cls.register_default_backends(check_obj_cls)
         classes = inspect.getmro(check_obj_cls)
         for _class in classes:
             try:
@@ -126,33 +133,41 @@ class BaseSchema(ABC):
             f"Looked up the following base classes: {classes}"
         )
 
-    def _register_default_backends(self):
+    @staticmethod
+    def register_default_backends(check_obj_cls: type):
         """Register default backends.
 
-        This method is invoked in the `__init__` method for subclasses that
-        implement the API for a specific dataframe object, and should be
-        overridden in those subclasses.
+        This method is invoked in the `get_backend` method so that the
+        appropriate validation backend is loaded at validation time instead of
+        schema-definition time.
+
+        This method needs to be implemented by the schema subclass.
         """
 
     def __setstate__(self, state):
         self.__dict__ = state
-        self._register_default_backends()
 
+    def __copy__(self):
+        cls = self.__class__
+        obj = cls.__new__(cls)
+        obj.__dict__ = self.__dict__.copy()
+        return obj
 
-def inferred_schema_guard(method):
-    """
-    Invoking a method wrapped with this decorator will set _is_inferred to
-    False.
-    """
+    def set_name(self, name: str) -> Self:
+        """Used to set or modify the name of a base model object.
 
-    @wraps(method)
-    def wrapper(schema, *args, **kwargs):
-        new_schema = method(schema, *args, **kwargs)
-        if new_schema is not None and id(new_schema) != id(schema):
-            # if method returns a copy of the schema object,
-            # the original schema instance and the copy should be set to
-            # not inferred.
-            new_schema._is_inferred = False
-        return new_schema
+        :param str name: the name of the column object
 
-    return wrapper
+        """
+        self.name = name
+        return self
+
+    def strategy(self, *, size: int | None = None, n_regex_columns: int = 1):
+        """Create a data synthesis strategy."""
+        raise NotImplementedError
+
+    def example(
+        self, size: int | None = None, n_regex_columns: int = 1
+    ) -> Any:
+        """Generate an example of this data model specification."""
+        raise NotImplementedError

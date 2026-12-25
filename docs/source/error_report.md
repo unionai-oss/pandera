@@ -9,7 +9,7 @@ file_format: mystnb
 *new in 0.19.0*
 
 The pandera error report is a generalised machine-readable summary of failures
-which occured during schema validation. It is available for both `pysparksql` and
+which occurred during schema validation. It is available for both `pysparksql` and
 `pandas` objects.
 
 By default, error reports are generated for both schema and data level validation,
@@ -41,7 +41,7 @@ to be aggregated and raised together as a `SchemaErrors`.
 
 ```{code-cell} python
 import pandas as pd
-import pandera as pa
+import pandera.pandas as pa
 import json
 
 pandas_schema = pa.DataFrameSchema(
@@ -99,3 +99,8 @@ df_out = PysparkPanderSchema.validate(check_obj=df)
 
 print(json.dumps(dict(df_out.pandera.errors), indent=4))
 ```
+
+## See also
+
+- {ref}`xarray-error-reporting` — error reports for {class}`~xarray.DataArray`
+  and {class}`~xarray.Dataset` validation (`SchemaErrors`, `lazy=True`)

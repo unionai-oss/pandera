@@ -2,34 +2,43 @@
 
 import datetime
 import decimal
+from collections.abc import Sequence
 from decimal import Decimal
-from typing import Sequence, Tuple, Union
+from typing import Union
 
 import polars as pl
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
+from packaging import version
 from polars.testing import assert_frame_equal
 from polars.testing.parametric import dataframes
 
+import pandera.backends.polars.utils as polars_utils
 import pandera.errors
+import pandera.polars as pa
+from pandera import dtypes
 from pandera.api.polars.types import PolarsData
+from pandera.config import CONFIG
 from pandera.constants import CHECK_OUTPUT_KEY
 from pandera.engines import polars_engine as pe
-from pandera.engines.polars_engine import polars_object_coercible
+from pandera.engines.polars_engine import (
+    polars_object_coercible,
+    polars_version,
+)
 
-
-def convert_object_to_decimal(
-    number: Union[Decimal, float, str, Tuple[int, Sequence[int], int]],
-    precision: int,
-    scale: int,
-) -> decimal.Decimal:
-    """Convert number to decimal with precision and scale."""
-    decimal.getcontext().prec = precision
-    return decimal.Decimal(number).quantize(
-        decimal.Decimal(f"1e-{scale}"), decimal.ROUND_HALF_UP
-    )
-
+POLARS_NUMERIC_DTYPES = [
+    pl.Int8,
+    pl.Int16,
+    pl.Int32,
+    pl.Int64,
+    pl.UInt8,
+    pl.UInt16,
+    pl.UInt32,
+    pl.UInt64,
+    pl.Float32,
+    pl.Float64,
+]
 
 numeric_dtypes = [
     pe.Int8,
@@ -61,20 +70,72 @@ special_types = [
 
 all_types = numeric_dtypes + temporal_types + other_types
 
+pl_decimal_precision = 38 if polars_version().release >= (1, 34, 0) else 28
+
+
+def test_backend_polars_version():
+    """Test the backend polars_version helper."""
+    assert polars_utils.polars_version() == version.parse(pl.__version__)
+
+
+def test_horizontal_concat_uses_supported_mode(monkeypatch):
+    """Test that horizontal_concat falls back only for unsupported modes."""
+    captured = []
+    items = [pl.LazyFrame({"a": [1]}), pl.LazyFrame({"b": [2]})]
+
+    def _fake_concat(concat_items, how):
+        captured.append((concat_items, how))
+        if how == "horizontal_extend":
+            raise ValueError(
+                "LazyFrame `how` must be one of {'horizontal'}, "
+                "got 'horizontal_extend'"
+            )
+        return pl.LazyFrame({"out": [True]})
+
+    monkeypatch.setattr(pl, "concat", _fake_concat)
+
+    result = polars_utils.horizontal_concat(items)
+
+    assert isinstance(result, pl.LazyFrame)
+    assert captured == [
+        (items, "horizontal_extend"),
+        (items, "horizontal"),
+    ]
+
+
+def test_horizontal_concat_reraises_unrelated_value_error(monkeypatch):
+    """Test that horizontal_concat reraises unrelated concat failures."""
+
+    def _fake_concat(items, how):
+        raise ValueError("some other concat failure")
+
+    monkeypatch.setattr(pl, "concat", _fake_concat)
+
+    with pytest.raises(ValueError, match="some other concat failure"):
+        polars_utils.horizontal_concat(
+            [pl.LazyFrame({"a": [1]}), pl.LazyFrame({"b": [2]})]
+        )
+
 
 def get_dataframe_strategy(type_: pl.DataType) -> st.SearchStrategy:
     """Get a strategy for a polars dataframe of a given dtype."""
     return dataframes(
-        cols=2, lazy=True, allowed_dtypes=type_, null_probability=0.1, size=10
+        cols=2,
+        lazy=True,
+        allowed_dtypes=type_,
+        min_size=10,
+        max_size=10,
     )
 
 
 # Hypothesis slow if test is failing
 @pytest.mark.parametrize("dtype", all_types)
 @given(st.data())
-@settings(max_examples=1)
+@settings(max_examples=10)
 def test_coerce_no_cast(dtype, data):
     """Test that dtypes can be coerced without casting."""
+    if dtype is pe.Categorical:
+        pl.enable_string_cache()
     pandera_dtype = dtype()
     df = data.draw(get_dataframe_strategy(type_=pandera_dtype.type))
     coerced = pandera_dtype.coerce(data_container=PolarsData(df))
@@ -95,8 +156,50 @@ def test_coerce_no_cast(dtype, data):
 def test_coerce_no_cast_special(to_dtype, strategy):
     """Test that dtypes can be coerced without casting."""
     coerced = to_dtype.coerce(data_container=strategy)
-    for dtype in coerced.dtypes:
+    for dtype in coerced.collect_schema().dtypes():
         assert dtype == to_dtype.type
+
+
+def test_category_coerce_on_named_column():
+    """Category.coerce() on a named (non-"*") column (#1806).
+
+    coerce() cast the whole lazyframe to Utf8 instead of scoping the cast
+    to the target column, silently converting sibling columns to string;
+    its own validity check then looked up the target column name in a
+    frame that only has a "belongs" column, raising ColumnNotFoundError
+    for every named-column coercion regardless of whether the data was
+    actually coercible.
+    """
+    lf = pl.LazyFrame({"a": [datetime.datetime(2024, 1, 1)], "b": ["a"]})
+    coerced = pe.Category(categories=["a", "b", "c"]).coerce(
+        PolarsData(lf, key="b")
+    )
+    schema = coerced.collect_schema()
+    assert schema["a"] == pl.Datetime("us")
+    assert coerced.collect()["b"].to_list() == ["a"]
+
+
+@pytest.mark.parametrize(
+    "data_type_cls", list(pe.Engine.get_registered_dtypes())
+)
+def test_polars_data_type_coerce(data_type_cls):
+    """
+    Test that polars data type coercion will raise a ParserError on failure.
+    """
+    try:
+        data_type = data_type_cls()
+    except TypeError:
+        # don't test data types that require parameters
+        return
+    if data_type.type == pl.Struct:
+        pytest.skip(
+            "Polars panics: pyo3_runtime.PanicException: called `Option::unwrap()` on a `None` value"
+        )
+
+    try:
+        data_type.try_coerce(pl.LazyFrame([["1", "2", "a"]]))
+    except pandera.errors.ParserError as exc:
+        assert exc.failure_cases.shape[0] > 0
 
 
 @pytest.mark.parametrize(
@@ -115,7 +218,7 @@ def test_coerce_cast(from_dtype, to_dtype, strategy, data):
     s = data.draw(strategy(from_dtype.type))
 
     coerced = to_dtype.coerce(data_container=s)
-    for dtype in coerced.dtypes:
+    for dtype in coerced.collect_schema().dtypes():
         assert dtype == to_dtype.type
 
 
@@ -136,31 +239,210 @@ def test_coerce_cast_special(pandera_dtype, data_container):
     """Test that dtypes can be coerced with casting."""
     coerced = pandera_dtype.coerce(data_container=data_container)
 
-    for dtype in coerced.dtypes:
+    for dtype in coerced.collect_schema().dtypes():
         assert dtype == pandera_dtype.type
 
     if isinstance(pandera_dtype, pe.Decimal):
-        # collecting a LazyFrame with decimal type has a bug that casts to
-        # pl.Float64
         df = coerced.collect()
         for dtype in df.dtypes:
-            assert dtype == pl.Float64
+            assert dtype == pl.Decimal
+
+
+@pytest.mark.parametrize(
+    "data, from_dtype, to_dtype, expected",
+    [
+        (
+            ["16809.76", "0.29", None],
+            pl.String,
+            pe.Decimal(precision=11, scale=2),
+            [Decimal("16809.76"), Decimal("0.29"), None],
+        ),
+        (
+            ["12345678901234567.89"],
+            pl.String,
+            pe.Decimal(precision=38, scale=2),
+            [Decimal("12345678901234567.89")],
+        ),
+        (
+            ["1e3", "-2.5"],
+            pl.String,
+            pe.Decimal(precision=11, scale=2),
+            [Decimal("1000.00"), Decimal("-2.50")],
+        ),
+        (
+            [123456789012345678, None],
+            pl.Int64,
+            pe.Decimal(precision=38, scale=0),
+            [Decimal("123456789012345678"), None],
+        ),
+        (
+            [Decimal("12345678901234567.8912")],
+            pl.Decimal(precision=38, scale=4),
+            pe.Decimal(precision=38, scale=2),
+            [Decimal("12345678901234567.89")],
+        ),
+        (
+            [1.5, 100.25],
+            pl.Float64,
+            pe.Decimal(precision=11, scale=2),
+            [Decimal("1.50"), Decimal("100.25")],
+        ),
+        (
+            [True, False],
+            pl.Boolean,
+            pe.Decimal(precision=11, scale=2),
+            [Decimal("1.00"), Decimal("0.00")],
+        ),
+    ],
+)
+def test_coerce_decimal_keeps_precision(data, from_dtype, to_dtype, expected):
+    """Test that coercing to a decimal keeps every digit of the input."""
+    container = pl.LazyFrame({"0": data}, schema={"0": from_dtype})
+    coerced = to_dtype.coerce(data_container=container).collect()
+    assert coerced.schema["0"] == to_dtype.type
+    assert coerced["0"].to_list() == expected
+
+
+@pytest.mark.parametrize(
+    "df",
+    [
+        pl.DataFrame({"amount": ["1.00"]}),
+        pl.DataFrame({"amount": [1.0]}),
+        pl.DataFrame({"amount": [1.0]}).cast(pl.Decimal(10, 1)),
+    ],
+)
+def test_decimal_column_mismatch_is_schema_error(df):
+    """Wrong dtypes fail validation instead of raising AssertionError.
+
+    ``Decimal.check`` used to assert that the other dtype was a decimal.
+    String and Float64 columns escaped that assert (#2594).
+    """
+    schema = pa.DataFrameSchema({"amount": pa.Column(pl.Decimal(11, 2))})
+    with pytest.raises(pandera.errors.SchemaErrors) as exc_info:
+        schema.validate(df, lazy=True)
+    assert exc_info.value.failure_cases["check"].to_list() == [
+        "dtype('Decimal(precision=11, scale=2)')"
+    ]
+
+
+@pytest.mark.xfail(
+    condition=CONFIG.use_narwhals_backend,
+    reason=(
+        "Narwhals has no Decimal dtype, so a matching decimal is reported "
+        "as the wrong type."
+    ),
+    strict=True,
+)
+def test_decimal_column_matching_dtype_validates():
+    """A decimal column with the declared precision and scale passes."""
+    schema = pa.DataFrameSchema({"amount": pa.Column(pl.Decimal(11, 2))})
+    df = pl.DataFrame(
+        {"amount": [Decimal("1.00")]},
+        schema={"amount": pl.Decimal(11, 2)},
+    )
+    validated = schema.validate(df, lazy=True)
+    assert validated["amount"].to_list() == [Decimal("1.00")]
+
+
+@pytest.mark.parametrize(
+    "dtype, expected",
+    [
+        (dtypes.Decimal(), pe.Decimal()),
+        (dtypes.Decimal(11, 2), pe.Decimal(precision=11, scale=2)),
+    ],
+)
+def test_generic_decimal_to_polars_engine(dtype, expected):
+    """Test that a parametrized generic Decimal resolves to the polars
+    engine Decimal with the same precision and scale."""
+    polars_dtype = pe.Engine.dtype(dtype)
+    assert isinstance(polars_dtype, pe.Decimal)
+    assert polars_dtype == expected
+    assert polars_dtype.type == pl.Decimal(
+        precision=expected.precision, scale=expected.scale
+    )
+
+
+def test_generic_decimal_with_rounding_not_supported():
+    """Test that a rounding mode, which polars doesn't support, is not
+    silently dropped."""
+    with pytest.raises(TypeError):
+        pe.Engine.dtype(dtypes.Decimal(11, 2, rounding="ROUND_DOWN"))
+
+
+@pytest.mark.xfail(
+    condition=CONFIG.use_narwhals_backend,
+    reason="Narwhals engine has no Decimal type, so Decimal columns fail the dtype check",
+    strict=True,
+)
+def test_generic_decimal_schema_validation():
+    """Test that a schema accepts a parametrized generic Decimal."""
+    schema = pa.DataFrameSchema({"a": pa.Column(dtypes.Decimal(11, 2))})
+    df = pl.DataFrame(
+        {"a": [Decimal("16809.76"), Decimal("0.29")]},
+        schema={"a": pl.Decimal(11, 2)},
+    )
+    assert_frame_equal(schema.validate(df), df)
+
+    with pytest.raises(pandera.errors.SchemaError):
+        schema.validate(df.cast({"a": pl.Decimal(11, 3)}))
+
+
+def test_try_coerce_decimal_invalid_string():
+    """Test that strings that are not numbers still fail decimal coercion."""
+    container = pl.LazyFrame({"0": ["1.5", "abc"]})
+    with pytest.raises(pandera.errors.ParserError) as exc_info:
+        pe.Decimal(precision=11, scale=2).try_coerce(container)
+    assert exc_info.value.failure_cases["0"].to_list() == ["abc"]
+
+
+@pytest.mark.xfail(
+    condition=CONFIG.use_narwhals_backend,
+    reason="The narwhals backend does not apply coerce=True.",
+    strict=True,
+)
+def test_coerce_decimal_keeps_precision_in_schema():
+    """Test that schema-level coercion to a decimal keeps every digit."""
+    schema = pa.DataFrameSchema(
+        {
+            "a": pa.Column(pl.Decimal(11, 2)),
+            "b": pa.Column(pl.Decimal(38, 0)),
+        },
+        coerce=True,
+    )
+    df = pl.DataFrame(
+        {"a": ["16809.76", "0.29"], "b": [123456789012345678, 1]},
+        schema={"a": pl.String, "b": pl.Int64},
+    )
+    validated = schema.validate(df)
+    assert validated["a"].to_list() == [Decimal("16809.76"), Decimal("0.29")]
+    assert validated["b"].to_list() == [
+        Decimal("123456789012345678"),
+        Decimal("1"),
+    ]
 
 
 @pytest.mark.parametrize(
     "pl_to_dtype, container, exception_cls",
     [
-        (pe.Int8(), pl.LazyFrame({"0": [1000, 100, 200]}), pl.ComputeError),
+        (
+            pe.Int8(),
+            pl.LazyFrame({"0": [1000, 100, 200]}),
+            pl.exceptions.InvalidOperationError,
+        ),
         (
             pe.Bool(),
             pl.LazyFrame({"0": ["a", "b", "c"]}),
-            pl.InvalidOperationError,
+            pl.exceptions.InvalidOperationError,
         ),
-        (pe.Int64(), pl.LazyFrame({"0": ["1", "b"]}), pl.ComputeError),
+        (
+            pe.Int64(),
+            pl.LazyFrame({"0": ["1", "b"]}),
+            pl.exceptions.InvalidOperationError,
+        ),
         (
             pe.Decimal(precision=2, scale=1),
             pl.LazyFrame({"0": [100.11, 2, 3]}),
-            pl.ComputeError,
+            pl.exceptions.InvalidOperationError,
         ),
         (
             pe.Category(categories=["a", "b", "c"]),
@@ -189,6 +471,21 @@ def test_try_coerce_cast_failed(to_dtype, container):
         to_dtype.try_coerce(data_container=container)
 
 
+def test_try_coerce_category_cast_failed_sets_parser_output():
+    """Category.try_coerce's ParserError must carry parser_output.
+
+    failure_cases_metadata asserts SchemaError.check_output (populated from
+    ParserError.parser_output) is not None; leaving it unset crashed lazy
+    validation with a bare AssertionError instead of a SchemaErrors report
+    (#1806).
+    """
+    to_dtype = pe.Category(categories=["a", "b", "c"])
+    container = pl.LazyFrame({"0": ["a", "b", "f"]})
+    with pytest.raises(pandera.errors.ParserError) as exc_info:
+        to_dtype.try_coerce(data_container=container)
+    assert exc_info.value.parser_output is not None
+
+
 @pytest.mark.parametrize("dtype", all_types + special_types)
 def test_check_not_equivalent(dtype):
     """Test that check() rejects non-equivalent dtypes."""
@@ -197,7 +494,7 @@ def test_check_not_equivalent(dtype):
     else:
         actual_dtype = pe.Engine.dtype(object)
     expected_dtype = pe.Engine.dtype(dtype)
-    assert actual_dtype.check(expected_dtype) is False
+    assert not actual_dtype.check(expected_dtype)
 
 
 @pytest.mark.parametrize("dtype", all_types + special_types)
@@ -205,7 +502,7 @@ def test_check_equivalent(dtype):
     """Test that check() accepts equivalent dtypes."""
     actual_dtype = pe.Engine.dtype(dtype)
     expected_dtype = pe.Engine.dtype(dtype)
-    assert actual_dtype.check(expected_dtype) is True
+    assert actual_dtype.check(expected_dtype)
 
 
 @pytest.mark.parametrize(
@@ -238,6 +535,99 @@ def test_check_equivalent_custom(first_dtype, second_dtype, equivalent):
     first_engine_dtype = pe.Engine.dtype(first_dtype)
     second_engine_dtype = pe.Engine.dtype(second_dtype)
     assert first_engine_dtype.check(second_engine_dtype) is equivalent
+
+
+@pytest.mark.parametrize(
+    "first_dtype, second_dtype, equal",
+    [
+        (pl.Enum(["a", "b"]), pl.Enum(["a", "b"]), True),
+        (pl.Enum(["a", "b"]), pl.Enum(["b", "a"]), False),
+        (pl.Enum(["a", "b"]), pl.Enum(["a", "b", "c"]), False),
+        (pl.Enum(["a", "b"]), pl.Categorical, False),
+        (pl.Enum(["a", "b"]), pl.String, False),
+        (pl.Enum, pl.Enum, True),
+    ],
+)
+def test_enum_equality_and_hash(first_dtype, second_dtype, equal):
+    """Enum dtypes compare and hash through their polars type.
+
+    The ``categories`` attribute is a ``pl.Series``, which has no truth
+    value and is unhashable, so comparing or hashing two Enum dtypes used
+    to raise ``TypeError``.
+    """
+    first = pe.Engine.dtype(first_dtype)
+    second = pe.Engine.dtype(second_dtype)
+
+    assert (first == second) is equal
+    assert (first != second) is not equal
+    assert isinstance(hash(first), int)
+    if equal:
+        assert hash(first) == hash(second)
+        assert len({first, second}) == 1
+
+
+def test_enum_from_iterable_equals_parametrized_dtype():
+    """``Enum(categories)`` equals the dtype built from ``pl.Enum``."""
+    from_iterable = pe.Enum(["a", "b"])
+    from_polars = pe.Engine.dtype(pl.Enum(["a", "b"]))
+
+    assert from_iterable == from_polars
+    assert hash(from_iterable) == hash(from_polars)
+
+
+@pytest.mark.parametrize(
+    "first_dtype, second_dtype, equivalent",
+    [
+        (pl.Enum(["a", "b"]), pl.Enum(["a", "b"]), True),
+        (pl.Enum(["a", "b"]), pl.Enum(["a", "b", "c"]), False),
+        (pl.Enum(["a", "b"]), pl.Enum(["b", "a"]), False),
+        (pl.Enum(["a", "b"]), pl.Categorical, False),
+        # an Enum without categories accepts any Enum, like List/Struct
+        (pl.Enum, pl.Enum(["a", "b"]), True),
+        (pl.Enum(["a", "b"]), pl.Enum, True),
+        (pl.Enum, pl.String, False),
+    ],
+)
+def test_enum_check(first_dtype, second_dtype, equivalent):
+    """``check()`` handles Enum dtypes with and without categories."""
+    first = pe.Engine.dtype(first_dtype)
+    second = pe.Engine.dtype(second_dtype)
+    assert first.check(second) is equivalent
+
+
+@pytest.mark.parametrize(
+    "dtype, other_dtype",
+    [
+        (pl.Enum(["a", "b"]), pl.Enum(["x"])),
+        (pl.Enum(["a", "b"]), pl.String),
+        (pl.Enum, pl.String),
+    ],
+)
+def test_schema_equality_with_enum_column(dtype, other_dtype):
+    """Schemas with Enum columns can be compared."""
+    schema = pa.DataFrameSchema({"col": pa.Column(dtype)})
+
+    assert schema == pa.DataFrameSchema({"col": pa.Column(dtype)})
+    assert schema != pa.DataFrameSchema({"col": pa.Column(other_dtype)})
+
+
+@pytest.mark.xfail(
+    condition=CONFIG.use_narwhals_backend,
+    reason=(
+        "The narwhals backend does not validate pl.Enum columns; a native "
+        "pl.Enum column fails the same way on main."
+    ),
+    strict=True,
+)
+def test_enum_column_without_categories_validates():
+    """``Column(pl.Enum)`` validates a column with any Enum categories."""
+    schema = pa.DataFrameSchema({"col": pa.Column(pl.Enum)})
+    data = pl.DataFrame({"col": pl.Series(["a"], dtype=pl.Enum(["a", "b"]))})
+
+    assert_frame_equal(schema.validate(data), data)
+    assert_frame_equal(schema.validate(data.lazy()).collect(), data)
+    with pytest.raises(pandera.errors.SchemaError):
+        schema.validate(pl.DataFrame({"col": ["a"]}))
 
 
 @pytest.mark.parametrize(
@@ -284,15 +674,29 @@ def test_polars_object_coercible(to_dtype, container, result):
 
 
 @pytest.mark.parametrize(
+    "polars_dtype, expected_dtype",
+    [
+        (pl.Decimal(5, 2), pe.Decimal(5, 2)),
+        (pl.Decimal(None, 2), pe.Decimal(pl_decimal_precision, 2)),
+    ],
+)
+def test_polars_decimal_from_parametrized_dtype(polars_dtype, expected_dtype):
+    pandera_dtype = pe.Engine.dtype(polars_dtype)
+
+    assert pandera_dtype.precision == expected_dtype.precision
+    assert pandera_dtype.scale == expected_dtype.scale
+
+
+@pytest.mark.parametrize(
     "inner_dtype_cls",
     [
         pl.Utf8,
-        *pl.NUMERIC_DTYPES,
+        *POLARS_NUMERIC_DTYPES,
     ],
 )
 @given(st.integers(min_value=2, max_value=10))
 @settings(max_examples=5)
-def test_polars_nested_array_type_check(inner_dtype_cls, width):
+def test_polars_array_nested_type(inner_dtype_cls, width):
     polars_dtype = pl.Array(inner_dtype_cls(), width)
     pandera_dtype = pe.Engine.dtype(polars_dtype)
 
@@ -306,7 +710,7 @@ def test_polars_nested_array_type_check(inner_dtype_cls, width):
     "inner_dtype_cls",
     [
         pl.Utf8,
-        *pl.NUMERIC_DTYPES,
+        *POLARS_NUMERIC_DTYPES,
     ],
 )
 def test_polars_list_nested_type(inner_dtype_cls):
@@ -323,7 +727,7 @@ def test_polars_list_nested_type(inner_dtype_cls):
     "inner_dtype_cls",
     [
         pl.Utf8,
-        *pl.NUMERIC_DTYPES,
+        *POLARS_NUMERIC_DTYPES,
     ],
 )
 def test_polars_struct_nested_type(inner_dtype_cls):
@@ -371,6 +775,12 @@ def test_polars_struct_nested_type(inner_dtype_cls):
             pl.List(pl.Object()),
             pl.LazyFrame({"0": [[1.0, 2.0, 3.0]]}),
         ],
+        # Enum
+        [
+            pl.Enum(categories=["yes", "no"]),
+            pl.Enum(categories=["yes", "no", "?"]),
+            pl.LazyFrame({"0": ["yes", "yes", "no"]}),
+        ],
         # Struct
         [
             pl.Struct({"a": pl.Utf8(), "b": pl.Int64(), "c": pl.Float64()}),
@@ -402,7 +812,39 @@ def test_polars_nested_dtypes_try_coercion(
     try:
         pe.Engine.dtype(noncoercible_dtype).try_coerce(PolarsData(data))
     except pandera.errors.ParserError as exc:
-        assert exc.failure_cases.equals(data.collect())
+        col = pl.col(exc.failure_cases.columns[0])
+        assert exc.failure_cases.select(col).equals(data.collect())
+
+
+@pytest.mark.parametrize(
+    "array",
+    [
+        pl.Array(pl.Int64(), (2, 2)),
+        pl.Array(pl.Int64(), (2, 2, 2)),
+        pl.Array(pl.Int64(), (2, 2, 2, 2)),
+    ],
+)
+def test_polars_nested_dtypes_shape(array):
+    pandera_dtype = pe.Engine.dtype(array)
+
+    assert len(array.shape) == len(pandera_dtype.type.shape)
+    assert array.shape == pandera_dtype.type.shape
+
+
+@pytest.mark.parametrize(
+    "dtype, shape",
+    [
+        (pl.Int64(), (2, 2)),
+        (pl.Int64(), (2, 2, 2)),
+        (pl.Int64(), (2, 2, 2, 2)),
+    ],
+)
+def test_polars_from_parametrized_nested_dtype(dtype, shape):
+    polars_array_type = pl.Array(dtype, shape=shape)
+    pandera_dtype = pe.Array.from_parametrized_dtype(polars_array_type)
+
+    assert pandera_dtype.type.shape == polars_array_type.shape
+    assert pandera_dtype.type.shape == shape
 
 
 @pytest.mark.parametrize(
@@ -419,7 +861,6 @@ def test_polars_nested_dtypes_try_coercion(
     ],
 )
 def test_datetime_time_zone_agnostic(dtype):
-
     tz_agnostic = pe.DateTime(time_zone_agnostic=True)
     dtype = pe.Engine.dtype(dtype)
 
@@ -441,3 +882,28 @@ def test_datetime_time_zone_agnostic(dtype):
         dtype.type, "time_zone", None
     ):
         assert not tz_sensitive_utc.check(dtype)
+
+
+def test_polars_import_no_warnings():
+    """Regression test for https://github.com/unionai-oss/pandera/issues/2104.
+
+    Importing pandera.polars should not emit DeprecationWarning or
+    FutureWarning related to polars Categorical/Enum changes.
+    """
+    import subprocess
+    import sys
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-W",
+            "error::DeprecationWarning",
+            "-W",
+            "error::FutureWarning",
+            "-c",
+            "import pandera.polars",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, f"Import raised a warning:\n{result.stderr}"

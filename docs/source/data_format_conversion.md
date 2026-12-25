@@ -23,7 +23,7 @@ type that supports this feature.
 Consider this simple example:
 
 ```{code-cell} python
-import pandera as pa
+import pandera.pandas as pa
 from pandera.typing import DataFrame, Series
 
 class InSchema(pa.DataFrameModel):
@@ -94,6 +94,8 @@ would also be a valid input to `transform`.
 ```{code-cell} python
 import io
 import json
+
+import pandas as pd
 
 buffer = io.BytesIO()
 data = pd.DataFrame({"str_col": [*"abc"], "int_col": range(3)})

@@ -1,9 +1,18 @@
 """Pandera mypy plugin."""
 
-from typing import Callable, Optional, Union, cast
+from collections.abc import Callable
+from typing import Optional, Union, cast
 
-from mypy.nodes import FuncBase, SymbolNode, TypeInfo
+from mypy.nodes import (
+    AssignmentStmt,
+    FuncBase,
+    NameExpr,
+    SymbolNode,
+    TypeInfo,
+    Var,
+)
 from mypy.plugin import (
+    AttributeContext,
     ClassDefContext,
     FunctionSigContext,
     MethodSigContext,
@@ -11,10 +20,21 @@ from mypy.plugin import (
 )
 from mypy.types import CallableType, Instance, UnionType
 
-DATAFRAMEMODEL_FULLNAME = "pandera.api.pandas.model.DataFrameModel"
+DATAFRAMEMODEL_FULLNAMES = {
+    "pandera.api.dataframe.model.DataFrameModel",
+    "pandera.api.pandas.model.DataFrameModel",
+    "pandera.api.polars.model.DataFrameModel",
+    "pandera.api.geopandas.GeoDataFrameModel",
+    "pandera.api.geopandas.model.GeoDataFrameModel",
+    "pandera.pandas.DataFrameModel",
+    "pandera.polars.DataFrameModel",
+    "pandera.geopandas.GeoDataFrameModel",
+    "pandera._pandas_deprecated.DataFrameModel",
+}
 PANDERA_PANDAS_DATAFRAME_FULLNAME = "pandera.typing.pandas.DataFrame"
 PANDERA_PANDAS_SERIES_FULLNAME = "pandera.typing.pandas.Series"
 PANDERA_PANDAS_INDEX_FULLNAME = "pandera.typing.pandas.Index"
+PANDERA_POLARS_SERIES_FULLNAME = "pandera.typing.polars.Series"
 PANDERA_MODIN_SERIES_FULLNAME = "pandera.typing.modin.Series"
 PANDERA_MODIN_INDEX_FULLNAME = "pandera.typing.modin.Index"
 PANDERA_DASK_SERIES_FULLNAME = "pandera.typing.dask.Series"
@@ -27,6 +47,7 @@ PANDAS_CONCAT = "pandas.core.reshape.concat.concat"
 FIELD_GENERICS_FULLNAMES = {
     PANDERA_PANDAS_SERIES_FULLNAME,
     PANDERA_PANDAS_INDEX_FULLNAME,
+    PANDERA_POLARS_SERIES_FULLNAME,
     PANDERA_MODIN_SERIES_FULLNAME,
     PANDERA_MODIN_INDEX_FULLNAME,
     PANDERA_DASK_SERIES_FULLNAME,
@@ -37,7 +58,6 @@ FIELD_GENERICS_FULLNAMES = {
 }
 
 
-# pylint: disable=unused-argument
 def plugin(version: str):
     """Mypy plugin entrypoint."""
     return PanderaPlugin
@@ -65,18 +85,16 @@ class PanderaPlugin(Plugin):
         self.plugin_config = PanderaPluginConfig(options)
         super().__init__(options)
 
-    def get_function_signature_hook(self, fullname: str):
-        """Adjust the function signatures of pandas functions."""
-        if fullname == PANDAS_CONCAT:
-            return self.pandas_concat_callback
-
     def get_base_class_hook(
         self, fullname: str
-    ) -> "Optional[Callable[[ClassDefContext], None]]":
+    ) -> "Callable[[ClassDefContext], None] | None":
+        if fullname in DATAFRAMEMODEL_FULLNAMES:
+            return self._pandera_model_class_maker_callback
+
         sym = self.lookup_fully_qualified(fullname)
         if sym and isinstance(sym.node, TypeInfo):  # pragma: no branch
             if any(
-                get_fullname(base) == DATAFRAMEMODEL_FULLNAME
+                get_fullname(base) in DATAFRAMEMODEL_FULLNAMES
                 for base in sym.node.mro
             ):
                 return self._pandera_model_class_maker_callback
@@ -88,29 +106,47 @@ class PanderaPlugin(Plugin):
         transformer = DataFrameModelTransformer(ctx, self.plugin_config)
         transformer.transform()
 
-    def pandas_concat_callback(
-        self, ctx: Union[FunctionSigContext, MethodSigContext]
-    ) -> CallableType:
-        """Adjusts the signature pandas.concat to allow generator inputs."""
-        iterable = self.lookup_fully_qualified("typing.Iterable")
-        if iterable is not None:
-            iterable_node = cast(TypeInfo, iterable.node)
-        else:
-            raise ValueError("typing.Iterable node not found")
+    def get_class_attribute_hook(
+        self, fullname: str
+    ) -> "Callable[[AttributeContext], Instance] | None":
+        if self._is_dataframe_model_field_attribute(fullname):
+            return self._dataframe_model_class_attr_callback
+        return None
 
-        union_type = cast(UnionType, ctx.default_signature.arg_types[0])
+    def get_attribute_hook(
+        self, fullname: str
+    ) -> "Callable[[AttributeContext], Instance] | None":
+        if self._is_dataframe_model_field_attribute(fullname):
+            return self._dataframe_model_class_attr_callback
+        return None
 
-        pandas_data_type = ctx.default_signature.ret_type
-        arg_types = [
-            UnionType(
-                [
-                    Instance(iterable_node, [pandas_data_type]),
-                    *union_type.items,
-                ]
-            ),
-            *ctx.default_signature.arg_types[1:],
-        ]
-        return ctx.default_signature.copy_modified(arg_types=arg_types)
+    def _is_dataframe_model_field_attribute(self, fullname: str) -> bool:
+        class_fullname, _, attr_name = fullname.rpartition(".")
+        if not class_fullname or not attr_name:
+            return False
+
+        sym = self.lookup_fully_qualified(class_fullname)
+        if not sym or not isinstance(sym.node, TypeInfo):
+            return False
+
+        class_info = sym.node
+        if not any(
+            get_fullname(base) in DATAFRAMEMODEL_FULLNAMES
+            for base in class_info.mro
+        ):
+            return False
+
+        if attr_name.startswith("_") or attr_name == "Config":
+            return False
+
+        attr_sym = class_info.names.get(attr_name)
+        return bool(attr_sym and isinstance(attr_sym.node, Var))
+
+    @staticmethod
+    def _dataframe_model_class_attr_callback(
+        ctx: AttributeContext,
+    ) -> Instance:
+        return ctx.api.named_generic_type("builtins.str", [])
 
 
 class DataFrameModelTransformer:
@@ -119,6 +155,26 @@ class DataFrameModelTransformer:
 
     def transform(self) -> None:
         self.erase_field_type_arg()
+        self.set_field_type_to_str()
+
+    def _get_field_assignments(self):
+        """Get DataFrameModel field assignment statements."""
+        for def_ in self.ctx.cls.defs.body:
+            if not isinstance(def_, AssignmentStmt):
+                continue
+            if len(def_.lvalues) != 1:
+                continue
+            field_name_expr = def_.lvalues[0]
+            if not isinstance(field_name_expr, NameExpr):
+                continue
+            field_name = field_name_expr.name
+            if field_name.startswith("_") or field_name == "Config":
+                continue
+            if def_.type is None:
+                continue
+            symbol_node = field_name_expr.node
+            var = symbol_node if isinstance(symbol_node, Var) else None
+            yield def_, var
 
     def erase_field_type_arg(self):
         """Erase type information of DataFrameModel fields.
@@ -132,21 +188,27 @@ class DataFrameModelTransformer:
         class Schema(BaseSchema):
             x: pa.typing.Series[str]  # mypy assignment error, cannot override types
         """
-        for def_ in self.ctx.cls.defs.body:
+        for def_, var in self._get_field_assignments():
+            type_ = def_.type
             if (
-                not hasattr(def_, "type")
-                or def_.type is None
                 # e.g. UnionType does not have module_name or name
-                or not hasattr(def_.type, "module_name")
-                or not hasattr(def_.type, "name")
+                not hasattr(type_, "module_name") or not hasattr(type_, "name")
             ):
                 continue
-            type_ = def_.type
-            if str(def_.type) in FIELD_GENERICS_FULLNAMES:
+            if str(type_) in FIELD_GENERICS_FULLNAMES:
                 type_.args = ()  # erase generic type arg
+                if var is not None and hasattr(var.type, "args"):
+                    var.type.args = ()
+
+    def set_field_type_to_str(self) -> None:
+        """Type DataFrameModel field class attributes as column names."""
+        str_type = self.ctx.api.named_type("builtins.str")
+        for def_, var in self._get_field_assignments():
+            def_.type = str_type
+            if var is not None:
+                var.type = str_type
 
 
-# pylint: disable=too-few-public-methods
 class PanderaPluginConfig:
     """Pandera mypy plugin config"""
 

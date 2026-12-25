@@ -12,9 +12,11 @@ Schemas
    :nosignatures:
 
    pandera.api.pandas.container.DataFrameSchema
+   pandera.api.geopandas.container.GeoDataFrameSchema
    pandera.api.pandas.array.SeriesSchema
    pandera.api.polars.container.DataFrameSchema
    pandera.api.pyspark.container.DataFrameSchema
+   pandera.api.dataframe.container.DataFrameSchema
 
 Schema Components
 -----------------
@@ -29,6 +31,7 @@ Schema Components
    pandera.api.pandas.components.MultiIndex
    pandera.api.polars.components.Column
    pandera.api.pyspark.components.Column
+   pandera.api.dataframe.components.ComponentSchema
 
 Checks
 ------
@@ -63,5 +66,14 @@ Configuration
    pandera.config.PanderaConfig
    pandera.config.ValidationDepth
    pandera.config.ValidationScope
+
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
    pandera.config.config_context
    pandera.config.get_config_context
+   pandera.config.get_config_global
+   pandera.config.reset_config_context
+   pandera.config.set_config
+   pandera.set_config

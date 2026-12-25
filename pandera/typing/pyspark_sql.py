@@ -9,7 +9,9 @@ try:
     import pyspark.sql as ps
 
     PYSPARK_SQL_INSTALLED = True
-except ImportError:  # pragma: no cover
+except (ImportError, AttributeError):  # pragma: no cover
+    # AttributeError can occur when pyspark is installed but incompatible
+    # with the current pandas version
     PYSPARK_SQL_INSTALLED = False
 
 if PYSPARK_SQL_INSTALLED:
@@ -45,14 +47,13 @@ if PYSPARK_SQL_INSTALLED:
     )
     from typing import TYPE_CHECKING, Generic
 
-    # pylint:disable=invalid-name
     if TYPE_CHECKING:
         T = TypeVar("T")  # pragma: no cover
     else:
         T = DataFrameModel
 
     if PYSPARK_SQL_INSTALLED:
-        # pylint: disable=too-few-public-methods,arguments-renamed
+
         class DataFrame(DataFrameBase, ps.DataFrame, Generic[T]):
             """
             Representation of dask.dataframe.DataFrame, only used for type

@@ -1,13 +1,14 @@
 """Polars types."""
 
-from typing import NamedTuple, Optional, Union
+from typing import NamedTuple, TypeVar, Union
 
 import polars as pl
+from polars.datatypes.classes import DataType, DataTypeClass
 
 
 class PolarsData(NamedTuple):
     lazyframe: pl.LazyFrame
-    key: Optional[str] = None
+    key: str = "*"
 
 
 class CheckResult(NamedTuple):
@@ -20,10 +21,11 @@ class CheckResult(NamedTuple):
 
 
 PolarsCheckObjects = Union[pl.LazyFrame, pl.DataFrame]
-
+PolarsFrame = TypeVar("PolarsFrame", pl.LazyFrame, pl.DataFrame)
 
 PolarsDtypeInputTypes = Union[
     str,
     type,
-    pl.datatypes.classes.DataTypeClass,
+    DataTypeClass,
+    DataType,
 ]

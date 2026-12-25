@@ -1,35 +1,28 @@
 """PySpark engine and data types."""
 
-# pylint:disable=too-many-ancestors,no-member
-
 # docstrings are inherited
-# pylint:disable=missing-class-docstring
 
 # pylint doesn't know about __init__ generated with dataclass
-# pylint:disable=unexpected-keyword-arg,no-value-for-parameter
 
 import dataclasses
 import inspect
 import re
 import sys
 import warnings
-from typing import Any, Iterable, Optional, Union
+from collections.abc import Iterable
+from typing import Any, Optional, Union
 
 import pyspark
 import pyspark.sql.types as pst
 from packaging import version
+from pyspark.sql import DataFrame
 
 from pandera import dtypes, errors
 from pandera.dtypes import immutable
 from pandera.engines import engine
-from pandera.engines.type_aliases import PysparkObject
+from pandera.engines.semantic import register_semantic_dtypes
 
-try:
-    import pyarrow  # pylint:disable=unused-import
-
-    PYARROW_INSTALLED = True
-except ImportError:  # pragma: no cover
-    PYARROW_INSTALLED = False
+PysparkObject = Union[DataFrame]
 
 
 DEFAULT_PYSPARK_PREC = pst.DecimalType().precision
@@ -47,14 +40,16 @@ class DataType(dtypes.DataType):
 
     def __init__(self, dtype: Any):
         super().__init__()
-        # Pyspark str(<DataType>) doesnot return equivalent string using the below code to convert the datatype to class
+        # Pyspark str(<DataType>) does not return equivalent string using the below code to convert the datatype to class
         try:
             if isinstance(dtype, str):
                 # To get the name of class from string with () at the end need to replace it
                 regex = r"(\(\))"
                 subst = ""
                 # You can manually specify the number of replacements by changing the 4th argument
-                dtype = re.sub(regex, subst, dtype, 0, re.MULTILINE)
+                dtype = re.sub(
+                    regex, subst, dtype, count=0, flags=re.MULTILINE
+                )
                 dtype = getattr(sys.modules["pyspark.sql.types"], dtype)()
         except AttributeError:  # pragma: no cover
             pass
@@ -67,7 +62,8 @@ class DataType(dtypes.DataType):
             f"'{dtype_cls}' support is not guaranteed.\n"
             + "Usage Tip: Consider writing a custom "
             + "pandera.dtypes.DataType or opening an issue at "
-            + "https://github.com/pandera-dev/pandera"
+            + "https://github.com/pandera-dev/pandera",
+            stacklevel=2,
         )
 
     def __post_init__(self):
@@ -77,7 +73,7 @@ class DataType(dtypes.DataType):
     def check(
         self,
         pandera_dtype: dtypes.DataType,
-        data_container: Optional[Any] = None,  # pylint:disable=unused-argument
+        data_container: Any | None = None,
     ) -> Union[bool, Iterable[bool]]:
         try:
             return self.type == pandera_dtype.type
@@ -92,13 +88,13 @@ class DataType(dtypes.DataType):
 
     def coerce(self, data_container: PysparkObject) -> PysparkObject:
         """Pure coerce without catching exceptions."""
-        coerced = data_container.astype(self.type)
+        coerced = data_container.astype(self.type)  # type: ignore[operator]
         return coerced
 
     def try_coerce(self, data_container: PysparkObject) -> PysparkObject:
         try:
             coerced = self.coerce(data_container)
-        except Exception as exc:  # pylint:disable=broad-except
+        except Exception as exc:
             if isinstance(exc, errors.ParserError):
                 raise
             type_alias = str(self)
@@ -111,7 +107,7 @@ class DataType(dtypes.DataType):
         return coerced
 
 
-class Engine(  # pylint:disable=too-few-public-methods
+class Engine(
     metaclass=engine.Engine,
     base_pandera_dtypes=(DataType),
 ):
@@ -126,9 +122,11 @@ class Engine(  # pylint:disable=too-few-public-methods
                 regex = r"(\(\d.*?\b\))"
                 subst = ""
                 # You can manually specify the number of replacements by changing the 4th argument
-                data_type = re.sub(regex, subst, data_type, 0, re.MULTILINE)
+                data_type = re.sub(
+                    regex, subst, data_type, count=0, flags=re.MULTILINE
+                )
             return engine.Engine.dtype(cls, data_type)
-        except TypeError:  # pylint:disable=try-except-raise # pragma: no cover
+        except TypeError:  # pragma: no cover
             raise
 
 
@@ -169,7 +167,15 @@ class Bool(DataType, dtypes.Bool):
 
 
 @Engine.register_dtype(
-    equivalents=[str, "str", "string", "StringType", "StringType()", pst.StringType(), pst.StringType],  # type: ignore
+    equivalents=[
+        str,
+        "str",
+        "string",
+        "StringType",
+        "StringType()",
+        pst.StringType(),
+        pst.StringType,
+    ],  # type: ignore
 )
 @immutable
 class String(DataType, dtypes.String):  # type: ignore
@@ -178,13 +184,24 @@ class String(DataType, dtypes.String):  # type: ignore
     type = pst.StringType()  # type: ignore
 
 
+# Semantic string types (``pandera.dtypes.Name``, ``ZipCode``, ...).
+globals().update(register_semantic_dtypes(Engine, String, __name__))
+
+
 ###############################################################################
 # integer
 ###############################################################################
 
 
 @Engine.register_dtype(
-    equivalents=[int, "int", "IntegerType", "IntegerType()", pst.IntegerType(), pst.IntegerType],  # type: ignore
+    equivalents=[
+        int,
+        "int",
+        "IntegerType",
+        "IntegerType()",
+        pst.IntegerType(),
+        pst.IntegerType,
+    ],  # type: ignore
 )
 @immutable
 class Int(DataType, dtypes.Int):  # type: ignore
@@ -199,7 +216,14 @@ class Int(DataType, dtypes.Int):  # type: ignore
 
 
 @Engine.register_dtype(
-    equivalents=[float, "float", "FloatType", "FloatType()", pst.FloatType(), pst.FloatType],  # type: ignore
+    equivalents=[
+        float,
+        "float",
+        "FloatType",
+        "FloatType()",
+        pst.FloatType(),
+        pst.FloatType,
+    ],  # type: ignore
 )
 @immutable
 class Float(DataType, dtypes.Float):  # type: ignore
@@ -214,7 +238,14 @@ class Float(DataType, dtypes.Float):  # type: ignore
 
 
 @Engine.register_dtype(
-    equivalents=["bigint", "long", "LongType", "LongType()", pst.LongType(), pst.LongType],  # type: ignore
+    equivalents=[
+        "bigint",
+        "long",
+        "LongType",
+        "LongType()",
+        pst.LongType(),
+        pst.LongType,
+    ],  # type: ignore
 )
 @immutable
 class BigInt(DataType, dtypes.Int64):  # type: ignore
@@ -229,7 +260,14 @@ class BigInt(DataType, dtypes.Int64):  # type: ignore
 
 
 @Engine.register_dtype(
-    equivalents=["smallint", "short", "ShortType", "ShortType()", pst.ShortType(), pst.ShortType],  # type: ignore
+    equivalents=[
+        "smallint",
+        "short",
+        "ShortType",
+        "ShortType()",
+        pst.ShortType(),
+        pst.ShortType,
+    ],  # type: ignore
 )
 @immutable
 class ShortInt(DataType, dtypes.Int16):  # type: ignore
@@ -244,7 +282,15 @@ class ShortInt(DataType, dtypes.Int16):  # type: ignore
 
 
 @Engine.register_dtype(
-    equivalents=[bytes, "tinyint", "bytes", "ByteType", "ByteType()", pst.ByteType(), pst.ByteType],  # type: ignore
+    equivalents=[
+        bytes,
+        "tinyint",
+        "bytes",
+        "ByteType",
+        "ByteType()",
+        pst.ByteType(),
+        pst.ByteType,
+    ],  # type: ignore
 )
 @immutable
 class ByteInt(DataType, dtypes.Int8):  # type: ignore
@@ -259,15 +305,23 @@ class ByteInt(DataType, dtypes.Int8):  # type: ignore
 
 
 @Engine.register_dtype(
-    equivalents=["decimal", "DecimalType", "DecimalType()", pst.DecimalType(), pst.DecimalType],  # type: ignore
+    equivalents=[
+        "decimal",
+        "DecimalType",
+        "DecimalType()",
+        pst.DecimalType(),
+        pst.DecimalType,
+    ],  # type: ignore
 )
 @immutable(init=True)
 class Decimal(DataType, dtypes.Decimal):  # type: ignore
     """Semantic representation of a :class:`pyspark.sql.types.DecimalType`."""
 
-    type: pst.DecimalType = dataclasses.field(default=pst.DecimalType, init=False)  # type: ignore[assignment]  # noqa
+    type: pst.DecimalType = dataclasses.field(
+        default=pst.DecimalType, init=False
+    )  # type: ignore[assignment]  # noqa
 
-    def __init__(  # pylint:disable=super-init-not-called
+    def __init__(
         self,
         precision: int = DEFAULT_PYSPARK_PREC,
         scale: int = DEFAULT_PYSPARK_SCALE,
@@ -288,14 +342,15 @@ class Decimal(DataType, dtypes.Decimal):  # type: ignore
     def check(
         self,
         pandera_dtype: dtypes.DataType,
-        data_container: Any = None,  # pylint: disable=unused-argument)
+        data_container: Any = None,
     ) -> Union[bool, Iterable[bool]]:
         try:
             pandera_dtype = Engine.dtype(pandera_dtype)
-            assert isinstance(
-                pandera_dtype, Decimal
-            ), "The return is expected to be of Decimal class"
         except TypeError:  # pragma: no cover
+            return False
+        # A non-decimal dtype (e.g. StringType) is a mismatch, not a
+        # conversion failure.
+        if not isinstance(pandera_dtype, Decimal):
             return False
 
         # attempts to compare pyspark native type if possible
@@ -318,7 +373,13 @@ class Decimal(DataType, dtypes.Decimal):  # type: ignore
 
 
 @Engine.register_dtype(
-    equivalents=["double", "DoubleType", "DoubleType()", pst.DoubleType(), pst.DoubleType],  # type: ignore
+    equivalents=[
+        "double",
+        "DoubleType",
+        "DoubleType()",
+        pst.DoubleType(),
+        pst.DoubleType,
+    ],  # type: ignore
 )
 @immutable
 class Double(DataType, dtypes.Float):  # type: ignore
@@ -333,7 +394,13 @@ class Double(DataType, dtypes.Float):  # type: ignore
 
 
 @Engine.register_dtype(
-    equivalents=["date", "DateType", "DateType()", pst.DateType(), pst.DateType],  # type: ignore
+    equivalents=[
+        "date",
+        "DateType",
+        "DateType()",
+        pst.DateType(),
+        pst.DateType,
+    ],  # type: ignore
 )
 @immutable
 class Date(DataType, dtypes.Date):  # type: ignore
@@ -347,11 +414,23 @@ class Date(DataType, dtypes.Date):  # type: ignore
 ###############################################################################
 
 # Default timestamp equivalents
-equivalents = ["datetime", "timestamp", "TimestampType", "TimestampType()", pst.TimestampType(), pst.TimestampType]  # type: ignore
+equivalents = [
+    "datetime",
+    "timestamp",
+    "TimestampType",
+    "TimestampType()",
+    pst.TimestampType(),
+    pst.TimestampType,
+]  # type: ignore
 
 # Include new Spark 3.4 TimestampNTZType as equivalents
 if CURRENT_PYSPARK_VERSION >= version.parse("3.4"):
-    equivalents += ["TimestampNTZType", "TimestampNTZType()", pst.TimestampNTZType, pst.TimestampNTZType()]  # type: ignore
+    equivalents += [
+        "TimestampNTZType",
+        "TimestampNTZType()",
+        pst.TimestampNTZType,
+        pst.TimestampNTZType(),
+    ]  # type: ignore
 
 
 @Engine.register_dtype(equivalents=equivalents)  # type: ignore
@@ -368,7 +447,13 @@ class Timestamp(DataType, dtypes.Timestamp):  # type: ignore
 
 
 @Engine.register_dtype(
-    equivalents=["binary", "BinaryType", "BinaryType()", pst.BinaryType(), pst.BinaryType],  # type: ignore
+    equivalents=[
+        "binary",
+        "BinaryType",
+        "BinaryType()",
+        pst.BinaryType(),
+        pst.BinaryType,
+    ],  # type: ignore
 )
 @immutable
 class Binary(DataType, dtypes.Binary):  # type: ignore
@@ -389,7 +474,7 @@ class ArrayType(DataType):
 
     type: pst.ArrayType = dataclasses.field(default=pst.ArrayType, init=False)
 
-    def __init__(  # pylint:disable=super-init-not-called
+    def __init__(
         self,
         elementType: Any = pst.StringType(),
         containsNull: bool = True,
@@ -408,12 +493,15 @@ class ArrayType(DataType):
     def from_parametrized_dtype(cls, ps_dtype: pst.ArrayType):
         """Convert a :class:`pyspark.sql.types.ArrayType` to
         a Pandera :class:`pandera.engines.pyspark_engine.ArrayType`."""
-        return cls(elementType=ps_dtype.elementType, containsNull=ps_dtype.containsNull)  # type: ignore
+        return cls(
+            elementType=ps_dtype.elementType,
+            containsNull=ps_dtype.containsNull,
+        )  # type: ignore
 
     def check(
         self,
         pandera_dtype: dtypes.DataType,
-        data_container: Any = None,  # pylint:disable=unused-argument
+        data_container: Any = None,
     ) -> Union[bool, Iterable[bool]]:
         try:
             pandera_dtype = Engine.dtype(pandera_dtype)
@@ -445,7 +533,7 @@ class MapType(DataType):
 
     type: pst.MapType = dataclasses.field(default=pst.MapType, init=False)
 
-    def __init__(  # pylint:disable=super-init-not-called
+    def __init__(
         self,
         keyType: Any = pst.StringType(),
         valueType: Any = pst.StringType(),
@@ -475,7 +563,7 @@ class MapType(DataType):
     def check(
         self,
         pandera_dtype: dtypes.DataType,
-        data_container: Any = None,  # pylint:disable=unused-argument
+        data_container: Any = None,
     ) -> Union[bool, Iterable[bool]]:
         try:
             pandera_dtype = Engine.dtype(pandera_dtype)

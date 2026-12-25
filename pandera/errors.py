@@ -3,7 +3,7 @@
 import json
 import warnings
 from enum import Enum
-from typing import Any, Dict, List, NamedTuple, Union
+from typing import Any, NamedTuple, Union
 
 
 class BackendNotFoundError(Exception):
@@ -19,7 +19,7 @@ class ReducedPickleExceptionBase(Exception):
     string via `TO_STRING_KEYS`.
     """
 
-    TO_STRING_KEYS: List[str] = []
+    TO_STRING_KEYS: list[str] = []
 
     def __reduce__(self):
         """Exception.__reduce__ is incompatible. Override with custom layout.
@@ -53,7 +53,7 @@ class ReducedPickleExceptionBase(Exception):
 
     def __setstate__(self, state):
         """Show warning during unpickling."""
-        warnings.warn(self._unpickle_warning())
+        warnings.warn(self._unpickle_warning(), stacklevel=2)
         return super().__setstate__(state)
 
 
@@ -68,12 +68,41 @@ class ParserError(ReducedPickleExceptionBase):
         self.parser_output = parser_output
 
 
+class ParserSourceError(ParserError):
+    """Raised when a parser's declared source columns are unavailable.
+
+    Without a declared source, a parser that reads a column which is not there
+    fails with a bare ``KeyError`` carrying no schema context and no indication
+    of which parser failed.
+    """
+
+    def __init__(self, message, failure_cases=None, parser_output=None):
+        super().__init__(message, failure_cases, parser_output)
+
+
+class ParserTargetError(ParserError):
+    """Raised when a parser does not produce the columns it declared."""
+
+    def __init__(self, message, failure_cases=None, parser_output=None):
+        super().__init__(message, failure_cases, parser_output)
+
+
 class SchemaInitError(Exception):
     """Raised when schema initialization fails."""
 
 
 class SchemaDefinitionError(Exception):
     """Raised when schema definition is invalid on object validation."""
+
+
+class SynthesisBackendNotFoundError(Exception):
+    """Raised when a requested data-synthesis backend is unknown.
+
+    Raised at ``strategy()`` / ``example()`` time when the ``synthesis_backend``
+    name is neither a registered backend nor resolvable to an installed
+    ``pandera.synthesis_backends`` entry point. The message hints at how to
+    register or install the backend.
+    """
 
 
 class SchemaError(ReducedPickleExceptionBase):
@@ -88,6 +117,7 @@ class SchemaError(ReducedPickleExceptionBase):
         "parser",
         "parser_output",
         "reason_code",
+        "column_name",
     ]
 
     def __init__(
@@ -103,6 +133,7 @@ class SchemaError(ReducedPickleExceptionBase):
         parser_index=None,
         parser_output=None,
         reason_code=None,
+        column_name=None,
     ):
         super().__init__(message)
         self.schema = schema
@@ -115,6 +146,7 @@ class SchemaError(ReducedPickleExceptionBase):
         self.parser_index = parser_index
         self.parser_output = parser_output
         self.reason_code = reason_code
+        self.column_name = column_name
 
 
 class SchemaWarning(UserWarning):
@@ -129,8 +161,8 @@ class FailureCaseMetadata(NamedTuple):
     """Consolidated failure cases, summary message, and error counts."""
 
     failure_cases: Any
-    message: Dict[str, Any]
-    error_counts: Dict[str, int]
+    message: dict[str, Any]
+    error_counts: dict[str, int]
 
 
 class SchemaErrorReason(Enum):
@@ -171,16 +203,17 @@ class SchemaErrors(ReducedPickleExceptionBase):
     def __init__(
         self,
         schema,
-        schema_errors: Union[List[SchemaError]],
+        schema_errors: list[SchemaError],
         data: Any,
     ):
         self.schema = schema
         self.schema_errors = schema_errors
         self.data = data
 
-        failure_cases_metadata = schema.get_backend(
-            data
-        ).failure_cases_metadata(schema.name, schema_errors)
+        backend = schema.get_backend(data)
+        failure_cases_metadata = backend.failure_cases_metadata(
+            schema.name, schema_errors
+        )
         self.error_counts = failure_cases_metadata.error_counts
         self.failure_cases = failure_cases_metadata.failure_cases
         self.message = failure_cases_metadata.message

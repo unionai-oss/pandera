@@ -1,9 +1,9 @@
 """Common class for dataframe component specification."""
 
 import copy
-from typing import Any, Generic, List, Optional, TypeVar, cast
+from typing import Any, Generic, Optional, TypeVar, cast
 
-from pandera.api.base.schema import BaseSchema, inferred_schema_guard
+from pandera.api.base.schema import BaseSchema
 from pandera.api.base.types import CheckList, ParserList
 from pandera.api.checks import Check
 from pandera.api.hypotheses import Hypothesis
@@ -21,22 +21,22 @@ TDataObject = TypeVar("TDataObject")
 
 
 class ComponentSchema(Generic[TDataObject], BaseSchema):
-    """Base array validator object."""
+    """Base class for data container component, e.g. columns."""
 
     def __init__(
         self,
-        dtype: Optional[Any] = None,
-        checks: Optional[CheckList] = None,
-        parsers: Optional[ParserList] = None,
+        dtype: Any | None = None,
+        checks: CheckList | None = None,
+        parsers: ParserList | None = None,
         nullable: bool = False,
         unique: bool = False,
         report_duplicates: UniqueSettings = "all",
         coerce: bool = False,
         name: Any = None,
-        title: Optional[str] = None,
-        description: Optional[str] = None,
-        default: Optional[Any] = None,
-        metadata: Optional[dict] = None,
+        title: str | None = None,
+        description: str | None = None,
+        default: Any | None = None,
+        metadata: dict | None = None,
         drop_invalid_rows: bool = False,
     ) -> None:
         """Initialize array schema.
@@ -52,8 +52,8 @@ class ComponentSchema(Generic[TDataObject], BaseSchema):
         :param unique: Whether or not column can contain duplicate
             values.
         :param report_duplicates: how to report unique errors
-            - `exclude_first`: report all duplicates except first occurence
-            - `exclude_last`: report all duplicates except last occurence
+            - `exclude_first`: report all duplicates except first occurrence
+            - `exclude_last`: report all duplicates except last occurrence
             - `all`: (default) report all duplicates
         :param coerce: If True, when schema.validate is called the column will
             be coerced into the specified dtype. This has no effect on columns
@@ -97,23 +97,9 @@ class ComponentSchema(Generic[TDataObject], BaseSchema):
         self.description = description
         self.default = default
 
-        # this attribute is not meant to be accessed by users and is explicitly
-        # set to True in the case that a schema is created by infer_schema.
-        self._IS_INFERRED = False
-
         self._validate_attributes()
 
-    def _validate_attributes(self):
-        ...
-
-    # the _is_inferred getter and setter methods are not public
-    @property
-    def _is_inferred(self):
-        return self._IS_INFERRED
-
-    @_is_inferred.setter
-    def _is_inferred(self, value: bool):
-        self._IS_INFERRED = value
+    def _validate_attributes(self): ...
 
     @property
     def _allow_groupby(self):
@@ -134,14 +120,13 @@ class ComponentSchema(Generic[TDataObject], BaseSchema):
     def validate(
         self,
         check_obj,
-        head: Optional[int] = None,
-        tail: Optional[int] = None,
-        sample: Optional[int] = None,
-        random_state: Optional[int] = None,
+        head: int | None = None,
+        tail: int | None = None,
+        sample: int | None = None,
+        random_state: int | None = None,
         lazy: bool = False,
         inplace: bool = False,
     ):
-        # pylint: disable=too-many-locals,too-many-branches,too-many-statements
         """Validate a series or specific column in dataframe.
 
         :check_obj: data object to validate.
@@ -174,10 +159,10 @@ class ComponentSchema(Generic[TDataObject], BaseSchema):
     def __call__(
         self,
         check_obj: TDataObject,
-        head: Optional[int] = None,
-        tail: Optional[int] = None,
-        sample: Optional[int] = None,
-        random_state: Optional[int] = None,
+        head: int | None = None,
+        tail: int | None = None,
+        sample: int | None = None,
+        random_state: int | None = None,
         lazy: bool = False,
         inplace: bool = False,
     ) -> TDataObject:
@@ -219,14 +204,13 @@ class ComponentSchema(Generic[TDataObject], BaseSchema):
     # Schema Transforms Methods #
     #############################
 
-    @inferred_schema_guard
-    def update_checks(self, checks: List[Check]):
+    def update_checks(self, checks: CheckList):
         """Create a new SeriesSchema with a new set of Checks
 
         :param checks: checks to set on the new schema
         :returns: a new SeriesSchema with a new set of checks
         """
-        schema_copy = cast(ComponentSchema, copy.deepcopy(self))
+        schema_copy = cast(ComponentSchema, copy.copy(self))
         schema_copy.checks = checks
         return schema_copy
 
