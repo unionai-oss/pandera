@@ -1,7 +1,8 @@
 """Core pandas schema component specifications."""
 
 import warnings
-from typing import Any, Dict, Iterable, List, Optional, Tuple, Union, cast
+from collections.abc import Iterable
+from typing import Any, Optional, Union, cast
 
 import pandas as pd
 
@@ -10,8 +11,11 @@ from pandera.api.base.types import CheckList, ParserList
 from pandera.api.pandas.array import ArraySchema
 from pandera.api.pandas.container import DataFrameSchema
 from pandera.api.pandas.types import PandasDtypeInputTypes
+from pandera.api.parsers import ParseContext, Parser
+from pandera.constants import ON_MISSING_ACTIONS
 from pandera.dtypes import UniqueSettings
 from pandera.import_utils import strategy_import_error
+from pandera.utils import is_regex
 
 
 class Column(ArraySchema[pd.DataFrame]):
@@ -19,21 +23,22 @@ class Column(ArraySchema[pd.DataFrame]):
 
     def __init__(
         self,
-        dtype: PandasDtypeInputTypes = None,
-        checks: Optional[CheckList] = None,
-        parsers: Optional[ParserList] = None,
+        dtype: PandasDtypeInputTypes | None = None,
+        checks: CheckList | None = None,
+        parsers: ParserList | None = None,
         nullable: bool = False,
         unique: bool = False,
         report_duplicates: UniqueSettings = "all",
         coerce: bool = False,
         required: bool = True,
-        name: Union[str, Tuple[str, ...], None] = None,
+        name: Union[str, tuple[str, ...], None] = None,
         regex: bool = False,
-        title: Optional[str] = None,
-        description: Optional[str] = None,
-        default: Optional[Any] = None,
-        metadata: Optional[dict] = None,
+        title: str | None = None,
+        description: str | None = None,
+        default: Any | None = None,
+        metadata: dict | None = None,
         drop_invalid_rows: bool = False,
+        on_missing: str | None = None,
     ) -> None:
         """Create column validator object.
 
@@ -46,8 +51,8 @@ class Column(ArraySchema[pd.DataFrame]):
         :param nullable: Whether or not column can contain null values.
         :param unique: whether column values should be unique
         :param report_duplicates: how to report unique errors
-            - `exclude_first`: report all duplicates except first occurence
-            - `exclude_last`: report all duplicates except last occurence
+            - `exclude_first`: report all duplicates except first occurrence
+            - `exclude_last`: report all duplicates except last occurrence
             - `all`: (default) report all duplicates
         :param coerce: If True, when schema.validate is called the column will
             be coerced into the specified dtype. This has no effect on columns
@@ -61,13 +66,20 @@ class Column(ArraySchema[pd.DataFrame]):
         :param default: The default value for missing values in the column.
         :param metadata: An optional key value data.
         :param drop_invalid_rows: if True, drop invalid rows on validation.
+        :param on_missing: action to take when this column is optional
+            (``required=False``) and absent from the dataframe. By default
+            (``None``) a missing optional column passes silently. If
+            ``"warn"``, a :class:`~pandera.errors.SchemaWarning` is emitted
+            when the column is missing. This overrides the schema-level
+            ``on_missing_columns`` option for this column. It has no effect on
+            required columns, whose absence is always an error.
 
         :raises SchemaInitError: if impossible to build schema from parameters
 
         :example:
 
         >>> import pandas as pd
-        >>> import pandera as pa
+        >>> import pandera.pandas as pa
         >>>
         >>>
         >>> schema = pa.DataFrameSchema({
@@ -105,9 +117,15 @@ class Column(ArraySchema[pd.DataFrame]):
             raise ValueError(
                 "You cannot specify a non-string name when setting regex=True"
             )
+        if on_missing not in (None, *ON_MISSING_ACTIONS):
+            raise errors.SchemaInitError(
+                "on_missing must be one of "
+                f"{(None, *ON_MISSING_ACTIONS)}, got {on_missing!r}."
+            )
         self.required = required
         self.name = name
         self.regex = regex
+        self.on_missing = on_missing
 
     @property
     def _allow_groupby(self) -> bool:
@@ -115,7 +133,24 @@ class Column(ArraySchema[pd.DataFrame]):
         return True
 
     @property
-    def properties(self) -> Dict[str, Any]:
+    def selector(self):
+        """Column selector used by the Narwhals validation backend.
+
+        Mirrors the ``selector`` property on the polars/ibis/pyspark
+        ``Column`` components: returns a regex pattern when ``regex=True``
+        and the plain column name otherwise. Non-string names (e.g. tuples
+        for MultiIndex columns) are returned as-is.
+        """
+        if (
+            isinstance(self.name, str)
+            and not is_regex(self.name)
+            and self.regex
+        ):
+            return f"^{self.name}$"
+        return self.name
+
+    @property
+    def properties(self) -> dict[str, Any]:
         """Get column properties."""
         return {
             "dtype": self.dtype,
@@ -132,13 +167,14 @@ class Column(ArraySchema[pd.DataFrame]):
             "description": self.description,
             "default": self.default,
             "metadata": self.metadata,
+            "drop_invalid_rows": self.drop_invalid_rows,
+            "on_missing": self.on_missing,
         }
 
     def set_name(self, name: str):
         """Used to set or modify the name of a column object.
 
         :param str name: the name of the column object
-
         """
         self.name = name
         return self
@@ -146,10 +182,11 @@ class Column(ArraySchema[pd.DataFrame]):
     def get_regex_columns(self, check_obj) -> Iterable:
         """Get matching column names based on regex column name pattern.
 
-        :param columns: columns to regex pattern match
-        :returns: matchin columns
+        :param check_obj: dataframe whose column names are matched against
+            the regex pattern
+        :returns: matching columns
         """
-        # pylint: disable=import-outside-toplevel
+
         from pandera.backends.pandas.components import ColumnBackend
 
         return cast(
@@ -182,24 +219,32 @@ class Column(ArraySchema[pd.DataFrame]):
         return super().strategy(size=size).map(lambda x: x.to_frame())
 
     @strategy_import_error
-    def strategy_component(self):
+    def strategy_component(
+        self, *, synthesis_backend: str | None = None, seed: int | None = None
+    ):
         """Generate column data object for use by DataFrame strategy."""
-        import pandera.strategies as st
+        import pandera.strategies.pandas_strategies as st
 
         return st.column_strategy(
-            self.dtype,
+            self.dtype,  # type: ignore[arg-type]
             checks=self.checks,
             unique=self.unique,
             name=self.name,
+            synthesis_backend=synthesis_backend,
+            seed=seed,
         )
 
-    def example(self, size=None) -> pd.DataFrame:
+    def example(
+        self,
+        size=None,
+        n_regex_columns: int = 1,  # pylint: disable=unused-argument
+    ) -> pd.DataFrame:
         """Generate an example of a particular size.
 
         :param size: number of elements in the generated Index.
         :returns: pandas DataFrame object.
         """
-        # pylint: disable=import-outside-toplevel,cyclic-import,import-error
+
         import hypothesis
 
         with warnings.catch_warnings():
@@ -237,13 +282,20 @@ class Index(ArraySchema[pd.Index]):
     ###########################
 
     @strategy_import_error
-    def strategy(self, *, size: Optional[int] = None):
+    def strategy(
+        self,
+        *,
+        size: int | None = None,
+        n_regex_columns: int = 1,  # pylint: disable=unused-argument
+        synthesis_backend: str | None = None,
+        seed: int | None = None,
+    ):
         """Create a ``hypothesis`` strategy for generating an Index.
 
         :param size: number of elements to generate.
         :returns: index strategy.
         """
-        import pandera.strategies as st
+        import pandera.strategies.pandas_strategies as st
 
         return st.index_strategy(
             self.dtype,  # type: ignore
@@ -252,27 +304,37 @@ class Index(ArraySchema[pd.Index]):
             unique=self.unique,
             name=self.name,
             size=size,
+            synthesis_backend=synthesis_backend,
+            seed=seed,
         )
 
     @strategy_import_error
-    def strategy_component(self):
+    def strategy_component(
+        self, *, synthesis_backend: str | None = None, seed: int | None = None
+    ):
         """Generate column data object for use by MultiIndex strategy."""
-        import pandera.strategies as st
+        import pandera.strategies.pandas_strategies as st
 
         return st.column_strategy(
-            self.dtype,
+            self.dtype,  # type: ignore[arg-type]
             checks=self.checks,
             unique=self.unique,
             name=self.name,
+            synthesis_backend=synthesis_backend,
+            seed=seed,
         )
 
-    def example(self, size: Optional[int] = None) -> pd.Index:
+    def example(
+        self,
+        size: int | None = None,
+        n_regex_columns: int = 1,  # pylint: disable=unused-argument
+    ) -> pd.Index:
         """Generate an example of a particular size.
 
         :param size: number of elements in the generated Index.
         :returns: pandas Index object.
         """
-        # pylint: disable=import-outside-toplevel,cyclic-import,import-error
+
         import hypothesis
 
         with warnings.catch_warnings():
@@ -292,12 +354,12 @@ class MultiIndex(DataFrameSchema):
 
     def __init__(
         self,
-        indexes: List[Index],
+        indexes: list[Index],
         coerce: bool = False,
         strict: bool = False,
-        name: Optional[str] = None,
+        name: str | None = None,
         ordered: bool = True,
-        unique: Optional[Union[str, List[str]]] = None,
+        unique: Union[str, list[str]] | None = None,
     ) -> None:
         """Create MultiIndex validator.
 
@@ -314,7 +376,7 @@ class MultiIndex(DataFrameSchema):
         :example:
 
         >>> import pandas as pd
-        >>> import pandera as pa
+        >>> import pandera.pandas as pa
         >>>
         >>>
         >>> schema = pa.DataFrameSchema(
@@ -382,6 +444,11 @@ class MultiIndex(DataFrameSchema):
         return [index.name for index in self.indexes]
 
     @property
+    def named_indexes(self) -> dict[str, Any]:
+        """Get named indexes."""
+        return {index.name: index for index in self.indexes}
+
+    @property
     def coerce(self):
         """Whether or not to coerce data types."""
         return self._coerce or any(index.coerce for index in self.indexes)
@@ -430,17 +497,27 @@ class MultiIndex(DataFrameSchema):
     @strategy_import_error
     # NOTE: remove these ignore statements as part of
     # https://github.com/pandera-dev/pandera/issues/403
-    # pylint: disable=arguments-differ
-    def strategy(self, *, size=None):  # type: ignore
-        import pandera.strategies as st
 
-        return st.multiindex_strategy(indexes=self.indexes, size=size)
+    def strategy(self, *, size=None, synthesis_backend=None, seed=None):  # type: ignore
+        import pandera.strategies.pandas_strategies as st
+
+        return st.multiindex_strategy(
+            indexes=self.indexes,
+            size=size,
+            synthesis_backend=synthesis_backend,
+            seed=seed,
+        )
 
     # NOTE: remove these ignore statements as part of
     # https://github.com/pandera-dev/pandera/issues/403
-    # pylint: disable=arguments-differ
-    def example(self, size=None) -> pd.MultiIndex:  # type: ignore
-        # pylint: disable=import-outside-toplevel,cyclic-import,import-error
+
+    def example(
+        self,
+        size=None,
+        n_regex_columns: int = 1,  # pylint: disable=unused-argument
+        synthesis_backend=None,
+        seed=None,
+    ) -> pd.MultiIndex:  # type: ignore
         import hypothesis
 
         with warnings.catch_warnings():
@@ -448,9 +525,116 @@ class MultiIndex(DataFrameSchema):
                 "ignore",
                 category=hypothesis.errors.NonInteractiveExampleWarning,
             )
-            return self.strategy(size=size).example()
+            return self.strategy(
+                size=size,
+                synthesis_backend=synthesis_backend,
+                seed=seed,
+            ).example()
 
 
-def is_valid_multiindex_key(x: Tuple[Any, ...]) -> bool:
+class ParsedColumn(Column):
+    """A column that declares how it is derived from other columns.
+
+    ``ParsedColumn`` is an ordinary :class:`Column` -- dtype, checks,
+    nullability and coercion all behave the same -- that additionally carries
+    the provenance of its values, so the schema states that ``n_words`` comes
+    from ``body`` instead of leaving it to a closure in a schema-level
+    ``parsers`` list:
+
+    >>> import pandas as pd
+    >>> import pandera.pandas as pa
+    >>>
+    >>> schema = pa.DataFrameSchema({
+    ...     "body": pa.Column(str),
+    ...     "n_words": pa.ParsedColumn(
+    ...         int,
+    ...         source="body",
+    ...         parser=lambda s: s.str.split().str.len(),
+    ...     ),
+    ... })
+    >>> schema.validate(pd.DataFrame({"body": ["a b c"]}))
+        body  n_words
+    0  a b c        3
+    """
+
+    def __init__(
+        self,
+        dtype: PandasDtypeInputTypes = None,
+        *,
+        parser: Any,
+        source: Union[str, Iterable[str], None] = None,
+        on_error: str = "raise",
+        **column_kwargs: Any,
+    ) -> None:
+        """Create a derived column.
+
+        :param parser: a callable producing this column's values, or an object
+            implementing the :class:`~pandera.api.parsers.ColumnParser`
+            protocol. A callable receives the source column as a ``Series``
+            when a single source is declared, and the selected source columns
+            as a ``DataFrame`` otherwise.
+        :param source: the column(s) this column is derived from. Defaults to
+            the schema's ``parser_source``.
+        :param on_error: what to do when the parser fails.
+        :param column_kwargs: everything :class:`Column` accepts.
+        """
+        if parser is None:
+            raise errors.SchemaInitError(
+                "ParsedColumn requires a `parser`. Use a plain Column for a "
+                "column the caller supplies."
+            )
+        super().__init__(dtype, **column_kwargs)
+        self.parser = parser
+        self.source = (
+            (source,)
+            if isinstance(source, str)
+            else None
+            if source is None
+            else tuple(source)
+        )
+        self.on_error = on_error
+
+    def build_parse_context(self, name: str, schema: Any) -> ParseContext:
+        """Describe this column to its parser."""
+        source = self.source
+        if source is None:
+            default = getattr(schema, "parser_source", None)
+            if default is not None:
+                source = (
+                    (default,) if isinstance(default, str) else tuple(default)
+                )
+        if source is not None:
+            declared = set(getattr(schema, "columns", {}))
+            unknown = [col for col in source if col not in declared]
+            if unknown:
+                raise errors.SchemaInitError(
+                    f"column '{name}' is derived from {unknown}, which "
+                    f"{'is' if len(unknown) == 1 else 'are'} not declared in "
+                    f"the schema. Declared columns: {sorted(declared)}"
+                )
+        return ParseContext(
+            target=name,
+            dtype=self.dtype,
+            description=self.description,
+            nullable=self.nullable,
+            checks=tuple(self.checks or ()),
+            source=source,
+            schema=schema,
+            on_error=self.on_error,
+        )
+
+    def compile_parser(self, ctx: ParseContext) -> Parser:
+        """Compile this column's plain-callable parser."""
+        return Parser(
+            self.parser,
+            source=list(ctx.source) if ctx.source else None,
+            target=ctx.target,
+            name=getattr(
+                self.parser, "__name__", f"parsed_column[{ctx.target}]"
+            ),
+        )
+
+
+def is_valid_multiindex_key(x: tuple[Any, ...]) -> bool:
     """Check that a multi-index tuple key has all string elements"""
     return isinstance(x, tuple) and all(isinstance(i, str) for i in x)

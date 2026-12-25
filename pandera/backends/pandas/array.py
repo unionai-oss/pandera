@@ -1,17 +1,19 @@
 """Pandera array backends."""
 
-from typing import List, Optional, cast
+from typing import Optional, cast
 
 import pandas as pd
-from multimethod import DispatchError
 
-from pandera.api.base.error_handler import ErrorHandler
+from pandera.api.base.error_handler import ErrorHandler, get_error_category
 from pandera.api.pandas.types import is_field
 from pandera.backends.base import CoreCheckResult, CoreParserResult
-from pandera.backends.pandas.base import PandasSchemaBackend
+from pandera.backends.pandas.base import (
+    PandasSchemaBackend,
+    _parsed_column_values,
+)
 from pandera.backends.pandas.error_formatters import (
+    describe_dtype_mismatch,
     reshape_failure_cases,
-    scalar_failure_case,
 )
 from pandera.backends.utils import convert_uniquesettings
 from pandera.config import ValidationScope
@@ -29,6 +31,66 @@ from pandera.validation_depth import validate_scope, validation_type
 class ArraySchemaBackend(PandasSchemaBackend):
     """Backend for pandas arrays."""
 
+    @staticmethod
+    def _is_default_type_compatible(default_value, schema_dtype):
+        """Check if the default value type is compatible with schema dtype.
+
+        Returns True if the default value's type matches what the schema
+        dtype expects (e.g., bool default for bool dtype).
+        """
+        if schema_dtype is None:
+            return False
+
+        # Map of schema dtype to compatible Python/numpy types
+        dtype_str = str(schema_dtype).lower()
+
+        if "bool" in dtype_str:
+            return isinstance(default_value, bool)
+        elif "int" in dtype_str:
+            # int but not bool (bool is subclass of int in Python)
+            return isinstance(default_value, int) and not isinstance(
+                default_value, bool
+            )
+        elif "float" in dtype_str:
+            return isinstance(default_value, (int, float)) and not isinstance(
+                default_value, bool
+            )
+        elif "str" in dtype_str or dtype_str == "object":
+            return isinstance(default_value, str)
+        else:
+            # For other types, don't try automatic conversion
+            return False
+
+    @staticmethod
+    def _try_convert_dtype_after_fillna(series, schema_dtype, default_value):
+        """Try to convert dtype after fillna for pandas >= 3.0 compatibility.
+
+        In pandas >= 3.0, fillna doesn't automatically coerce the dtype
+        when filling an all-null column. This function attempts to convert
+        to the schema's dtype only if the default value type is compatible.
+        """
+        if (
+            schema_dtype is None
+            or not (
+                pd.api.types.is_object_dtype(series.dtype)
+                or pd.api.types.is_string_dtype(series.dtype)
+            )
+            or series.isna().any()
+        ):
+            return series
+
+        # Only convert if the default value type is compatible
+        if not ArraySchemaBackend._is_default_type_compatible(
+            default_value, schema_dtype
+        ):
+            return series
+
+        try:
+            target_dtype = Engine.dtype(schema_dtype).type
+            return series.astype(target_dtype)
+        except (ValueError, TypeError):
+            return series  # Conversion failed - keep original
+
     def preprocess(self, check_obj, inplace: bool = False):
         return check_obj if inplace else check_obj.copy()
 
@@ -37,14 +99,13 @@ class ArraySchemaBackend(PandasSchemaBackend):
         check_obj,
         schema,
         *,
-        head: Optional[int] = None,
-        tail: Optional[int] = None,
-        sample: Optional[int] = None,
-        random_state: Optional[int] = None,
+        head: int | None = None,
+        tail: int | None = None,
+        sample: int | None = None,
+        random_state: int | None = None,
         lazy: bool = False,
         inplace: bool = False,
     ):
-        # pylint: disable=too-many-locals
         error_handler = ErrorHandler(lazy)
         check_obj = self.preprocess(check_obj, inplace)
 
@@ -57,6 +118,9 @@ class ArraySchemaBackend(PandasSchemaBackend):
         if hasattr(schema, "default") and schema.default is not None:
             check_obj = self.set_default(check_obj, schema)
 
+        # run custom parsers
+        check_obj = self.run_parsers(schema, check_obj)
+
         try:
             if is_field(check_obj) and schema.coerce:
                 check_obj = self.coerce_dtype(check_obj, schema=schema)
@@ -66,16 +130,10 @@ class ArraySchemaBackend(PandasSchemaBackend):
                 )
         except SchemaError as exc:
             error_handler.collect_error(
-                validation_type(exc.reason_code),
+                get_error_category(exc.reason_code),
                 exc.reason_code,
                 exc,
             )
-
-        # run custom parsers
-        check_obj = self.run_parsers(
-            schema,
-            check_obj,
-        )
 
         # run the core checks
         error_handler = self.run_checks_and_handle_errors(
@@ -89,7 +147,9 @@ class ArraySchemaBackend(PandasSchemaBackend):
         )
 
         if lazy and error_handler.collected_errors:
-            if getattr(schema, "drop_invalid_rows", False):
+            if getattr(
+                schema, "drop_invalid_rows", False
+            ) and not self.has_errors_without_failure_cases(error_handler):
                 check_obj = self.drop_invalid_rows(check_obj, error_handler)
             else:
                 raise SchemaErrors(
@@ -104,7 +164,7 @@ class ArraySchemaBackend(PandasSchemaBackend):
         self, error_handler, schema, check_obj, **subsample_kwargs
     ):
         """Run checks on schema"""
-        # pylint: disable=too-many-locals
+
         field_obj_subsample = self.subsample(
             check_obj if is_field(check_obj) else check_obj[schema.name],
             **subsample_kwargs,
@@ -120,11 +180,11 @@ class ArraySchemaBackend(PandasSchemaBackend):
             (self.run_checks, (check_obj_subsample, schema)),
         ]
 
-        for core_check, args in core_checks:
-            results = core_check(*args)
+        for check, args in core_checks:
+            results = check(*args)
             if isinstance(results, CoreCheckResult):
                 results = [results]
-            results = cast(List[CoreCheckResult], results)
+            results = cast(list[CoreCheckResult], results)
             for result in results:
                 if result.passed:
                     continue
@@ -143,7 +203,7 @@ class ArraySchemaBackend(PandasSchemaBackend):
                         reason_code=result.reason_code,
                     )
                     error_handler.collect_error(
-                        validation_type(result.reason_code),
+                        get_error_category(result.reason_code),
                         result.reason_code,
                         error,
                         original_exc=result.original_exc,
@@ -155,7 +215,6 @@ class ArraySchemaBackend(PandasSchemaBackend):
         self,
         check_obj,
         schema=None,
-        # pylint: disable=unused-argument
     ):
         """Coerce type of a pd.Series by type specified in dtype.
 
@@ -168,7 +227,55 @@ class ArraySchemaBackend(PandasSchemaBackend):
             return check_obj
 
         try:
-            return schema.dtype.try_coerce(check_obj)
+            coerced = schema.dtype.try_coerce(check_obj)
+
+            # pyspark.pandas can coerce invalid values to null without
+            # raising, which masks dtype errors when nullable=True.
+            if type(check_obj).__module__.startswith("pyspark.pandas"):
+                try:
+                    introduced_na = coerced.isna() & check_obj.notna()
+                    if introduced_na.any():
+                        failure_cases = reshape_failure_cases(
+                            check_obj[introduced_na], ignore_na=False
+                        )
+                        raise SchemaError(
+                            schema=schema,
+                            data=check_obj,
+                            message=(
+                                f"Error while coercing '{schema.name}' to type "
+                                f"{schema.dtype}: coercion introduced null values"
+                            ),
+                            failure_cases=failure_cases,
+                            check=f"coerce_dtype('{schema.dtype}')",
+                            reason_code=SchemaErrorReason.DATATYPE_COERCION,
+                        )
+                except SchemaError:
+                    raise
+                except Exception as exc:
+                    from pandera.engines import utils as engine_utils
+
+                    try:
+                        failure_cases = (
+                            engine_utils.numpy_pandas_coerce_failure_cases(
+                                check_obj, schema.dtype
+                            )
+                        )
+                    except Exception:
+                        failure_cases = None
+
+                    raise SchemaError(
+                        schema=schema,
+                        data=check_obj,
+                        message=(
+                            f"Error while coercing '{schema.name}' to type "
+                            f"{schema.dtype}: {exc}"
+                        ),
+                        failure_cases=failure_cases,
+                        check=f"coerce_dtype('{schema.dtype}')",
+                        reason_code=SchemaErrorReason.DATATYPE_COERCION,
+                    ) from exc
+
+            return coerced
         except ParserError as exc:
             raise SchemaError(
                 schema=schema,
@@ -183,7 +290,7 @@ class ArraySchemaBackend(PandasSchemaBackend):
             ) from exc
 
     def run_parsers(self, schema, check_obj):
-        parser_results: List[CoreParserResult] = []
+        parser_results: list[CoreParserResult] = []
         for parser_index, parser in enumerate(schema.parsers):
             parser_args = [None] if is_field(check_obj) else [schema.name]
             result = self.run_parser(
@@ -192,7 +299,19 @@ class ArraySchemaBackend(PandasSchemaBackend):
                 parser_index,
                 *parser_args,
             )
-            check_obj = result.parser_output
+            if is_field(check_obj):
+                check_obj = result.parser_output
+            else:
+                # Column parsed in DataFrame context: update column in place
+                # so the full DataFrame is preserved (fixes custom parser +
+                # drop_invalid_rows returning None in parsed column).
+                check_obj[schema.name] = result.parser_output
+                # Store for drop_invalid_rows to restore if column is overwritten
+                parsed = _parsed_column_values.get()
+                if parsed is None:
+                    parsed = {}
+                    _parsed_column_values.set(parsed)
+                parsed[schema.name] = result.parser_output
             parser_results.append(result)
         return check_obj
 
@@ -206,19 +325,18 @@ class ArraySchemaBackend(PandasSchemaBackend):
                 f"Expected {type(check_obj)} to have name '{schema.name}', "
                 f"found '{check_obj.name}'"
             ),
-            failure_cases=scalar_failure_case(check_obj.name),
+            failure_cases=check_obj.name,
         )
 
     @validate_scope(scope=ValidationScope.SCHEMA)
     def check_nullable(self, check_obj: pd.Series, schema) -> CoreCheckResult:
-        if schema.nullable:
+        if schema.nullable or not check_obj.hasnans:
             # Avoid to compute anything for perf reasons. GH#1533
             return CoreCheckResult(
                 passed=True,
                 check="not_nullable",
             )
 
-        # Check actual column contents
         isna = check_obj.isna()
         passed = schema.nullable or not isna.any()
         failure_cases = (
@@ -245,8 +363,10 @@ class ArraySchemaBackend(PandasSchemaBackend):
 
         if schema.unique:
             keep_argument = convert_uniquesettings(schema.report_duplicates)
+            duplicates = None
+            failed = None
+
             if type(check_obj).__module__.startswith("pyspark.pandas"):
-                # pylint: disable=import-outside-toplevel
                 import pyspark.pandas as ps
 
                 duplicates = (
@@ -257,10 +377,15 @@ class ArraySchemaBackend(PandasSchemaBackend):
                 with ps.option_context("compute.ops_on_diff_frames", True):
                     failed = check_obj[duplicates]
             else:
-                duplicates = check_obj.duplicated(keep=keep_argument)  # type: ignore
-                failed = check_obj[duplicates]
+                if not check_obj.is_unique:
+                    duplicates = check_obj.duplicated(keep=keep_argument)  # type: ignore
+                    failed = check_obj[duplicates]
 
-            if duplicates.any():
+            if (
+                duplicates is not None
+                and failed is not None
+                and duplicates.any()
+            ):
                 passed = False
                 failure_cases = reshape_failure_cases(failed)
                 message = (
@@ -289,21 +414,74 @@ class ArraySchemaBackend(PandasSchemaBackend):
             )
             if isinstance(dtype_check_results, bool):
                 passed = dtype_check_results
-                failure_cases = scalar_failure_case(str(check_obj.dtype))
-                msg = (
-                    f"expected series '{check_obj.name}' to have type "
-                    f"{schema.dtype}, got {check_obj.dtype}"
-                )
+                # When whole-series dtype check fails, get element-level failure
+                # cases so drop_invalid_rows and error reporting show actual values.
+                if not passed and schema.dtype is not None:
+                    try:
+                        from pandera.engines import utils as engine_utils
+
+                        failure_cases = (
+                            engine_utils.numpy_pandas_coerce_failure_cases(
+                                check_obj, schema.dtype
+                            )
+                        )
+                    except Exception:
+                        failure_cases = None
+                    if failure_cases is None or (
+                        hasattr(failure_cases, "empty") and failure_cases.empty
+                    ):
+                        # For str/string dtype, coercion can succeed (e.g. 3 -> "3");
+                        # report elements that are not already strings as failure cases.
+                        try:
+                            expected_dtype = Engine.dtype(schema.dtype)
+                            if str(expected_dtype) in (
+                                "str",
+                                "string",
+                                "string[pyarrow]",
+                            ):
+                                non_string = check_obj[
+                                    ~check_obj.map(
+                                        lambda x: (
+                                            isinstance(x, str) or pd.isna(x)
+                                        )
+                                    )
+                                ]
+                                if not non_string.empty:
+                                    failure_cases = reshape_failure_cases(
+                                        non_string, ignore_na=False
+                                    )
+                        except Exception:
+                            pass
+                        if failure_cases is None or (
+                            hasattr(failure_cases, "empty")
+                            and failure_cases.empty
+                        ):
+                            failure_cases = str(check_obj.dtype)
+                elif not passed:
+                    failure_cases = str(check_obj.dtype)
+                if not passed:
+                    # Surface differing categories when both sides collide on
+                    # the bare "category" string (issue #2051).
+                    expected_type, actual_type = describe_dtype_mismatch(
+                        schema.dtype, check_obj.dtype
+                    )
+                    msg = (
+                        f"expected series '{check_obj.name}' to have type "
+                        f"{expected_type}, got {actual_type}"
+                    )
             else:
                 passed = dtype_check_results.all()
-                failure_cases = reshape_failure_cases(
-                    check_obj[~dtype_check_results.astype(bool)],
-                    ignore_na=False,
-                )
-                msg = (
-                    f"expected series '{check_obj.name}' to have type "
-                    f"{schema.dtype}:\nfailure cases:\n{failure_cases}"
-                )
+                # Only build failure cases and the message when the check
+                # fails: they are discarded on a pass. See GH#1533.
+                if not passed:
+                    failure_cases = reshape_failure_cases(
+                        check_obj[~dtype_check_results.astype(bool)],
+                        ignore_na=False,
+                    )
+                    msg = (
+                        f"expected series '{check_obj.name}' to have type "
+                        f"{schema.dtype}:\nfailure cases:\n{failure_cases}"
+                    )
 
         return CoreCheckResult(
             passed=passed,
@@ -314,8 +492,8 @@ class ArraySchemaBackend(PandasSchemaBackend):
         )
 
     @validate_scope(scope=ValidationScope.DATA)
-    def run_checks(self, check_obj, schema) -> List[CoreCheckResult]:
-        check_results: List[CoreCheckResult] = []
+    def run_checks(self, check_obj, schema) -> list[CoreCheckResult]:
+        check_results: list[CoreCheckResult] = []
         for check_index, check in enumerate(schema.checks):
             check_args = [None] if is_field(check_obj) else [schema.name]
             try:
@@ -328,13 +506,9 @@ class ArraySchemaBackend(PandasSchemaBackend):
                         *check_args,
                     )
                 )
-            except Exception as err:  # pylint: disable=broad-except
+            except Exception as err:
                 # catch other exceptions that may occur when executing the Check
-                if isinstance(err, DispatchError):
-                    # if the error was raised by a check registered via
-                    # multimethod, get the underlying __cause__
-                    err = err.__cause__
-                err_msg = f'"{err.args[0]}"' if len(err.args) > 0 else ""
+                err_msg = f'"{err.args[0]}"' if err.args else ""
                 msg = f"{err.__class__.__name__}({err_msg})"
                 check_results.append(
                     CoreCheckResult(
@@ -343,7 +517,7 @@ class ArraySchemaBackend(PandasSchemaBackend):
                         check_index=check_index,
                         reason_code=SchemaErrorReason.CHECK_ERROR,
                         message=msg,
-                        failure_cases=scalar_failure_case(msg),
+                        failure_cases=msg,
                         original_exc=err,
                     )
                 )
@@ -356,11 +530,17 @@ class ArraySchemaBackend(PandasSchemaBackend):
             check_obj.dtype, pd.SparseDtype
         ):
             check_obj = check_obj.fillna(schema.default)
+            check_obj = self._try_convert_dtype_after_fillna(
+                check_obj, schema.dtype, schema.default
+            )
         elif not is_field(check_obj) and not isinstance(
             check_obj[schema.name].dtype, pd.SparseDtype
         ):
             check_obj[schema.name] = check_obj[schema.name].fillna(
                 schema.default
+            )
+            check_obj[schema.name] = self._try_convert_dtype_after_fillna(
+                check_obj[schema.name], schema.dtype, schema.default
             )
 
         return check_obj

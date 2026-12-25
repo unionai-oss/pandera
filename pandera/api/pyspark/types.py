@@ -1,15 +1,49 @@
 """Utility functions for pyspark validation."""
 
 from functools import lru_cache
-from typing import List, NamedTuple, Tuple, Type, Union
+from typing import NamedTuple, TypeVar, Union
 
+import pyspark
 import pyspark.sql.types as pst
-from pyspark.sql import DataFrame
+from packaging import version
+from pyspark.pandas import DataFrame as PySparkPandasDataFrame
+from pyspark.sql import DataFrame as PySparkSQLDataFrame
 
 from pandera.api.checks import Check
 from pandera.dtypes import DataType
 
-CheckList = Union[Check, List[Check]]
+# Handles optional Spark Connect imports for pyspark>=3.4 (if available)
+if version.parse(pyspark.__version__) >= version.parse("3.4"):
+    try:
+        from pyspark.sql.connect.dataframe import (
+            DataFrame as PySparkConnectDataFrame,
+        )
+        from pyspark.sql.connect.group import GroupedData
+    except ImportError:
+        # grpcio-status or other Spark Connect deps not installed
+        from pyspark.sql import (
+            DataFrame as PySparkConnectDataFrame,
+        )
+        from pyspark.sql.group import GroupedData
+else:
+    from pyspark.sql import (
+        DataFrame as PySparkConnectDataFrame,
+    )
+    from pyspark.sql.group import GroupedData
+
+PySparkDataFrameTypes = Union[
+    PySparkSQLDataFrame, PySparkPandasDataFrame, PySparkConnectDataFrame
+]
+PySparkFrame = TypeVar(
+    "PySparkFrame",
+    PySparkSQLDataFrame,
+    PySparkPandasDataFrame,
+    PySparkConnectDataFrame,
+)
+
+GroupbyObject = GroupedData
+
+CheckList = Union[Check, list[Check]]
 
 PysparkDefaultTypes = Union[
     pst.BooleanType,
@@ -33,7 +67,6 @@ PySparkDtypeInputTypes = Union[
     bool,
     type,
     DataType,
-    Type,
     pst.BooleanType,
     pst.StringType,
     pst.IntegerType,
@@ -48,31 +81,23 @@ PySparkDtypeInputTypes = Union[
     pst.BinaryType,
 ]
 
-SupportedTypes = NamedTuple(
-    "SupportedTypes",
-    (("table_types", Tuple[type, ...]),),
-)
+
+class SupportedTypes(NamedTuple):
+    table_types: tuple[type, ...]
 
 
 class PysparkDataframeColumnObject(NamedTuple):
     """Pyspark Object which holds dataframe and column value in a named tuble"""
 
-    dataframe: DataFrame
+    dataframe: PySparkDataFrameTypes
     column_name: str
 
 
-@lru_cache(maxsize=None)
+@lru_cache
 def supported_types() -> SupportedTypes:
     """Get the types supported by pandera schemas."""
     # pylint: disable=import-outside-toplevel
-    table_types = [DataFrame]
-
-    try:
-        table_types.append(DataFrame)
-
-    except ImportError:  # pragma: no cover
-        pass
-
+    table_types = [PySparkSQLDataFrame, PySparkConnectDataFrame]
     return SupportedTypes(
         tuple(table_types),
     )
@@ -89,4 +114,6 @@ def is_table(obj):
 
 def is_bool(x):
     """Verifies whether an object is a boolean type."""
-    return isinstance(x, (bool, type(pst.BooleanType())))
+    from numpy import bool_
+
+    return isinstance(x, (bool, type(pst.BooleanType()), bool_))

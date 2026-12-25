@@ -1,6 +1,7 @@
 """Data validation checks for hypothesis testing."""
 
-from typing import Any, Callable, Dict, List, Optional, TypeVar, Union
+from collections.abc import Callable
+from typing import Any, Optional, TypeVar, Union
 
 from pandera import errors
 from pandera.api.checks import Check
@@ -16,24 +17,23 @@ class Hypothesis(Check):
 
     RELATIONSHIPS = {"greater_than", "less_than", "not_equal", "equal"}
 
-    # pylint: disable=too-many-locals
     def __init__(
         self,
         test: Callable,
-        samples: Optional[Union[str, List[str]]] = None,
-        groupby: Optional[Union[str, List[str], Callable]] = None,
+        samples: Union[str, list[str]] | None = None,
+        groupby: Union[str, list[str], Callable] | None = None,
         relationship: Union[str, Callable] = "equal",
-        alpha: Optional[float] = None,
-        test_kwargs: Optional[Dict] = None,
-        relationship_kwargs: Optional[Dict] = None,
-        name: Optional[str] = None,
-        error: Optional[str] = None,
+        alpha: float | None = None,
+        test_kwargs: dict | None = None,
+        relationship_kwargs: dict | None = None,
+        name: str | None = None,
+        error: str | None = None,
         raise_warning: bool = False,
-        n_failure_cases: Optional[int] = None,
-        title: Optional[str] = None,
-        description: Optional[str] = None,
-        statistics: Optional[Dict[str, Any]] = None,
-        strategy: Optional[Any] = None,
+        n_failure_cases: int | None = None,
+        title: str | None = None,
+        description: str | None = None,
+        statistics: dict[str, Any] | None = None,
+        strategy: Any | None = None,
         **check_kwargs,
     ) -> None:
         """Perform a hypothesis test on a Series or DataFrame.
@@ -103,7 +103,7 @@ class Hypothesis(Check):
         Define a two-sample hypothesis test using scipy.
 
         >>> import pandas as pd
-        >>> import pandera as pa
+        >>> import pandera.pandas as pa
         >>>
         >>> from scipy import stats
         >>>
@@ -183,7 +183,7 @@ class Hypothesis(Check):
         cls,
         sample1: str,
         sample2: str,
-        groupby: Optional[Union[str, List[str], Callable]] = None,
+        groupby: Union[str, list[str], Callable] | None = None,
         relationship: str = "equal",
         alpha: float = DEFAULT_ALPHA,
         equal_var: bool = True,
@@ -238,10 +238,10 @@ class Hypothesis(Check):
 
         :example:
 
-        The the built-in class method to do a two-sample t-test.
+        Use the built-in class method to do a two-sample t-test.
 
         >>> import pandas as pd
-        >>> import pandera as pa
+        >>> import pandera.pandas as pa
         >>>
         >>>
         >>> schema = pa.DataFrameSchema({
@@ -293,8 +293,8 @@ class Hypothesis(Check):
     def one_sample_ttest(
         cls,
         popmean: float,
-        sample: Optional[str] = None,
-        groupby: Optional[Union[str, List[str], Callable]] = None,
+        sample: str | None = None,
+        groupby: Union[str, list[str], Callable] | None = None,
         relationship: str = "equal",
         alpha: float = DEFAULT_ALPHA,
         nan_policy="propagate",
@@ -338,7 +338,7 @@ class Hypothesis(Check):
         If you want to compare one sample with a pre-defined mean:
 
         >>> import pandas as pd
-        >>> import pandera as pa
+        >>> import pandera.pandas as pa
         >>>
         >>>
         >>> schema = pa.DataFrameSchema({

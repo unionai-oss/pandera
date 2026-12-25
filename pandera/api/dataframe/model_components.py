@@ -1,13 +1,8 @@
 """DataFrameModel components"""
 
+from collections.abc import Callable, Iterable
 from typing import (
     Any,
-    Callable,
-    Dict,
-    Iterable,
-    Optional,
-    Set,
-    Tuple,
     Union,
     cast,
 )
@@ -41,10 +36,10 @@ class FieldInfo(BaseFieldInfo):
     def _get_schema_properties(
         self,
         dtype: Any,
-        checks: Optional[CheckArg] = None,
-        parsers: Optional[ParserArg] = None,
+        checks: CheckArg | None = None,
+        parsers: ParserArg | None = None,
         **kwargs: Any,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         if self.dtype_kwargs:
             dtype = dtype(**self.dtype_kwargs)  # type: ignore
         return {
@@ -57,15 +52,23 @@ class FieldInfo(BaseFieldInfo):
     def column_properties(
         self,
         dtype: Any,
-        checks: Optional[CheckArg] = None,
-        parsers: Optional[ParserArg] = None,
+        checks: CheckArg | None = None,
+        parsers: ParserArg | None = None,
+        nullable: bool = False,
         required: bool = True,
-        name: Optional[str] = None,
-    ) -> Dict[str, Any]:
+        name: str | None = None,
+    ) -> dict[str, Any]:
         """Create a schema_components.Column from a field."""
+        nullable = self.nullable if self.nullable_explicit else nullable
+        required = self.required if self.required_explicit else required
+        # ``on_missing`` is only forwarded when explicitly set so that
+        # backends whose ``Column`` does not (yet) support it are unaffected.
+        extra = (
+            {} if self.on_missing is None else {"on_missing": self.on_missing}
+        )
         return self._get_schema_properties(
             dtype,
-            nullable=self.nullable,
+            nullable=nullable,
             unique=self.unique,
             coerce=self.coerce,
             regex=self.regex,
@@ -77,29 +80,35 @@ class FieldInfo(BaseFieldInfo):
             description=self.description,
             default=self.default,
             metadata=self.metadata,
+            **extra,
         )
 
     def index_properties(
         self,
         dtype: Any,
-        checks: Optional[CheckArg] = None,
-        name: Optional[str] = None,
-    ) -> Dict[str, Any]:
+        checks: CheckArg | None = None,
+        parsers: ParserArg | None = None,
+        nullable: bool = False,
+        name: str | None = None,
+    ) -> dict[str, Any]:
         """Create a schema_components.Index from a field."""
+        nullable = self.nullable if self.nullable_explicit else nullable
         return self._get_schema_properties(
             dtype,
-            nullable=self.nullable,
+            nullable=nullable,
             unique=self.unique,
             coerce=self.coerce,
             name=name,
             checks=checks,
+            parsers=parsers,
             title=self.title,
             description=self.description,
             default=self.default,
+            metadata=self.metadata,
         )
 
     @property
-    def properties(self) -> Dict[str, Any]:
+    def properties(self) -> dict[str, Any]:
         """Get column properties."""
         return {
             "dtype": self.dtype_kwargs,
@@ -112,40 +121,91 @@ class FieldInfo(BaseFieldInfo):
             "title": self.title,
             "description": self.description,
             "metadata": self.metadata,
+            "on_missing": self.on_missing,
         }
+
+
+class ParsedFieldInfo(FieldInfo):
+    """A :class:`FieldInfo` that also declares how its column is derived."""
+
+    __slots__ = ("parser", "source", "on_error")
+
+    # annotations only: ``__slots__`` provides the storage
+    parser: Any
+    source: Any
+    on_error: str
+
+    def column_properties(
+        self,
+        dtype: Any,
+        checks: CheckArg | None = None,
+        parsers: ParserArg | None = None,
+        nullable: bool = False,
+        required: bool = True,
+        name: str | None = None,
+    ) -> dict[str, Any]:
+        properties = super().column_properties(
+            dtype,
+            checks=checks,
+            parsers=parsers,
+            nullable=nullable,
+            required=required,
+            name=name,
+        )
+        properties.update(
+            parser=self.parser,
+            source=self.source,
+            on_error=self.on_error,
+        )
+        return properties
 
 
 def Field(
     *,
-    eq: Optional[Any] = None,
-    ne: Optional[Any] = None,
-    gt: Optional[Any] = None,
-    ge: Optional[Any] = None,
-    lt: Optional[Any] = None,
-    le: Optional[Any] = None,
-    in_range: Optional[Dict[str, Any]] = None,
-    isin: Optional[Iterable] = None,
-    notin: Optional[Iterable] = None,
-    str_contains: Optional[str] = None,
-    str_endswith: Optional[str] = None,
-    str_length: Optional[Dict[str, Any]] = None,
-    str_matches: Optional[str] = None,
-    str_startswith: Optional[str] = None,
-    nullable: bool = False,
+    eq: Any | None = None,
+    ne: Any | None = None,
+    gt: Any | None = None,
+    ge: Any | None = None,
+    lt: Any | None = None,
+    le: Any | None = None,
+    in_range: Union[
+        tuple[Any, Any],
+        tuple[Any, Any, bool, bool],
+        tuple[Any, Any, bool, bool, bool],
+        tuple[Any, Any, bool, bool, bool, bool],
+        dict[str, Any],
+        None,
+    ] = None,
+    isin: Iterable[Any] | None = None,
+    notin: Iterable[Any] | None = None,
+    str_contains: str | None = None,
+    str_endswith: str | None = None,
+    str_length: Union[
+        int,
+        tuple[int],
+        tuple[int, int],
+        dict[str, int],
+        None,
+    ] = None,
+    str_matches: str | None = None,
+    str_startswith: str | None = None,
+    nullable: bool | None = None,
+    required: bool | None = None,
     unique: bool = False,
     coerce: bool = False,
     regex: bool = False,
     ignore_na: bool = True,
     raise_warning: bool = False,
-    n_failure_cases: Optional[int] = None,
-    alias: Optional[Any] = None,
-    check_name: Optional[bool] = None,
-    dtype_kwargs: Optional[Dict[str, Any]] = None,
-    title: Optional[str] = None,
-    description: Optional[str] = None,
-    default: Optional[Any] = None,
-    metadata: Optional[dict] = None,
-    **kwargs,
+    n_failure_cases: int | None = None,
+    alias: Any | None = None,
+    check_name: bool | None = None,
+    dtype_kwargs: dict[str, Any] | None = None,
+    title: str | None = None,
+    description: str | None = None,
+    default: Any | None = None,
+    metadata: dict[str, Any] | None = None,
+    on_missing: str | None = None,
+    **kwargs: Any,
 ) -> Any:
     """Column or index field specification of a DataFrameModel.
 
@@ -154,10 +214,40 @@ def Field(
     Some arguments apply only to numeric dtypes and some apply only to ``str``.
     See the :ref:`User Guide <dataframe-models>` for more information.
 
-    The keyword-only arguments from ``eq`` to ``str_startswith`` are dispatched
-    to the built-in :py:class:`~pandera.api.checks.Check` methods.
+    The keyword-only arguments for argument names ``eq`` to ``str_startswith`` are dispatched
+    to the built-in :py:class:`~pandera.api.checks.Check` methods if the value
+    is a dictionary. If the value is a tuple, it is unpacked as positional arguments.
 
+    :param eq: Check that the column/index is equal to a value.
+        See :func:`~pandera.api.checks.Check.equal_to` for more information.
+    :param ne: Check that the column/index is not equal to a value.
+        See :func:`~pandera.api.checks.Check.not_equal_to` for more information.
+    :param gt: Check that the column/index is greater than a value.
+        See :func:`~pandera.api.checks.Check.greater_than` for more information.
+    :param ge: Check that the column/index is greater than or equal to a value.
+        See :func:`~pandera.api.checks.Check.greater_than_or_equal_to` for more information.
+    :param lt: Check that the column/index is less than a value.
+        See :func:`~pandera.api.checks.Check.less_than` for more information.
+    :param le: Check that the column/index is less than or equal to a value.
+        See :func:`~pandera.api.checks.Check.less_than_or_equal_to` for more information.
+    :param in_range: Check that the column/index is within a range.
+        See :func:`~pandera.api.checks.Check.in_range` for more information.
+    :param isin: Check that the column/index is in a set of values.
+        See :func:`~pandera.api.checks.Check.isin` for more information.
+    :param notin: Check that the column/index is not in a set of values.
+        See :func:`~pandera.api.checks.Check.notin` for more information.
+    :param str_contains: Check that the column/index contains a substring.
+        See :func:`~pandera.api.checks.Check.str_contains` for more information.
+    :param str_endswith: Check that the column/index ends with a substring.
+        See :func:`~pandera.api.checks.Check.str_endswith` for more information.
+    :param str_length: Check that the length of the column/index is within a range.
+        See :func:`~pandera.api.checks.Check.str_length` for more information.
+    :param str_matches: Check that the column/index matches a regex pattern.
+        See :func:`~pandera.api.checks.Check.str_matches` for more information.
+    :param str_startswith: Check that the column/index starts with a substring.
+        See :func:`~pandera.api.checks.Check.str_startswith` for more information.
     :param nullable: Whether or not the column/index can contain null values.
+    :param required: Whether or not the column is allowed to be missing.
     :param unique: Whether column values should be unique.
     :param coerce: coerces the data type if ``True``.
     :param regex: whether or not the field name or alias is a regex pattern.
@@ -175,10 +265,15 @@ def Field(
     :param description: An arbitrary textual description of the field.
     :param default: Optional default value of the field.
     :param metadata: An optional key-value data.
+    :param on_missing: action to take when the field maps to an optional
+        column (``typing.Optional``) that is absent from the dataframe. By
+        default (``None``) a missing optional column passes silently; if
+        ``"warn"`` a :class:`~pandera.errors.SchemaWarning` is emitted. This
+        overrides the schema-wide ``on_missing_columns`` config option. Only
+        supported by the pandas backend for now.
     :param kwargs: Specify custom checks that have been registered with the
         :class:`~pandera.extensions.register_check_method` decorator.
     """
-    # pylint:disable=C0103,W0613,R0914
     check_kwargs = {
         "ignore_na": ignore_na,
         "raise_warning": raise_warning,
@@ -202,13 +297,18 @@ def Field(
             continue
         if isinstance(arg_value, dict):
             check_ = check_constructor(**arg_value, **check_kwargs)
+        elif isinstance(arg_value, tuple):
+            # Unpack tuples as positional args (e.g., str_length=(1, 5))
+            check_ = check_constructor(*arg_value, **check_kwargs)
         else:
             check_ = check_constructor(arg_value, **check_kwargs)
         checks.append(check_)
 
     return FieldInfo(
         checks=checks or None,
-        nullable=nullable,
+        nullable=nullable if nullable is not None else False,
+        nullable_explicit=nullable is not None,
+        required=required,
         unique=unique,
         coerce=coerce,
         regex=regex,
@@ -219,7 +319,55 @@ def Field(
         default=default,
         dtype_kwargs=dtype_kwargs,
         metadata=metadata,
+        on_missing=on_missing,
     )
+
+
+def ParsedField(
+    *,
+    parser: Any,
+    source: Union[str, Iterable[str], None] = None,
+    on_error: str = "raise",
+    **field_kwargs: Any,
+) -> Any:
+    """Declare a column derived from other columns of the same dataframe.
+
+    ``ParsedField`` is :func:`Field` plus the provenance of the column's
+    values, so a model states where a column comes from instead of leaving it
+    to a schema-level ``parsers`` list:
+
+    .. code-block:: python
+
+        class Tickets(pa.DataFrameModel):
+            body: str
+            n_words: int = pa.ParsedField(
+                source="body",
+                parser=lambda s: s.str.split().str.len(),
+                ge=1,
+            )
+
+    :param parser: a callable producing the column's values, or an object
+        implementing the :class:`~pandera.api.parsers.ColumnParser` protocol.
+        A callable receives the source column as a ``Series`` when a single
+        source is declared, and the selected source columns as a
+        ``DataFrame`` otherwise.
+    :param source: the column(s) this column is derived from. Defaults to the
+        model's ``Config.parser_source``.
+    :param on_error: what to do when the parser fails.
+    :param field_kwargs: everything :func:`Field` accepts.
+    """
+    base = Field(**field_kwargs)
+    # Copy the FieldInfo's state rather than re-listing its arguments, so
+    # ParsedField keeps accepting everything Field does as Field evolves.
+    info = ParsedFieldInfo.__new__(ParsedFieldInfo)
+    for klass in type(base).__mro__:
+        for slot in getattr(klass, "__slots__", ()):
+            if hasattr(base, slot):
+                object.__setattr__(info, slot, getattr(base, slot))
+    object.__setattr__(info, "parser", parser)
+    object.__setattr__(info, "source", source)
+    object.__setattr__(info, "on_error", on_error)
+    return info
 
 
 def _check_dispatch():
@@ -244,16 +392,16 @@ def _check_dispatch():
     }
 
 
-class CheckInfo(BaseCheckInfo):  # pylint:disable=too-few-public-methods
+class CheckInfo(BaseCheckInfo):
     """Captures extra information about a Check."""
 
 
-class FieldCheckInfo(CheckInfo):  # pylint:disable=too-few-public-methods
+class FieldCheckInfo(CheckInfo):
     """Captures extra information about a Check assigned to a field."""
 
     def __init__(
         self,
-        fields: Set[Union[str, FieldInfo]],
+        fields: set[Union[str, FieldInfo]],
         check_fn: AnyCallable,
         regex: bool = False,
         **check_kwargs: Any,
@@ -263,16 +411,16 @@ class FieldCheckInfo(CheckInfo):  # pylint:disable=too-few-public-methods
         self.regex = regex
 
 
-class ParserInfo(BaseParserInfo):  # pylint:disable=too-few-public-methods
+class ParserInfo(BaseParserInfo):
     """Captures extra information about a Parser."""
 
 
-class FieldParserInfo(ParserInfo):  # pylint:disable=too-few-public-methods
+class FieldParserInfo(ParserInfo):
     """Captures extra information about a Parser assigned to a field."""
 
     def __init__(
         self,
-        fields: Set[Union[str, FieldInfo]],
+        fields: set[Union[str, FieldInfo]],
         parser_fn: AnyCallable,
         regex: bool = False,
         **parser_kwargs: Any,
@@ -283,8 +431,8 @@ class FieldParserInfo(ParserInfo):  # pylint:disable=too-few-public-methods
 
 
 def _to_function_and_classmethod(
-    fn: Union[AnyCallable, classmethod]
-) -> Tuple[AnyCallable, classmethod]:
+    fn: Union[AnyCallable, classmethod],
+) -> tuple[AnyCallable, classmethod]:
     if isinstance(fn, classmethod):
         fn, method = fn.__func__, cast(classmethod, fn)
     else:
@@ -383,4 +531,6 @@ def dataframe_parser(_fn=None, **parser_kwargs) -> ClassParser:
         )
         return parser_method
 
-    return _wrapper(_fn)  # type: ignore
+    if _fn:
+        return _wrapper(_fn)  # type: ignore
+    return _wrapper

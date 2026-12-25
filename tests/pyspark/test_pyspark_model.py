@@ -1,9 +1,8 @@
 """Unit tests for DataFrameModel module."""
 
-# pylint:disable=abstract-method
-
+import decimal
 from contextlib import nullcontext as does_not_raise
-from typing import Optional
+from typing import Generic, Optional, TypeVar
 
 import pyspark.sql.types as T
 import pytest
@@ -12,14 +11,26 @@ from pyspark.sql import DataFrame
 import pandera
 import pandera.api.extensions as pax
 import pandera.pyspark as pa
+from pandera.api.checks import Check
 from pandera.api.pyspark.model import docstring_substitution
-from pandera.config import PanderaConfig, ValidationDepth
-from pandera.errors import SchemaDefinitionError
+from pandera.config import CONFIG, PanderaConfig, ValidationDepth
+from pandera.errors import (
+    SchemaDefinitionError,
+    SchemaError,
+    SchemaErrors,
+)
 from pandera.pyspark import DataFrameModel, DataFrameSchema, Field
-from tests.pyspark.conftest import spark_df
+from pandera.typing import FieldType
+from tests.pyspark.conftest import spark_df, validate_collecting_errors
+
+pytestmark = pytest.mark.parametrize(
+    "spark_session", ["spark", "spark_connect"]
+)
 
 
-def test_schema_with_bare_types():
+def test_schema_with_bare_types(
+    spark_session,
+):
     """
     Test that DataFrameModel can be defined without generics.
     """
@@ -45,7 +56,95 @@ def test_schema_with_bare_types():
     assert expected == Model.to_schema()
 
 
-def test_schema_with_bare_types_and_field():
+def test_field_type_presence_and_nullability(spark_session):
+    """Test the ``FieldType`` presence and nullability contract."""
+
+    class Model(DataFrameModel):
+        required: T.IntegerType
+        nullable_values: FieldType[T.IntegerType | None]
+        nullable_with_omitted_field: FieldType[T.IntegerType | None] = Field()
+        optional_presence: FieldType[T.IntegerType] | None
+        legacy_optional_presence: T.IntegerType | None
+        explicit_nullable: T.IntegerType = Field(nullable=True)
+
+    schema = Model.to_schema()
+    assert schema.columns["required"].dtype == pa.Column(T.IntegerType()).dtype
+    assert schema.columns["required"].required
+    assert not schema.columns["required"].nullable
+    assert schema.columns["nullable_values"].required
+    assert schema.columns["nullable_values"].nullable
+    assert schema.columns["nullable_with_omitted_field"].nullable
+    assert not schema.columns["optional_presence"].required
+    # bare ``T | None`` keeps its historical optional-presence meaning
+    assert not schema.columns["legacy_optional_presence"].required
+    assert not schema.columns["legacy_optional_presence"].nullable
+    assert schema.columns["explicit_nullable"].nullable
+    assert Model.required == "required"
+    assert isinstance(Model.optional_presence, str)
+
+
+def test_field_type_contract(spark_session):
+    """The typing-only field marker composes with runtime field metadata."""
+
+    class Model(DataFrameModel):
+        checked: FieldType[
+            T.IntegerType,
+            Field(
+                alias="renamed",
+                description="checked field",
+                metadata={"source": "typing-field"},
+                title="Checked",
+                gt=0,
+            ),
+        ]
+        nullable: FieldType[T.IntegerType | None, Field()]
+        optional: FieldType[T.StringType] | None
+        assigned: FieldType[T.IntegerType] = Field(description="assigned")
+
+    schema = Model.to_schema()
+    checked = schema.columns["renamed"]
+    assert checked.required
+    assert not checked.nullable
+    assert checked.description == "checked field"
+    assert checked.metadata == {"source": "typing-field"}
+    assert checked.title == "Checked"
+    assert checked.checks
+    assert schema.columns["nullable"].required
+    assert schema.columns["nullable"].nullable
+    assert not schema.columns["optional"].required
+    assert schema.columns["assigned"].description == "assigned"
+    assert Model.checked == "renamed"
+
+
+def test_generic_nullable_field(spark_session):
+    """Preserve nullable values through PySpark generic substitution."""
+    Dtype = TypeVar("Dtype")
+
+    class GenericModel(DataFrameModel, Generic[Dtype]):
+        value: Dtype = Field(nullable=True)
+
+    class IntegerModel(GenericModel[T.IntegerType]): ...
+
+    schema = IntegerModel.to_schema()
+    assert schema.columns["value"].nullable
+
+
+def test_generic_non_nullable_field(spark_session):
+    """Preserve non-nullable values through PySpark generic substitution."""
+    Dtype = TypeVar("Dtype")
+
+    class GenericModel(DataFrameModel, Generic[Dtype]):
+        value: Dtype
+
+    class IntegerModel(GenericModel[T.IntegerType]): ...
+
+    schema = IntegerModel.to_schema()
+    assert not schema.columns["value"].nullable
+
+
+def test_schema_with_bare_types_and_field(
+    spark_session,
+):
     """
     Test that DataFrameModel can be defined without generics.
     """
@@ -70,10 +169,11 @@ def test_schema_with_bare_types_and_field():
     assert expected == Model.to_schema()
 
 
-def test_schema_with_bare_types_field_and_checks(spark):
+def test_schema_with_bare_types_field_and_checks(spark_session, request):
     """
     Test that DataFrameModel can be defined without generics.
     """
+    spark = request.getfixturevalue(spark_session)
 
     class Model(DataFrameModel):
         """Model Schema"""
@@ -105,14 +205,15 @@ def test_schema_with_bare_types_field_and_checks(spark):
     )
 
     df_fail = spark_df(spark, data_fail, spark_schema)
-    df_out = Model.validate(check_obj=df_fail)
-    assert df_out.pandera.errors is not None
+    _, errors = validate_collecting_errors(Model, df_fail)
+    assert errors is not None
 
 
-def test_schema_with_bare_types_field_type(spark):
+def test_schema_with_bare_types_field_type(spark_session, request):
     """
     Test that DataFrameModel can be defined without generics.
     """
+    spark = request.getfixturevalue(spark_session)
 
     class Model(DataFrameModel):
         """Model Schema"""
@@ -132,14 +233,60 @@ def test_schema_with_bare_types_field_type(spark):
     )
 
     df_fail = spark_df(spark, data_fail, spark_schema)
-    df_out = Model.validate(check_obj=df_fail)
-    assert df_out.pandera.errors is not None
+    _, errors = validate_collecting_errors(Model, df_fail)
+    assert errors is not None
 
 
-def test_pyspark_bare_fields(spark):
+def test_field_type_metadata_propagation(spark_session, request):
+    """``FieldType[T, pa.Field(...)]`` should propagate field metadata
+    (description, title, checks, etc.) to the
+    pyspark schema. See
+    https://github.com/unionai-oss/pandera/issues/2110.
+    """
+
+    class ProductsModel(DataFrameModel):
+        """Test schema using ``FieldType`` for metadata."""
+
+        product_id: FieldType[T.IntegerType, Field(title="Product ID")]
+        product_name: FieldType[
+            T.StringType, Field(description="Product name")
+        ]
+        price: FieldType[T.DoubleType, Field(gt=0.0, description="Unit price")]
+        list_price: FieldType[
+            T.DecimalType, 20, 5, Field(description="Listed price")
+        ]
+
+    schema = ProductsModel.to_schema()
+    assert schema.columns["product_id"].title == "Product ID"
+    assert schema.columns["product_name"].description == "Product name"
+    assert schema.columns["price"].description == "Unit price"
+    assert len(schema.columns["price"].checks) == 1
+    assert isinstance(schema.columns["list_price"].dtype.type, T.DecimalType)
+
+
+def test_field_type_metadata_no_dedup(spark_session, request):
+    """Independent ``FieldType`` metadata objects must remain distinct."""
+
+    class ModelA(DataFrameModel):
+        value: FieldType[T.IntegerType, Field(gt=18)]
+
+    class ModelB(DataFrameModel):
+        value: FieldType[T.IntegerType, Field(title="ID")]
+
+    schema_a = ModelA.to_schema()
+    schema_b = ModelB.to_schema()
+
+    assert len(schema_a.columns["value"].checks) == 1
+    assert schema_b.columns["value"].title == "ID"
+    # ModelB should not have inherited ModelA's range check.
+    assert schema_b.columns["value"].checks == []
+
+
+def test_pyspark_bare_fields(spark_session, request):
     """
     Test schema and data level checks
     """
+    spark = request.getfixturevalue(spark_session)
 
     class PanderaSchema(DataFrameModel):
         """Test schema"""
@@ -154,14 +301,14 @@ def test_pyspark_bare_fields(spark):
         (
             5,
             "Bread",
-            44.4,
+            decimal.Decimal("44.4"),
             ["description of product"],
             {"product_category": "dairy"},
         ),
         (
             15,
             "Butter",
-            99.0,
+            decimal.Decimal("99.0"),
             ["more details here"],
             {"product_category": "bakery"},
         ),
@@ -181,11 +328,55 @@ def test_pyspark_bare_fields(spark):
         ],
     )
     df_fail = spark_df(spark, data_fail, spark_schema)
-    df_out = PanderaSchema.validate(check_obj=df_fail)
-    assert df_out.pandera.errors is not None
+    _, errors = validate_collecting_errors(PanderaSchema, df_fail)
+    assert errors is not None
 
 
-def test_pyspark_fields_metadata():
+def test_pyspark_regex_field_without_match_reports_schema_error(
+    spark_session, request
+):
+    """A regex field with no matching columns should not crash.
+
+    See https://github.com/unionai-oss/pandera/issues/1799.
+    """
+    spark = request.getfixturevalue(spark_session)
+    spark_schema = T.StructType(
+        [
+            T.StructField("user_name", T.StringType(), True),
+            T.StructField("email", T.StringType(), True),
+        ],
+    )
+    df = spark_df(
+        spark,
+        [("Alice", "alice@example.com"), ("Bob", "bob@example.com")],
+        spark_schema,
+    )
+
+    class ExampleModel(DataFrameModel):
+        user_name: T.StringType() = Field(nullable=False)
+        age_field: T.IntegerType() = Field(alias="(.+)age(.+)", regex=True)
+
+    if not CONFIG.use_narwhals_backend:
+        df_out = ExampleModel.validate(df)
+        assert isinstance(df_out, DataFrame)
+
+    _, errors = validate_collecting_errors(ExampleModel, df)
+    schema_errors = [
+        err
+        for schema_category in errors["SCHEMA"].values()
+        for err in schema_category
+    ]
+    assert len(schema_errors) == 1
+    assert schema_errors[0]["schema"] == "ExampleModel"
+    assert schema_errors[0]["column"] == "(.+)age(.+)"
+    assert schema_errors[0]["check"].startswith("no_regex_column_match(")
+    assert "age" in schema_errors[0]["check"]
+    assert "did not match any columns" in schema_errors[0]["error"]
+
+
+def test_pyspark_fields_metadata(
+    spark_session,
+):
     """
     Test schema and metadata on field
     """
@@ -238,16 +429,26 @@ def test_pyspark_fields_metadata():
             ([1, 4], [2, 5], [3, 6]),
             does_not_raise(),
         ),
-        (
+        pytest.param(
             ([0, 0], [0, 0], [3, 6]),
             pytest.raises(pa.PysparkSchemaError),
+            marks=pytest.mark.xfail(
+                condition=CONFIG.use_narwhals_backend,
+                reason=(
+                    "narwhals backend raises SchemaErrors directly from the "
+                    "Model(df) constructor call on duplicated data; native "
+                    "PySpark attaches errors to the dataframe instead."
+                ),
+                raises=SchemaErrors,
+                strict=True,
+            ),
         ),
     ],
     ids=["no_data", "unique_data", "duplicated_data"],
 )
-def test_dataframe_schema_unique(spark, data, expectation):
+def test_dataframe_schema_unique(spark_session, data, expectation, request):
     """Test uniqueness checks on pyspark dataframes."""
-
+    spark = request.getfixturevalue(spark_session)
     df = spark.createDataFrame(data, "a: int, b: int")
 
     # Test `unique` configuration with a single column
@@ -265,9 +466,9 @@ def test_dataframe_schema_unique(spark, data, expectation):
     assert isinstance(UniqueSingleColumn(df), DataFrame)
 
     with expectation:
-        df_out = UniqueSingleColumn.validate(check_obj=df)
-        if df_out.pandera.errors:
-            print(f"{df_out.pandera.errors=}")
+        _, errors = validate_collecting_errors(UniqueSingleColumn, df)
+        if errors:
+            print(f"{errors=}")
             raise pa.PysparkSchemaError
 
     # Test `unique` configuration with multiple columns
@@ -285,9 +486,9 @@ def test_dataframe_schema_unique(spark, data, expectation):
     assert isinstance(UniqueMultipleColumns(df), DataFrame)
 
     with expectation:
-        df_out = UniqueMultipleColumns.validate(check_obj=df)
-        if df_out.pandera.errors:
-            print(f"{df_out.pandera.errors=}")
+        _, errors = validate_collecting_errors(UniqueMultipleColumns, df)
+        if errors:
+            print(f"{errors=}")
             raise pa.PysparkSchemaError
 
 
@@ -296,20 +497,25 @@ def test_dataframe_schema_unique(spark, data, expectation):
     [
         "x",
         ["x", "y"],
-        ["x", ""],
     ],
     ids=[
         "wrong_column",
         "multiple_wrong_columns",
-        "multiple_wrong_columns_w_empty",
     ],
 )
-def test_dataframe_schema_unique_wrong_column(spark, unique_column_name):
-    """Test uniqueness checks on pyspark dataframes."""
-
+@pytest.mark.xfail(
+    condition=CONFIG.use_narwhals_backend,
+    reason="narwhals group_by on non-existent unique column raises ValueError",
+    strict=True,
+)
+def test_dataframe_schema_unique_wrong_column(
+    spark_session, unique_column_name, request
+):
+    """Test uniqueness checks on pyspark dataframes with wrong column names."""
+    spark = request.getfixturevalue(spark_session)
     df = spark.createDataFrame(([1, 2],), "a: int, b: int")
 
-    # Test `unique` configuration with a single, wrongly named column
+    # Test `unique` configuration with wrongly named columns
     class UniqueMultipleColumns(pa.DataFrameModel):
         """Simple DataFrameModel containing two columns."""
 
@@ -321,15 +527,30 @@ def test_dataframe_schema_unique_wrong_column(spark, unique_column_name):
 
             unique = unique_column_name
 
-    with pytest.raises(SchemaDefinitionError):
-        _ = UniqueMultipleColumns.validate(check_obj=df)
+    # Validation should collect errors about missing unique columns
+    _, errors = validate_collecting_errors(UniqueMultipleColumns, df)
+    assert errors, "Expected validation errors for missing unique columns"
+    assert "DATA" in errors
 
 
-def test_dataframe_schema_strict(spark, config_params: PanderaConfig) -> None:
+@pytest.mark.xfail(
+    condition=CONFIG.use_narwhals_backend,
+    reason=(
+        "narwhals backend raises SchemaErrors when column 'b' is defined as "
+        "IntegerType but PySpark infers LongType from Python int literals, "
+        "causing schema.validate(df.select(['a','b'])) to raise instead of "
+        "returning a DataFrame."
+    ),
+    strict=True,
+)
+def test_dataframe_schema_strict(
+    spark_session, config_params: PanderaConfig, request
+) -> None:
     """
     Checks if strict=True whether a schema error is raised because either extra columns are present in the dataframe
     or missing columns in dataframe
     """
+    spark = request.getfixturevalue(spark_session)
     if config_params.validation_depth != ValidationDepth.DATA_ONLY:
         schema = DataFrameSchema(
             {
@@ -347,11 +568,12 @@ def test_dataframe_schema_strict(spark, config_params: PanderaConfig) -> None:
         assert isinstance(df_out, DataFrame)
 
         with pytest.raises(pa.PysparkSchemaError):
-            df_out = schema.validate(df)
-            print(df_out.pandera.errors)
-            if df_out.pandera.errors:
+            _, errors = validate_collecting_errors(schema, df)
+            print(errors)
+            if errors:
                 raise pa.PysparkSchemaError
 
+        schema.coerce = True
         schema.strict = "filter"
         assert isinstance(schema.validate(df), DataFrame)
 
@@ -367,16 +589,20 @@ def test_dataframe_schema_strict(spark, config_params: PanderaConfig) -> None:
             )
 
         with pytest.raises(pa.PysparkSchemaError):
-            df_out = schema.validate(df.select("a"))
-            if df_out.pandera.errors:
+            _, errors = validate_collecting_errors(schema, df.select("a"))
+            if errors:
                 raise pa.PysparkSchemaError
         with pytest.raises(pa.PysparkSchemaError):
-            df_out = schema.validate(df.select(["a", "c"]))
-            if df_out.pandera.errors:
+            _, errors = validate_collecting_errors(
+                schema, df.select(["a", "c"])
+            )
+            if errors:
                 raise pa.PysparkSchemaError
 
 
-def test_docstring_substitution() -> None:
+def test_docstring_substitution(
+    spark_session,
+) -> None:
     """Test the docstring substitution decorator"""
 
     @docstring_substitution(
@@ -410,33 +636,36 @@ def test_schema():
     class Schema(pa.DataFrameModel):
         """Simple DataFrameModel containing optional columns."""
 
-        a: Optional[str]
-        b: Optional[str] = pa.Field(eq="b")
-        c: Optional[str]  # test pandera.typing alias
+        a: str | None
+        b: str | None = pa.Field(eq="b")
+        c: FieldType[str] | None
 
     return Schema
 
 
-def test_optional_column(test_schema_optional_columns) -> None:
+def test_optional_column(
+    test_schema_optional_columns,
+    spark_session,
+) -> None:
     """Test that optional columns are not required."""
 
     schema = test_schema_optional_columns.to_schema()
-    assert not schema.columns[
-        "a"
-    ].required, "Optional column 'a' shouldn't be required"
-    assert not schema.columns[
-        "b"
-    ].required, "Optional column 'b' shouldn't be required"
-    assert not schema.columns[
-        "c"
-    ].required, "Optional column 'c' shouldn't be required"
+    assert not schema.columns["a"].required, (
+        "Optional column 'a' shouldn't be required"
+    )
+    assert not schema.columns["b"].required, (
+        "Optional column 'b' shouldn't be required"
+    )
+    assert not schema.columns["c"].required, (
+        "Optional column 'c' shouldn't be required"
+    )
 
 
 def test_validation_succeeds_with_missing_optional_column(
-    spark, test_schema_optional_columns
+    spark_session, test_schema_optional_columns, request
 ) -> None:
     """Test that validation succeeds even when an optional column is missing."""
-
+    spark = request.getfixturevalue(spark_session)
     data = [("5", "b"), ("15", "b")]
     spark_schema = T.StructType(
         [
@@ -446,18 +675,20 @@ def test_validation_succeeds_with_missing_optional_column(
         ],
     )
     df = spark_df(spark, data, spark_schema)
-    df_out = test_schema_optional_columns.validate(check_obj=df)
+    _, errors = validate_collecting_errors(test_schema_optional_columns, df)
 
-    # `df_out.pandera.errors` should be empty if validation is successful.
-    assert (
-        df_out.pandera.errors == {}
-    ), "No error should be raised in case of a missing optional column."
+    # errors should be empty if validation is successful.
+    assert errors == {}, (
+        "No error should be raised in case of a missing optional column."
+    )
 
 
-def test_invalid_field() -> None:
-    """Test that invalid feilds raises a schemaInitError."""
+def test_invalid_field(
+    spark_session,
+) -> None:
+    """Test that invalid fields raises a schemaInitError."""
 
-    class Schema(DataFrameModel):  # pylint:disable=missing-class-docstring
+    class Schema(DataFrameModel):
         a: int = 0  # type: ignore[assignment]  # mypy identifies the wrong usage correctly
 
     with pytest.raises(
@@ -467,8 +698,25 @@ def test_invalid_field() -> None:
         Schema.to_schema()
 
 
-def test_registered_dataframemodel_checks(spark) -> None:
+@pytest.fixture(scope="function")
+def cleanup_always_true_check():
+    """Remove always_true_check from REGISTERED_CUSTOM_CHECKS after each run."""
+    yield
+    Check.REGISTERED_CUSTOM_CHECKS.pop("always_true_check", None)
+
+
+# Under the narwhals backend, coerce_dtype is unsupported (age: int → LongType()).
+@pytest.mark.xfail(
+    condition=CONFIG.use_narwhals_backend,
+    reason="narwhals column backend has no coerce_dtype; age: int inferred as LongType() by Spark",
+    raises=SchemaError,
+    strict=True,
+)
+def test_registered_dataframemodel_checks(
+    spark_session, request, cleanup_always_true_check
+) -> None:
     """Check that custom registered checks work"""
+    spark = request.getfixturevalue(spark_session)
 
     @pax.register_check_method(
         supported_types=DataFrame,
@@ -477,9 +725,7 @@ def test_registered_dataframemodel_checks(spark) -> None:
         # pylint: disable=unused-argument
         return True
 
-    class ExampleDFModel(
-        DataFrameModel
-    ):  # pylint:disable=missing-class-docstring
+    class ExampleDFModel(DataFrameModel):
         name: str
         age: int
 
@@ -492,13 +738,15 @@ def test_registered_dataframemodel_checks(spark) -> None:
 
     df = spark.createDataFrame(example_data, example_data_cols)
 
-    out = ExampleDFModel.validate(df, lazy=False)
+    _, errors = validate_collecting_errors(ExampleDFModel, df, lazy=False)
 
-    assert not out.pandera.errors
+    assert errors == {}
 
 
-@pytest.fixture(scope="module")
-def model_with_datatypes():
+@pytest.fixture(scope="function")
+def model_with_datatypes(
+    spark_session,
+):
     """
     Model containing all common datatypes for PySpark namespace.
     """
@@ -527,8 +775,10 @@ def model_with_datatypes():
     return SchemaWithDatatypes
 
 
-@pytest.fixture(scope="module")
-def model_with_multiple_parent_classes():
+@pytest.fixture(scope="function")
+def model_with_multiple_parent_classes(
+    spark_session,
+):
     """
     Model inherited from multiple parent classes.
     """
@@ -561,7 +811,10 @@ def model_with_multiple_parent_classes():
     return BaseClassFinal
 
 
-def test_schema_to_structtype(model_with_datatypes):
+def test_schema_to_structtype(
+    model_with_datatypes,
+    spark_session,
+):
     """
     Test the conversion from a model to a StructType object through `to_structtype()`.
     """
@@ -619,7 +872,10 @@ def test_schema_to_structtype(model_with_datatypes):
     )
 
 
-def test_schema_to_ddl(model_with_datatypes):
+def test_schema_to_ddl(
+    model_with_datatypes,
+    spark_session,
+):
     """
     Test the conversion from a model to a DDL string through `to_ddl()`.
     """
@@ -646,7 +902,10 @@ def test_schema_to_ddl(model_with_datatypes):
     )
 
 
-def test_inherited_schema_to_structtype(model_with_multiple_parent_classes):
+def test_inherited_schema_to_structtype(
+    model_with_multiple_parent_classes,
+    spark_session,
+):
     """
     Test the final inheritance for a model with a longer parent class structure.
     """

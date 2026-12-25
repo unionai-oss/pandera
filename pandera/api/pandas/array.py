@@ -6,13 +6,14 @@ from typing import Any, Optional, cast
 import pandas as pd
 
 from pandera import errors
-from pandera.import_utils import strategy_import_error
 from pandera.api.base.types import CheckList, ParserList
 from pandera.api.dataframe.components import ComponentSchema, TDataObject
 from pandera.api.pandas.types import PandasDtypeInputTypes, is_field
 from pandera.config import get_config_context
 from pandera.dtypes import DataType, UniqueSettings
 from pandera.engines import pandas_engine
+from pandera.errors import BackendNotFoundError
+from pandera.import_utils import strategy_import_error
 
 
 class ArraySchema(ComponentSchema[TDataObject]):
@@ -31,50 +32,80 @@ class ArraySchema(ComponentSchema[TDataObject]):
                 "DataFrameSchema dtype."
             )
 
-    def _register_default_backends(self):
-        from pandera.backends.pandas.register import register_pandas_backends
-
-        register_pandas_backends()
-
     @property
     def dtype(self) -> DataType:
         """Get the pandas dtype"""
         return self._dtype  # type: ignore
 
     @dtype.setter
-    def dtype(self, value: Optional[PandasDtypeInputTypes]) -> None:
+    def dtype(self, value: PandasDtypeInputTypes | None) -> None:
         """Set the pandas dtype"""
         self._dtype = pandas_engine.Engine.dtype(value) if value else None
+
+    @staticmethod
+    def register_default_backends(check_obj_cls: type):
+        from pandera.backends.pandas.register import register_pandas_backends
+        from pandera.config import CONFIG
+
+        use_narwhals_backend = CONFIG.use_narwhals_backend
+
+        _cls = check_obj_cls
+        try:
+            register_pandas_backends(
+                f"{_cls.__module__}.{_cls.__name__}",
+                use_narwhals_backend=use_narwhals_backend,
+            )
+        except BackendNotFoundError:
+            for base_cls in _cls.__bases__:
+                base_cls_name = f"{base_cls.__module__}.{base_cls.__name__}"
+                try:
+                    register_pandas_backends(
+                        base_cls_name,
+                        use_narwhals_backend=use_narwhals_backend,
+                    )
+                except BackendNotFoundError:
+                    pass
 
     ###########################
     # Schema Strategy Methods #
     ###########################
 
     @strategy_import_error
-    def strategy(self, *, size=None):
+    def strategy(
+        self,
+        *,
+        size=None,
+        n_regex_columns: int = 1,  # pylint: disable=unused-argument
+        synthesis_backend: str | None = None,
+        seed: int | None = None,
+    ):
         """Create a ``hypothesis`` strategy for generating a Series.
 
         :param size: number of elements to generate
         :returns: a strategy that generates pandas Series objects.
         """
-        from pandera import strategies as st
+        import pandera.strategies.pandas_strategies as st
+
+        self.register_default_backends(pd.DataFrame)
 
         return st.series_strategy(
-            self.dtype,
+            self.dtype,  # type: ignore[arg-type]
             checks=self.checks,
             nullable=self.nullable,
             unique=self.unique,
             name=self.name,
             size=size,
+            synthesis_backend=synthesis_backend,
+            seed=seed,
         )
 
-    def example(self, size=None) -> TDataObject:
+    def example(self, size=None, n_regex_columns: int = 1) -> TDataObject:
         """Generate an example of a particular size.
 
         :param size: number of elements in the generated array.
         :returns: array object.
         """
-        # pylint: disable=import-outside-toplevel,cyclic-import,import-error
+
         import hypothesis
 
         with warnings.catch_warnings():
@@ -90,19 +121,19 @@ class SeriesSchema(ArraySchema[pd.Series]):
 
     def __init__(
         self,
-        dtype: Optional[PandasDtypeInputTypes] = None,
-        checks: Optional[CheckList] = None,
-        parsers: Optional[ParserList] = None,
+        dtype: PandasDtypeInputTypes | None = None,
+        checks: CheckList | None = None,
+        parsers: ParserList | None = None,
         index=None,
         nullable: bool = False,
         unique: bool = False,
         report_duplicates: UniqueSettings = "all",
         coerce: bool = False,
-        name: Optional[str] = None,
-        title: Optional[str] = None,
-        description: Optional[str] = None,
-        default: Optional[Any] = None,
-        metadata: Optional[dict] = None,
+        name: str | None = None,
+        title: str | None = None,
+        description: str | None = None,
+        default: Any | None = None,
+        metadata: dict | None = None,
         drop_invalid_rows: bool = False,
     ) -> None:
         """Initialize series schema base object.
@@ -121,8 +152,8 @@ class SeriesSchema(ArraySchema[pd.Series]):
         :param unique: Whether or not column can contain duplicate
             values.
         :param report_duplicates: how to report unique errors
-            - `exclude_first`: report all duplicates except first occurence
-            - `exclude_last`: report all duplicates except last occurence
+            - `exclude_first`: report all duplicates except first occurrence
+            - `exclude_last`: report all duplicates except last occurrence
             - `all`: (default) report all duplicates
         :param coerce: If True, when schema.validate is called the column will
             be coerced into the specified dtype. This has no effect on columns
@@ -160,10 +191,10 @@ class SeriesSchema(ArraySchema[pd.Series]):
     def validate(  # type: ignore [override]
         self,
         check_obj: pd.Series,
-        head: Optional[int] = None,
-        tail: Optional[int] = None,
-        sample: Optional[int] = None,
-        random_state: Optional[int] = None,
+        head: int | None = None,
+        tail: int | None = None,
+        sample: int | None = None,
+        random_state: int | None = None,
         lazy: bool = False,
         inplace: bool = False,
     ) -> pd.Series:
@@ -191,7 +222,7 @@ class SeriesSchema(ArraySchema[pd.Series]):
         :example:
 
         >>> import pandas as pd
-        >>> import pandera as pa
+        >>> import pandera.pandas as pa
         >>>
         >>> series_schema = pa.SeriesSchema(
         ...     float, [
@@ -212,26 +243,20 @@ class SeriesSchema(ArraySchema[pd.Series]):
         if not get_config_context().validation_enabled:
             return check_obj
 
-        if self._is_inferred:
-            warnings.warn(
-                f"This {type(self)} is an inferred schema that hasn't been "
-                "modified. It's recommended that you refine the schema "
-                "by calling `set_checks` before using it to validate data.",
-                UserWarning,
-            )
-
         if not is_field(check_obj):
             raise TypeError(f"expected pd.Series, got {type(check_obj)}")
 
         if hasattr(check_obj, "dask"):
             # special case for dask series
             if inplace:
+                from pandera.accessors import dask_accessor
+
                 check_obj = check_obj.pandera.add_schema(self)
             else:
                 check_obj = check_obj.copy()
 
             check_obj = check_obj.map_partitions(
-                super().validate,
+                self.validate,
                 head=head,
                 tail=tail,
                 sample=sample,
@@ -254,7 +279,7 @@ class SeriesSchema(ArraySchema[pd.Series]):
         )
         if self.index is not None:
             validated_obj = self.index.validate(
-                check_obj,
+                validated_obj,
                 head=head,
                 tail=tail,
                 sample=sample,
@@ -264,11 +289,15 @@ class SeriesSchema(ArraySchema[pd.Series]):
             )
         return cast(pd.Series, validated_obj)
 
-    def example(self, size=None) -> pd.Series:
+    def example(
+        self,
+        size=None,
+        n_regex_columns: int = 1,  # pylint: disable=unused-argument
+    ) -> pd.Series:
         """Generate an example of a particular size.
 
         :param size: number of elements in the generated Series.
         :returns: pandas Series object.
         """
-        # pylint: disable=import-outside-toplevel,cyclic-import,import-error
+
         return cast(pd.Series, super().example(size=size))

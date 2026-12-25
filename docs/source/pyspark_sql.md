@@ -26,6 +26,32 @@ install `pandera` with the `pyspark` extra:
 pip install 'pandera[pyspark]'
 ```
 
+:::{note}
+*new in 0.32.0*; Pandera ships an optional
+{ref}`Narwhals-powered backend <narwhals-backend>` that keeps validation
+fully lazy. Install the extra and enable it with either of the following:
+
+```bash
+pip install 'pandera[pyspark,narwhals]'
+export PANDERA_USE_NARWHALS_BACKEND=True
+```
+
+```python
+import pandera.pyspark as pa
+
+pa.config.set_config(use_narwhals_backend=True)
+```
+
+You can call {func}`~pandera.pyspark.set_config` before or after importing
+``pandera.pyspark``. See {ref}`Backend registration <narwhals-backend-registration>`
+for details on lazy registration and runtime re-registration.
+
+Because the Narwhals backend for PySpark shares its check implementations with
+the Polars and Ibis backends, several behaviours differ from the native PySpark
+backend: see the {ref}`Narwhals backend page <narwhals-pyspark-differences>`
+for details.
+:::
+
 ## What's different?
 
 Compared to the way `pandera` deals with pandas dataframes, there are some
@@ -249,6 +275,7 @@ of boolean values.
 ```{code-cell} python
 from pandera.extensions import register_check_method
 import pyspark.sql.types as T
+from pyspark.sql.functions import col
 
 @register_check_method
 def new_pyspark_check(pyspark_obj, *, max_value) -> bool:
@@ -327,6 +354,49 @@ PanderaSchema.get_metadata()
 This feature is available for `pyspark.sql` and `pandas` both.
 :::
 
+## Field metadata for typed model fields
+
+You can embed a backend-specific `pa.Field(...)` object as additional metadata
+in the typing-only {py:class}`pandera.typing.FieldType` descriptor. This
+attaches column-level metadata such as `description`, `title`, and checks such
+as `gt`, `ge`, `le`, and `isin`, or custom `metadata` without a separate
+assignment.
+This works for plain `pyspark.sql.types` as well as parameterized ones:
+
+These metadata-in-type-argument examples are runtime syntax. When checking a
+model with `ty`, use `FieldType[T] = pa.Field(...)` so the type argument contains
+only types.
+
+```{code-cell} python
+import pyspark.sql.types as T
+from pandera.typing import FieldType
+
+
+class ProductsModel(DataFrameModel):
+    product_id: FieldType[T.IntegerType, pa.Field(title="Product ID")]
+    product_name: FieldType[
+        T.StringType, pa.Field(description="Product name")
+    ]
+    price: FieldType[
+        T.DoubleType, pa.Field(gt=0.0, description="Unit price")
+    ]
+    # parameterized dtypes can be combined with FieldInfo
+    list_price: FieldType[
+        T.DecimalType, 20, 5, pa.Field(description="Listed price")
+    ]
+
+
+schema = ProductsModel.to_schema()
+assert schema.columns["product_name"].description == "Product name"
+assert schema.columns["price"].checks
+```
+
+:::{note}
+The `unique` argument is currently not supported in `Field(...)` for
+PySpark schemas (see [`unique` support](#unique-support) below). Use
+the model's `Config.unique` instead.
+:::
+
 ## `unique` support
 
 *new in 0.17.3*
@@ -337,6 +407,36 @@ tested for unique values may incur in a performance hit, given Spark's distribut
 nature. It only works with `Config`.
 
 Use with caution.
+:::
+
+## Synthesizing data for testing
+
+*new in 0.37.0*
+
+`DataFrameSchema.strategy()` and `DataFrameSchema.example()` are supported for
+PySpark SQL and return a `pyspark.sql.DataFrame`. See
+{ref}`per-backend synthesis<synthesis-per-backend>` for the cross-backend contract.
+
+```{code-cell} python
+:tags: [raises-exception]
+
+import pandera.pyspark as pa
+
+schema = pa.DataFrameSchema(
+    {
+        "a": pa.Column(int, pa.Check.in_range(1, 5)),
+        "b": pa.Column(str),
+    }
+)
+
+schema.example(size=3)
+```
+
+:::{note}
+Because Spark is distributed, synthesis happens on the driver and the result is
+materialised with `spark.createDataFrame`. That is what makes `seed=`
+reproducible for this backend. An active `SparkSession` is reused when one
+exists; otherwise a local single-threaded session is created for the call.
 :::
 
 

@@ -39,6 +39,34 @@ Library-agnostic dtypes
    pandera.dtypes.Decimal
    pandera.dtypes.String
 
+Semantic Dtypes
+---------------
+
+String dtypes that also say what their values represent. They validate like
+``str`` and drive realistic data synthesis, see
+:ref:`semantic-reference`.
+
+.. autosummary::
+   :toctree: generated
+   :template: dtype.rst
+   :nosignatures:
+
+   pandera.dtypes.SemanticString
+   pandera.dtypes.Name
+   pandera.dtypes.FirstName
+   pandera.dtypes.LastName
+   pandera.dtypes.Email
+   pandera.dtypes.PhoneNumber
+   pandera.dtypes.Address
+   pandera.dtypes.City
+   pandera.dtypes.State
+   pandera.dtypes.ZipCode
+   pandera.dtypes.Country
+   pandera.dtypes.Company
+   pandera.dtypes.Job
+   pandera.dtypes.Currency
+   pandera.dtypes.UUID
+
 Pandas Dtypes
 -------------
 
@@ -133,7 +161,7 @@ GeoPandas Dtypes
    :template: dtype.rst
    :nosignatures:
 
-   pandera.engines.pandas_engine.Geometry
+   pandera.engines.geopandas_engine.Geometry
 
 Pydantic Dtypes
 ---------------
@@ -179,8 +207,10 @@ Polars Dtypes
    pandera.engines.polars_engine.Struct
    pandera.engines.polars_engine.Bool
    pandera.engines.polars_engine.String
+   pandera.engines.polars_engine.Enum
    pandera.engines.polars_engine.Categorical
    pandera.engines.polars_engine.Category
+   pandera.engines.polars_engine.Binary
    pandera.engines.polars_engine.Null
    pandera.engines.polars_engine.Object
 
@@ -204,6 +234,19 @@ Utility functions
    pandera.dtypes.is_timedelta
    pandera.dtypes.immutable
 
+Xarray dtypes
+-------------
+
+xarray uses NumPy-like dtypes; :class:`~pandera.engines.xarray_engine.DataType`
+wraps resolution for :class:`xarray.DataArray` validation.
+
+.. autosummary::
+   :toctree: generated
+   :template: dtype.rst
+   :nosignatures:
+
+   pandera.engines.xarray_engine.DataType
+
 Engines
 -------
 
@@ -217,3 +260,4 @@ Engines
    pandera.engines.pandas_engine.Engine
    pandera.engines.polars_engine.Engine
    pandera.engines.pyspark_engine.Engine
+   pandera.engines.xarray_engine.Engine

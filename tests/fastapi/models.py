@@ -3,7 +3,7 @@ from typing import Optional
 
 from pydantic import BaseModel, Field
 
-import pandera as pa
+import pandera.pandas as pa
 
 
 class Transactions(pa.DataFrameModel):
@@ -40,7 +40,7 @@ class TransactionsDictOut(TransactionsOut):
 class Item(BaseModel):
     name: str
     value: int = Field(ge=0)
-    description: Optional[str] = None
+    description: str | None = None
 
 
 class ResponseModel(BaseModel):

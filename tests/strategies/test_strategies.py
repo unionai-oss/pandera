@@ -1,9 +1,11 @@
 # pylint: disable=undefined-variable,redefined-outer-name,invalid-name,undefined-loop-variable,too-many-lines  # noqa
 """Unit tests for pandera data generating strategies."""
+
 import datetime
 import operator
 import re
-from typing import Any, Callable, Optional, Set
+from collections.abc import Callable
+from typing import Any, Optional, cast
 from unittest.mock import MagicMock
 from warnings import catch_warnings
 
@@ -11,42 +13,42 @@ import numpy as np
 import pandas as pd
 import pytest
 
-import pandera as pa
-from pandera import strategies
+import pandera.pandas as pa
 from pandera.api.checks import Check
 from pandera.api.extensions import register_check_statistics
 from pandera.dtypes import is_category, is_complex, is_float
-from pandera.engines import pandas_engine, geopandas_engine
+from pandera.engines import pandas_engine
+from pandera.strategies import pandas_strategies as strategies
 
 try:
     import hypothesis
     import hypothesis.extra.numpy as npst
     import hypothesis.strategies as st
+    from hypothesis.errors import HypothesisWarning
 except ImportError:
     HAS_HYPOTHESIS = False
     hypothesis = MagicMock()
     st = MagicMock()
+    HypothesisWarning = Warning
 else:
     HAS_HYPOTHESIS = True
 
 
-UNSUPPORTED_DTYPE_CLS: Set[Any] = set(
-    [
-        pandas_engine.Interval,
-        pandas_engine.Period,
-        pandas_engine.Sparse,
-        pandas_engine.PydanticModel,
-        pandas_engine.Decimal,
-        pandas_engine.Date,
-        pandas_engine.PythonDict,
-        pandas_engine.PythonList,
-        pandas_engine.PythonTuple,
-        pandas_engine.PythonTypedDict,
-        pandas_engine.PythonNamedTuple,
-    ]
-)
+UNSUPPORTED_DTYPE_CLS: set[Any] = {
+    pandas_engine.Interval,
+    pandas_engine.Period,
+    pandas_engine.Sparse,
+    pandas_engine.PydanticModel,
+    pandas_engine.Decimal,
+    pandas_engine.Date,
+    pandas_engine.PythonDict,
+    pandas_engine.PythonList,
+    pandas_engine.PythonTuple,
+    pandas_engine.PythonTypedDict,
+    pandas_engine.PythonNamedTuple,
+}
 
-if pandas_engine.PYARROW_INSTALLED and pandas_engine.PANDAS_2_0_0_PLUS:
+if pandas_engine.PYARROW_INSTALLED:
     UNSUPPORTED_DTYPE_CLS.update(
         [
             pandas_engine.ArrowBool,
@@ -87,10 +89,7 @@ for data_type in pandas_engine.Engine.get_registered_dtypes():
         getattr(data_type, "bit_width", -1) > 64
         or is_category(data_type)
         or data_type in UNSUPPORTED_DTYPE_CLS
-        or (
-            geopandas_engine.GEOPANDAS_INSTALLED
-            and data_type == geopandas_engine.Geometry
-        )
+        or "geometry" in str(data_type).lower()
     ):
         continue
 
@@ -108,6 +107,7 @@ NULLABLE_DTYPES = [
     if not is_complex(data_type)
     and not is_category(data_type)
     and not data_type == pandas_engine.Engine.dtype("object")
+    and "geometry" not in str(data_type).lower()
 ]
 
 
@@ -115,9 +115,7 @@ NULLABLE_DTYPES = [
     "data_type",
     [
         pa.Category,
-        pandas_engine.Interval(  # type: ignore # pylint:disable=unexpected-keyword-arg,no-value-for-parameter
-            subtype=np.int64
-        ),
+        pandas_engine.Interval(subtype=np.int64),  # type: ignore
     ],
 )
 def test_unsupported_pandas_dtype_strategy(data_type):
@@ -341,7 +339,7 @@ def test_isin_notin_strategies(data_type, chained, data):
 @hypothesis.given(st.data(), st.text())
 def test_str_pattern_checks(
     str_strat: Callable,
-    pattern_fn: Optional[Callable[..., str]],
+    pattern_fn: Callable[..., str] | None,
     chained: bool,
     data,
     pattern,
@@ -369,7 +367,12 @@ def test_str_pattern_checks(
         st = str_strat(pa.String, base_st, string=pattern)
     example = data.draw(st)
 
-    assert re.search(pattern, example)
+    if str_strat == strategies.str_startswith_strategy:
+        assert example.startswith(pattern)
+    elif str_strat == strategies.str_endswith_strategy:
+        assert example.endswith(pattern)
+    else:
+        assert re.search(pattern, example)
 
 
 @pytest.mark.parametrize("chained", [True, False])
@@ -399,6 +402,14 @@ def test_str_length_checks(chained, data, value_range):
     )
     example = data.draw(str_length_st)
     assert min_value <= len(example) <= max_value
+
+
+@hypothesis.given(st.data(), st.integers(min_value=0, max_value=50))
+def test_str_length_strategy_exact_value_keyword(data, exact):
+    """``exact_value`` matches :meth:`~pandera.api.checks.Check.str_length` stats."""
+    strat = strategies.str_length_strategy(pa.String, exact_value=exact)
+    example = data.draw(strat)
+    assert len(example) == exact
 
 
 @hypothesis.given(st.data())
@@ -680,6 +691,25 @@ def test_multiindex_strategy(data) -> None:
         )
 
 
+def test_base_strategy_guards_do_not_emit_hypothesis_warning() -> None:
+    data_type = cast(Any, pandas_engine.Engine.dtype(np.dtype("float64")))
+    strategy = strategies.pandas_dtype_strategy(data_type)
+
+    with catch_warnings(record=True) as warnings:
+        with pytest.raises(pa.errors.BaseStrategyOnlyError):
+            strategies.series_strategy(data_type, strategy)
+
+        with pytest.raises(pa.errors.BaseStrategyOnlyError):
+            strategies.dataframe_strategy(data_type, strategy)
+
+        with pytest.raises(pa.errors.BaseStrategyOnlyError):
+            strategies.multiindex_strategy(data_type, strategy)
+
+    assert not any(
+        issubclass(warning.category, HypothesisWarning) for warning in warnings
+    )
+
+
 def test_multiindex_example() -> None:
     """
     Test MultiIndex schema component example method generates examples that
@@ -707,7 +737,7 @@ def test_field_element_strategy(data_type, data):
     element = data.draw(strategy)
 
     expected_type = strategies.to_numpy_dtype(data_type).type
-    if strategies.pandas_strategies._is_datetime_tz(data_type):
+    if strategies._is_datetime_tz(data_type):
         assert isinstance(element, pd.Timestamp)
         assert element.tz == data_type.tz
     else:
@@ -760,7 +790,7 @@ def test_check_nullable_dataframe_strategy(data_type, nullable, data):
     )
     example = data.draw(strat)
     if nullable:
-        assert example.isna().sum(axis=None).item() >= 0
+        assert example.isna().sum().item() >= 0
     else:
         assert example.notna().all(axis=None)
 
@@ -868,7 +898,6 @@ def test_dataframe_strategy_undefined_check_strategy(
     schema(example)
 
 
-@pytest.mark.xfail(reason="https://github.com/unionai-oss/pandera/issues/1220")
 @pytest.mark.parametrize("register_check", [True, False])
 @hypothesis.given(st.data())
 def test_defined_check_strategy(
@@ -893,7 +922,7 @@ def test_defined_check_strategy(
     if "custom_check_with_strategy" in pa.Check.REGISTERED_CUSTOM_CHECKS:
         del pa.Check.REGISTERED_CUSTOM_CHECKS["custom_check_with_strategy"]
 
-    @pa.extensions.register_check_method(
+    @pa.extensions.register_check_method(  # type: ignore
         strategy=custom_strategy,
         statistics=["min_val", "max_val"],
     )
@@ -901,7 +930,8 @@ def test_defined_check_strategy(
         """Custom range check."""
         if isinstance(pandas_obj, pd.Series):
             return pandas_obj.between(min_val, max_val)
-        return pandas_obj.applymap(lambda x: min_val <= x <= max_val)
+        # pandas 3.0 removed applymap, use map instead
+        return pandas_obj.map(lambda x: min_val <= x <= max_val)
 
     if register_check:
         check = Check.custom_check_with_strategy(0, 10)
@@ -946,14 +976,24 @@ def test_defined_check_strategy(
 
 
 def test_unsatisfiable_checks():
-    """Test that unsatisfiable checks raise an exception."""
+    """Test that unsatisfiable checks raise an exception.
+
+    Joint-unsatisfiable check stacks now fail fast at strategy
+    construction time as a ``SchemaDefinitionError`` (per
+    ``specs/optimized-strategies.md`` §6) instead of after hypothesis
+    exhausts itself with ``Unsatisfiable``.
+    """
+    from pandera.errors import SchemaDefinitionError
+
     schema = pa.DataFrameSchema(
         columns={
             "col1": pa.Column(int, checks=[pa.Check.gt(0), pa.Check.lt(0)])
         }
     )
     for _ in range(5):
-        with pytest.raises(hypothesis.errors.Unsatisfiable):
+        with pytest.raises(
+            (SchemaDefinitionError, hypothesis.errors.Unsatisfiable),
+        ):
             schema.example(size=10)
 
 
@@ -1128,3 +1168,86 @@ def test_empty_nullable_schema(dtype, data):
     """Test that empty nullable schema strategy draws empty examples."""
     schema = pa.DataFrameSchema({"myval": pa.Column(dtype, nullable=True)})
     assert data.draw(schema.strategy(size=0)).empty
+
+
+_METACHARACTER_PATTERNS = [
+    "a+",
+    ".txt",
+    "(x",
+    "[0-9]",
+    "^",
+    "$",
+    "*",
+    "?",
+    "\\",
+    "foo+bar.*baz",
+]
+
+
+@pytest.mark.parametrize("pattern", _METACHARACTER_PATTERNS)
+def test_schema_example_with_regex_metacharacters(pattern):
+    """Test that schema.example() generates valid data for regex metacharacters (Issue #2566)."""
+    schema = pa.DataFrameSchema(
+        {
+            "starts": pa.Column(str, Check.str_startswith(pattern)),
+            "ends": pa.Column(str, Check.str_endswith(pattern)),
+        }
+    )
+    df = schema.example(size=3)
+    schema.validate(df)
+
+
+@pytest.mark.parametrize("pattern", _METACHARACTER_PATTERNS)
+@pytest.mark.parametrize("chained", [True, False])
+@hypothesis.given(st.data())
+def test_str_startswith_endswith_regex_metacharacters(pattern, chained, data):
+    """Test str_startswith and str_endswith standalone and chained with regex metacharacters."""
+    base_st = (
+        strategies.str_startswith_strategy(pa.String, string=pattern)
+        if chained
+        else None
+    )
+    strat_start = strategies.str_startswith_strategy(
+        pa.String, base_st, string=pattern
+    )
+    assert data.draw(strat_start).startswith(pattern)
+
+    base_end = (
+        strategies.str_endswith_strategy(pa.String, string=pattern)
+        if chained
+        else None
+    )
+    strat_end = strategies.str_endswith_strategy(
+        pa.String, base_end, string=pattern
+    )
+    assert data.draw(strat_end).endswith(pattern)
+
+
+@pytest.mark.parametrize(
+    "prefix, suffix",
+    [
+        ("a+", ".txt"),
+        ("(x", "[0-9]"),
+        ("^", "$"),
+        ("*", "?"),
+    ],
+)
+@hypothesis.given(st.data())
+def test_str_combined_metacharacters_constraints_validate(
+    prefix, suffix, data
+):
+    """Test startswith + endswith + length combined with metacharacters (Issue #2566)."""
+    schema = pa.DataFrameSchema(
+        {
+            "x": pa.Column(
+                str,
+                checks=[
+                    Check.str_startswith(prefix),
+                    Check.str_endswith(suffix),
+                    Check.str_length(min_value=10, max_value=25),
+                ],
+            )
+        }
+    )
+    df = data.draw(schema.strategy(size=5))
+    schema.validate(df)

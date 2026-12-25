@@ -1,24 +1,20 @@
 """Data types engine interface."""
 
 # https://github.com/PyCQA/pylint/issues/3268
-# pylint:disable=no-value-for-parameter
 import functools
 import inspect
 import sys
 from abc import ABCMeta
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import (
     TYPE_CHECKING,
     Any,
-    Callable,
-    Dict,
-    List,
     NamedTuple,
     Optional,
-    Set,
-    Tuple,
-    Type,
     TypeVar,
+    get_args,
+    get_origin,
     get_type_hints,
 )
 
@@ -35,7 +31,7 @@ else:
 
 _DataType = TypeVar("_DataType", bound=DataType)
 _Engine = TypeVar("_Engine", bound="Engine")
-_EngineType = Type[_Engine]
+_EngineType = type[_Engine]
 
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -56,20 +52,61 @@ else:
     Dispatch = Callable[[Any], DataType]
 
 
-def _is_typeddict(x: Type) -> bool:
+def _is_typeddict(x: type) -> bool:
     return x.__class__.__name__ == "_TypedDictMeta"
 
 
-def _is_namedtuple(x: Type) -> bool:
+def _is_namedtuple(x: type) -> bool:
     return tuple in getattr(x, "__bases__", ()) and hasattr(
         x, "__annotations__"
     )
 
 
+def _init_params(
+    dtype_cls: type[DataType], data_type: DataType
+) -> dict[str, Any]:
+    """Get the parameters of ``data_type`` to forward to ``dtype_cls``.
+
+    Private attributes are derived from the parameters (e.g. ``_exp`` and
+    ``_ctx`` of :class:`~pandera.dtypes.Decimal`), so they are not
+    forwarded. A parameter that ``dtype_cls`` does not accept is dropped
+    only if it still holds its default value, e.g. the ``rounding`` of a
+    :class:`~pandera.dtypes.Decimal` for engines without a rounding mode.
+    """
+    target_params = inspect.signature(dtype_cls).parameters
+    source_params = inspect.signature(type(data_type)).parameters
+    params = {}
+    for name, value in vars(data_type).items():
+        if name.startswith("_"):
+            continue
+        if name not in target_params and name in source_params:
+            default = source_params[name].default
+            if default is not inspect.Parameter.empty and value == default:
+                continue
+        params[name] = value
+    return params
+
+
 @dataclass
 class _DtypeRegistry:
     dispatch: Dispatch
-    equivalents: Dict[Any, DataType]
+    equivalents: dict[Any, DataType]
+    strict_equivalents: dict[Any, DataType]
+
+    def get_equivalent(self, data_type: Any) -> DataType | None:
+        if (data_type, type(data_type)) in self.strict_equivalents:
+            return self.strict_equivalents.get((data_type, type(data_type)))
+        return self.equivalents.get(data_type)
+
+
+@dataclass
+class StrictEquivalent:
+    """
+    Represents data types that are equivalent to the pandera DataType that
+    are meant to be evaluated strictly, i.e. not with `data_type == "string_alias`
+    """
+
+    dtype: DataType
 
 
 class Engine(ABCMeta):
@@ -78,9 +115,9 @@ class Engine(ABCMeta):
     Keep a registry of concrete Engines.
     """
 
-    _registry: Dict["Engine", _DtypeRegistry] = {}
-    _registered_dtypes: Set[Type[DataType]]
-    _base_pandera_dtypes: Tuple[Type[DataType]]
+    _registry: dict["Engine", _DtypeRegistry] = {}
+    _registered_dtypes: set[type[DataType]]
+    _base_pandera_dtypes: tuple[type[DataType]]
 
     def __new__(mcs, name, bases, namespace, **kwargs):
         base_pandera_dtypes = kwargs.pop("base_pandera_dtypes")
@@ -96,7 +133,9 @@ class Engine(ABCMeta):
         def dtype(data_type: Any) -> DataType:
             raise ValueError(f"Data type '{data_type}' not understood")
 
-        mcs._registry[engine] = _DtypeRegistry(dispatch=dtype, equivalents={})
+        mcs._registry[engine] = _DtypeRegistry(
+            dispatch=dtype, equivalents={}, strict_equivalents={}
+        )
         return engine
 
     def _check_source_dtype(cls, data_type: Any) -> None:
@@ -115,7 +154,7 @@ class Engine(ABCMeta):
 
     def _register_from_parametrized_dtype(
         cls,
-        pandera_dtype_cls: Type[DataType],
+        pandera_dtype_cls: type[DataType],
     ) -> None:
         method = pandera_dtype_cls.__dict__["from_parametrized_dtype"]
         if not isinstance(method, classmethod):
@@ -127,7 +166,7 @@ class Engine(ABCMeta):
         annotations = get_type_hints(func).values()
         dtype = next(iter(annotations))  # get 1st annotation
         # parse typing.Union
-        dtypes = typing_inspect.get_args(dtype) or [dtype]
+        dtypes = get_args(dtype) or [dtype]
 
         def _method(*args, **kwargs):
             return func(pandera_dtype_cls, *args, **kwargs)
@@ -137,23 +176,29 @@ class Engine(ABCMeta):
             cls._registry[cls].dispatch.register(source_dtype, _method)
 
     def _register_equivalents(
-        cls, pandera_dtype_cls: Type[DataType], *source_dtypes: Any
+        cls, pandera_dtype_cls: type[DataType], *source_dtypes: Any
     ) -> None:
         pandera_dtype = pandera_dtype_cls()  # type: ignore
         for source_dtype in source_dtypes:
-            cls._check_source_dtype(source_dtype)
-            cls._registry[cls].equivalents[source_dtype] = pandera_dtype
+            if isinstance(source_dtype, StrictEquivalent):
+                cls._check_source_dtype(source_dtype.dtype)
+                cls._registry[cls].strict_equivalents[
+                    (source_dtype.dtype, type(source_dtype.dtype))
+                ] = pandera_dtype
+            else:
+                cls._check_source_dtype(source_dtype)
+                cls._registry[cls].equivalents[source_dtype] = pandera_dtype
 
     def register_dtype(
-        cls: _EngineType,
-        pandera_dtype_cls: Optional[Type[_DataType]] = None,
+        cls: "Engine",
+        pandera_dtype_cls: type[_DataType] | None = None,
         *,
-        equivalents: Optional[List[Any]] = None,
+        equivalents: list[Any] | None = None,
     ) -> Callable:
         """Register a Pandera :class:`~pandera.dtypes.DataType` with the engine,
         as class decorator.
 
-        :param pandera_dtype: The DataType to register.
+        :param pandera_dtype_cls: The DataType to register.
         :param equivalents: Equivalent scalar data type classes or
             non-parametrized data type instances.
 
@@ -163,7 +208,7 @@ class Engine(ABCMeta):
 
         :example:
 
-        >>> import pandera as pa
+        >>> import pandera.pandas as pa
         >>>
         >>> class MyDataType(pa.DataType):
         ...     pass
@@ -180,7 +225,7 @@ class Engine(ABCMeta):
 
         """
 
-        def _wrapper(pandera_dtype_cls: Type[_DataType]) -> Type[_DataType]:
+        def _wrapper(pandera_dtype_cls: type[_DataType]) -> type[_DataType]:
             if not inspect.isclass(pandera_dtype_cls):
                 raise ValueError(
                     f"{cls.__name__}.register_dtype can only decorate a class,"
@@ -188,7 +233,6 @@ class Engine(ABCMeta):
                 )
 
             if equivalents:
-                # pylint: disable=fixme
                 # Todo - Need changes to this function to support uninitialised object
                 cls._register_equivalents(pandera_dtype_cls, *equivalents)
 
@@ -203,9 +247,8 @@ class Engine(ABCMeta):
 
         return _wrapper
 
-    def dtype(cls: _EngineType, data_type: Any) -> DataType:
+    def dtype(cls: "Engine", data_type: Any) -> DataType:
         """Convert input into a Pandera :class:`DataType` object."""
-        # pylint: disable=too-many-return-statements
         if isinstance(data_type, cls._base_pandera_dtypes):
             return data_type
 
@@ -215,7 +258,6 @@ class Engine(ABCMeta):
             and issubclass(data_type, cls._base_pandera_dtypes)
         ):
             try:
-                # pylint: disable=fixme
                 # Todo  - check if we can move to validate without initialization
                 return data_type()
             except (TypeError, AttributeError) as err:
@@ -227,11 +269,16 @@ class Engine(ABCMeta):
 
         registry = cls._registry[cls]
 
+        # Exact equivalent match first (e.g. np.str_ -> NpString before str -> STRING)
+        equivalent_data_type = registry.get_equivalent(data_type)
+        if equivalent_data_type is not None:
+            return equivalent_data_type
+
         # handle python generic types, e.g. typing.Dict[str, str]
-        datatype_origin = typing_inspect.get_origin(data_type)
+        datatype_origin = get_origin(data_type)
         if datatype_origin is not None:
-            equivalent_data_type = registry.equivalents.get(datatype_origin)
-            return type(equivalent_data_type)(data_type)
+            equivalent_data_type = registry.get_equivalent(datatype_origin)
+            return type(equivalent_data_type)(data_type)  # type: ignore
 
         # handle python's special declared type constructs like NamedTuple and
         # TypedDict
@@ -243,27 +290,26 @@ class Engine(ABCMeta):
             or ((NamedTuple,) if _is_namedtuple(data_type) else ())
             or typing_inspect.get_generic_bases(data_type)
         )
-        if datatype_generic_bases:
-            equivalent_data_type = None
-            for base in datatype_generic_bases:
-                equivalent_data_type = registry.equivalents.get(base)
-                break
-            if equivalent_data_type is None:
-                raise TypeError(
-                    f"Type '{data_type}' not understood by {cls.__name__}."
-                )
-            return type(equivalent_data_type)(data_type)
+        if datatype_generic_bases and inspect.getmodule(
+            base := datatype_generic_bases[0]
+        ).__name__ in {  # type: ignore[union-attr]
+            *sys.stdlib_module_names,
+            "typing_extensions",
+        }:
+            equivalent_data_type = registry.get_equivalent(base)
+            if equivalent_data_type is not None:
+                return type(equivalent_data_type)(data_type)  # type: ignore
+            # fall through if base has no equivalent
 
-        equivalent_data_type = registry.equivalents.get(data_type)
-        if equivalent_data_type is not None:
-            return equivalent_data_type
-        elif isinstance(data_type, DataType):
+        if isinstance(data_type, DataType):
             # in the case where data_type is a parameterized dtypes.DataType instance that isn't
             # in the equivalents registry, use its type to get the equivalent, and feed
             # the parameters into the recognized data type class.
-            equivalent_data_type = registry.equivalents.get(type(data_type))
+            equivalent_data_type = registry.get_equivalent(type(data_type))
             if equivalent_data_type is not None:
-                return type(equivalent_data_type)(**data_type.__dict__)
+                return type(equivalent_data_type)(
+                    **_init_params(type(equivalent_data_type), data_type)
+                )
 
         try:
             return registry.dispatch(data_type)
@@ -272,9 +318,9 @@ class Engine(ABCMeta):
                 f"Data type '{data_type}' not understood by {cls.__name__}."
             ) from None
 
-    def get_registered_dtypes(  # pylint:disable=W1401
+    def get_registered_dtypes(
         cls,
-    ) -> List[Type[DataType]]:
+    ) -> list[type[DataType]]:
         r"""Return the :class:`pandera.dtypes.DataType`\s registered
         with this engine."""
         return list(cls._registered_dtypes)

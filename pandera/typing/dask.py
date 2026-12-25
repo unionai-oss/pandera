@@ -9,11 +9,14 @@ try:
     import dask.dataframe as dd
 
     DASK_INSTALLED = True
-except ImportError:
+except (ImportError, AttributeError, SystemError, OSError):
+    # AttributeError can occur when dask is installed but incompatible
+    # with the current pandas version
+    # SystemError/OSError can occur when dask tries to access system resources
+    # (e.g., psutil.cpu_count()) in restricted environments like sandboxes
     DASK_INSTALLED = False
 
 
-# pylint:disable=invalid-name
 if TYPE_CHECKING:
     T = TypeVar("T")  # pragma: no cover
 else:
@@ -21,7 +24,7 @@ else:
 
 
 if DASK_INSTALLED:
-    # pylint: disable=too-few-public-methods,abstract-method
+
     class DataFrame(DataFrameBase, dd.DataFrame, Generic[T]):
         """
         Representation of dask.dataframe.DataFrame, only used for type
@@ -30,14 +33,12 @@ if DASK_INSTALLED:
         *new in 0.8.0*
         """
 
-    # pylint:disable=too-few-public-methods
     class Series(SeriesBase, dd.Series, Generic[GenericDtype]):  # type: ignore
         """Representation of pandas.Series, only used for type annotation.
 
         *new in 0.8.0*
         """
 
-    # pylint:disable=too-few-public-methods
     class Index(IndexBase, dd.Index, Generic[GenericDtype]):
         """Representation of pandas.Index, only used for type annotation.
 

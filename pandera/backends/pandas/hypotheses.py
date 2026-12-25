@@ -1,24 +1,15 @@
 """Hypothesis backend for pandas."""
 
+from collections.abc import Callable
 from functools import partial
-from typing import Any, Callable, Dict, Union, cast
+from typing import Any, Union, cast
 
 import pandas as pd
-from multimethod import overload
 
 from pandera import errors
 from pandera.api.hypotheses import Hypothesis
 from pandera.api.pandas.types import is_field, is_table
 from pandera.backends.pandas.checks import PandasCheckBackend
-
-
-try:
-    from scipy import stats  # pylint: disable=unused-import
-except ImportError:  # pragma: no cover
-    HAS_SCIPY = False
-else:
-    HAS_SCIPY = True
-
 
 DEFAULT_ALPHA = 0.01
 
@@ -33,13 +24,11 @@ def less_than(stat, pvalue, alpha=DEFAULT_ALPHA) -> bool:
     return stat < 0 and pvalue / 2 < alpha
 
 
-# pylint: disable=unused-argument
 def not_equal(stat, pvalue, alpha=DEFAULT_ALPHA) -> bool:
     """Evaluate statistic and pvalue for ne hypothesis test."""
     return pvalue < alpha
 
 
-# pylint: disable=unused-argument
 def equal(stat, pvalue, alpha=DEFAULT_ALPHA) -> bool:
     """Evaluate statistic and pvalue for eq hypothesis test."""
     return pvalue >= alpha
@@ -106,32 +95,30 @@ class PandasHypothesisBackend(PandasCheckBackend):
         """Return True if hypothesis is a one-sample test."""
         return len(self.check.samples) <= 1
 
-    @overload  # type: ignore [no-redef]
     def preprocess(self, check_obj, key) -> Any:
-        self.check.groups = self.check.samples
-        return super().preprocess(check_obj, key)
+        if is_table(check_obj) and key is None:
+            return self.preprocess_table(check_obj)
+        elif is_table(check_obj) and key is not None:
+            return self.preprocess_table_with_key(check_obj, key)
+        else:
+            self.check.groups = self.check.samples  # type: ignore[attr-defined]
+            return super().preprocess(check_obj, key)
 
-    @overload  # type: ignore [no-redef]
-    def preprocess(
+    def preprocess_table_with_key(
         self,
-        check_obj: is_table,  # type: ignore [valid-type]
+        check_obj,
         key,
-    ) -> Union[pd.DataFrame, Dict[str, pd.DataFrame]]:
+    ) -> Union[pd.DataFrame, dict[str, pd.DataFrame]]:
         if self.check.groupby is None:
             return check_obj[key]
         return cast(
-            Dict[str, pd.DataFrame],
+            dict[str, pd.DataFrame],
             self._format_groupby_input(
                 self.groupby(check_obj)[key], self.check.groups
             ),
         )
 
-    @overload  # type: ignore [no-redef]
-    def preprocess(
-        self,
-        check_obj: is_table,  # type: ignore [valid-type]
-        key: None,
-    ) -> pd.Series:
+    def preprocess_table(self, check_obj) -> pd.Series:
         """Preprocesses a check object before applying the check function."""
         # This handles the case of Series validation, which has no other context except
         # for the index to groupby on. Right now grouping by the index is not allowed.
@@ -144,9 +131,10 @@ class PandasHypothesisBackend(PandasCheckBackend):
             return check_obj[self.check.samples[0]]  # type: ignore
 
         check_obj = [
-            (sample, check_obj[sample]) for sample in self.check.samples
+            (sample, check_obj[sample])
+            for sample in self.check.samples  # type: ignore[attr-defined]
         ]
         return cast(
-            Dict[str, pd.DataFrame],
+            dict[str, pd.DataFrame],
             self._format_groupby_input(check_obj, self.check.groups),
         )

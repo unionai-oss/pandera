@@ -15,7 +15,6 @@ good-names=
     v,
     fp,
     bar,
-    _IS_INFERRED,
     eq,
     ne,
     gt,
@@ -55,4 +54,9 @@ disable=
     too-many-locals,
     redefined-outer-name,
     logging-fstring-interpolation,
-    multiple-statements
+    multiple-statements,
+    cyclic-import,
+    too-many-positional-arguments,
+    too-many-function-args,
+    # Due to custom `immutable` decorator replacing `dataclasses.dataclass`
+    invalid-field-call

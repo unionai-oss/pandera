@@ -4,7 +4,7 @@ file_format: mystnb
 
 % pandera documentation entrypoint
 
-# The Open-source Framework for Precision Data Testing
+# The Open-source Framework for Dataset Validation
 
 > *Data validation for scientists, engineers, and analysts seeking correctness.*
 
@@ -64,11 +64,6 @@ file_format: mystnb
 :target: https://pandera-dev.github.io/pandera-asv-logs/
 ```
 
-```{image} https://img.shields.io/pypi/dm/pandera?style=for-the-badge&color=blue
-:alt: Monthly Downloads
-:target: https://pepy.tech/project/pandera
-```
-
 ```{image} https://img.shields.io/pepy/dt/pandera?style=for-the-badge&color=blue
 :alt: Total Downloads
 :target: https://pepy.tech/badge/pandera
@@ -79,15 +74,16 @@ file_format: mystnb
 :target: https://anaconda.org/conda-forge/pandera
 ```
 
-```{image} https://img.shields.io/badge/discord-chat-purple?color=%235765F2&label=discord&logo=discord&style=for-the-badge
-:alt: Discord Community
-:target: https://discord.gg/vyanhWuaKB
+```{image} https://img.shields.io/badge/Slack-4A154B?logo=slack&logoColor=fff&style=for-the-badge
+:alt: Slack Community
+:target: https://flyte-org.slack.com/archives/C08FDTY2X3L
 ```
 
-`pandera` is a [Union.ai](https://union.ai/blog-post/pandera-joins-union-ai)
-open source project that provides a flexible and expressive API for performing data
-validation on dataframe-like objects to make data processing pipelines more readable
-and robust.
+Pandera is a [Union.ai](https://union.ai/blog-post/pandera-joins-union-ai) open
+source project that provides a flexible and expressive API for performing data
+validation on dataframe-like objects. The goal of Pandera is to make data
+processing pipelines more readable and robust with statistically typed
+dataframes.
 
 Dataframes contain information that `pandera` explicitly validates at runtime.
 This is useful in production-critical data pipelines or reproducible research
@@ -95,40 +91,56 @@ settings. With `pandera`, you can:
 
 1. Define a schema once and use it to validate {ref}`different dataframe types <supported-dataframe-libraries>`
    including [pandas](http://pandas.pydata.org), [polars](https://docs.pola.rs/), [dask](https://dask.org/),
-   [modin](https://modin.readthedocs.io/), and
-   [pyspark.pandas](https://spark.apache.org/docs/3.2.0/api/python/user_guide/pandas_on_spark/index.html).
-2. {ref}`Check<checks>` the types and properties of columns in a
+   [modin](https://modin.readthedocs.io/), [ibis](https://ibis-project.org/), and
+   [pyspark](https://spark.apache.org/docs/latest/api/python/index.html). Use the {ref}`Narwhals-powered backend <narwhals-backend>` to keep validation fully lazy when possible.
+1. {ref}`Check<checks>` the types and properties of columns in a
    `pd.DataFrame` or values in a `pd.Series`.
-3. Perform more complex statistical validation like
+1. Perform more complex statistical validation like
    {ref}`hypothesis testing<hypothesis>`.
-4. {ref}`Parse<parsers>` data to standardize the preprocessing steps needed to
+1. {ref}`Parse<parsers>` data to standardize the preprocessing steps needed to
    produce valid data.
-5. Seamlessly integrate with existing data analysis/processing pipelines
+1. Seamlessly integrate with existing data analysis/processing pipelines
    via {ref}`function decorators<decorators>`.
-6. Define dataframe models with the {ref}`class-based API <dataframe-models>` with
+1. Define dataframe models with the {ref}`class-based API <dataframe-models>` with
    pydantic-style syntax and validate dataframes using the typing syntax.
-7. {ref}`Synthesize data <data-synthesis-strategies>` from schema objects for
-   property-based testing with pandas data structures.
-8. {ref}`Lazily Validate <lazy-validation>` dataframes so that all validation
+1. {ref}`Synthesize data <data-synthesis-strategies>` from schema objects for
+   property-based testing, with native output for pandas, polars, ibis,
+   datafusion and PySpark, and opt-in {ref}`realistic backends
+   <synthesis-backends>`.
+1. {ref}`Lazily Validate <lazy-validation>` dataframes so that all validation
    rules are executed before raising an error.
-9. {ref}`Integrate <integrations>` with a rich ecosystem of python tools like
+1. {ref}`Integrate <integrations>` with a rich ecosystem of python tools like
    [pydantic](https://pydantic-docs.helpmanual.io/),
    [fastapi](https://fastapi.tiangolo.com/) and [mypy](http://mypy-lang.org/).
+1. {ref}`Derive <derived-columns>` column values from other columns with
+   `ParsedField`/`ParsedColumn`, including asking a
+   {ref}`decision model <decisions>` to parse unstructured text into typed,
+   validated columns — see the {ref}`tutorial <decision-parsing-tutorial>`.
 
 (installation)=
 
 ## Install
 
-Install with `pip`:
+Pandera supports [multiple dataframe libraries](https://pandera.readthedocs.io/en/stable/supported_libraries.html), including [pandas](http://pandas.pydata.org), [polars](https://docs.pola.rs/), [pyspark](https://spark.apache.org/docs/latest/api/python/index.html), and [ibis](https://ibis-project.org/).
+
+Most of the documentation will use the `pandas` DataFrames, install Pandera with the `pandas` extra:
+
+With `pip`:
 
 ```bash
-pip install pandera
+pip install 'pandera[pandas]'
 ```
 
-Or `conda`:
+With `uv`:
+
+```
+uv pip install 'pandera[pandas]'
+```
+
+With `conda`:
 
 ```bash
-conda install -c conda-forge pandera
+conda install -c conda-forge pandera-pandas
 ```
 
 ### Extras
@@ -139,35 +151,45 @@ Installing additional functionality:
 
 :::{tab-item} pip
 ```{code} bash
-pip install 'pandera[hypotheses]'  # hypothesis checks
-pip install 'pandera[io]'          # yaml/script schema io utilities
-pip install 'pandera[strategies]'  # data synthesis strategies
-pip install 'pandera[mypy]'        # enable static type-linting of pandas
-pip install 'pandera[fastapi]'     # fastapi integration
-pip install 'pandera[dask]'        # validate dask dataframes
-pip install 'pandera[pyspark]'     # validate pyspark dataframes
-pip install 'pandera[modin]'       # validate modin dataframes
-pip install 'pandera[modin-ray]'   # validate modin dataframes with ray
-pip install 'pandera[modin-dask]'  # validate modin dataframes with dask
-pip install 'pandera[geopandas]'   # validate geopandas geodataframes
-pip install 'pandera[polars]'      # validate polars dataframes
+pip install 'pandera[hypotheses]'   # hypothesis checks
+pip install 'pandera[io]'           # yaml/script schema io utilities
+pip install 'pandera[frictionless]' # frictionless schema serialization/deserialization
+pip install 'pandera[strategies]'   # data synthesis strategies
+pip install 'pandera[mypy]'         # enable static type-linting of pandas
+pip install 'pandera[fastapi]'      # fastapi integration
+pip install 'pandera[dask]'         # validate dask dataframes
+pip install 'pandera[pyspark]'      # validate pyspark dataframes
+pip install 'pandera[modin]'        # validate modin dataframes
+pip install 'pandera[modin-ray]'    # validate modin dataframes with ray
+pip install 'pandera[modin-dask]'   # validate modin dataframes with dask
+pip install 'pandera[geopandas]'    # validate geopandas geodataframes
+pip install 'pandera[polars]'       # validate polars dataframes
+pip install 'pandera[ibis]'         # validate ibis tables
+pip install 'pandera[pyarrow]'      # validate pyarrow tables
+pip install 'pandera[datafusion]'   # validate datafusion dataframes
+pip install 'pandera[xarray]'       # validate xarray data structures
+pip install 'pandera[narwhals]'     # use the Narwhals-powered backend
+pip install 'pandera[cli]'          # command-line interface (Typer)
 ```
 :::
 
 :::{tab-item} conda
 ```{code} bash
-conda install -c conda-forge pandera-hypotheses  # hypothesis checks
-conda install -c conda-forge pandera-io          # yaml/script schema io utilities
-conda install -c conda-forge pandera-strategies  # data synthesis strategies
-conda install -c conda-forge pandera-mypy        # enable static type-linting of pandas
-conda install -c conda-forge pandera-fastapi     # fastapi integration
-conda install -c conda-forge pandera-dask        # validate dask dataframes
-conda install -c conda-forge pandera-pyspark     # validate pyspark dataframes
-conda install -c conda-forge pandera-modin       # validate modin dataframes
-conda install -c conda-forge pandera-modin-ray   # validate modin dataframes with ray
-conda install -c conda-forge pandera-modin-dask  # validate modin dataframes with dask
-conda install -c conda-forge pandera-geopandas   # validate geopandas geodataframes
-conda install -c conda-forge pandera-polars      # validate polars dataframes
+conda install -c conda-forge pandera-hypotheses   # hypothesis checks
+conda install -c conda-forge pandera-io           # yaml/script schema io utilities
+conda install -c conda-forge pandera-frictionless # frictionless schema serialization/deserialization
+conda install -c conda-forge pandera-strategies   # data synthesis strategies
+conda install -c conda-forge pandera-mypy         # enable static type-linting of pandas
+conda install -c conda-forge pandera-fastapi      # fastapi integration
+conda install -c conda-forge pandera-dask         # validate dask dataframes
+conda install -c conda-forge pandera-pyspark      # validate pyspark dataframes
+conda install -c conda-forge pandera-modin        # validate modin dataframes
+conda install -c conda-forge pandera-modin-ray    # validate modin dataframes with ray
+conda install -c conda-forge pandera-modin-dask   # validate modin dataframes with dask
+conda install -c conda-forge pandera-geopandas    # validate geopandas geodataframes
+conda install -c conda-forge pandera-polars       # validate polars dataframes
+conda install -c conda-forge pandera-ibis         # validate ibis tables
+conda install -c conda-forge pandera-narwhals     # use the Narwhals-powered backend
 ```
 :::
 ::::
@@ -176,79 +198,50 @@ conda install -c conda-forge pandera-polars      # validate polars dataframes
 
 ```{code-cell} python
 import pandas as pd
-import pandera as pa
+import pandera.pandas as pa
 
 # data to validate
 df = pd.DataFrame({
-    "column1": [1, 4, 0, 10, 9],
-    "column2": [-1.3, -1.4, -2.9, -10.1, -20.4],
-    "column3": ["value_1", "value_2", "value_3", "value_2", "value_1"],
+    "column1": [1, 2, 3],
+    "column2": [1.1, 1.2, 1.3],
+    "column3": ["a", "b", "c"],
 })
 
-# define schema
 schema = pa.DataFrameSchema({
-    "column1": pa.Column(int, checks=pa.Check.le(10)),
-    "column2": pa.Column(float, checks=pa.Check.lt(-1.2)),
-    "column3": pa.Column(str, checks=[
-        pa.Check.str_startswith("value_"),
-        # define custom checks as functions that take a series as input and
-        # outputs a boolean or boolean Series
-        pa.Check(lambda s: s.str.split("_", expand=True).shape[1] == 2)
-    ]),
-})
+    "column1": pa.Column(int, pa.Check.ge(0)),
+    "column2": pa.Column(float, pa.Check.lt(10)),
+    "column3": pa.Column(
+        str,
+        [
+            pa.Check.isin([*"abc"]),
+            pa.Check(lambda series: series.str.len() == 1),
+        ]
+    ),
+}
+)
 
-validated_df = schema(df)
+validated_df = schema.validate(df)
 print(validated_df)
 ```
 
-You can pass the built-in python types that are supported by
-pandas, or strings representing the
-[legal pandas datatypes](https://pandas.pydata.org/docs/user_guide/basics.html#dtypes),
-or pandera's `DataType`:
-
-```{code-cell} python
-schema = pa.DataFrameSchema({
-    # built-in python types
-    "int_column": pa.Column(int),
-    "float_column": pa.Column(float),
-    "str_column": pa.Column(str),
-
-    # pandas dtype string aliases
-    "int_column2": pa.Column("int64"),
-    "float_column2": pa.Column("float64"),
-    # pandas > 1.0.0 support native "string" type
-    "str_column2": pa.Column("str"),
-
-    # pandera DataType
-    "int_column3": pa.Column(pa.Int),
-    "float_column3": pa.Column(pa.Float),
-    "str_column3": pa.Column(pa.String),
-})
-```
-
-For more details on data types, see {class}`~pandera.dtypes.DataType`
-
 ## Dataframe Model
 
-`pandera` also provides an alternative API for expressing schemas inspired
-by [dataclasses](https://docs.python.org/3/library/dataclasses.html) and
-[pydantic](https://pydantic-docs.helpmanual.io/). The equivalent
+`pandera` also provides a class-based API for writing schemas inspired by
+[dataclasses](https://docs.python.org/3/library/dataclasses.html) and
+[pydantic](https://docs.pydantic.dev/latest/). The equivalent
 {class}`~pandera.api.pandas.model.DataFrameModel` for the above
-{class}`~pandera.scheams.DataFrameSchema` would be:
+{class}`~pandera.pandas.DataFrameSchema` would be:
 
 ```{code-cell} python
-from pandera.typing import Series
-
+# define a schema
 class Schema(pa.DataFrameModel):
-
-    column1: int = pa.Field(le=10)
-    column2: float = pa.Field(lt=-1.2)
-    column3: str = pa.Field(str_startswith="value_")
+    column1: int = pa.Field(ge=0)
+    column2: float = pa.Field(lt=10)
+    column3: str = pa.Field(isin=[*"abc"])
 
     @pa.check("column3")
-    def column_3_check(cls, series: Series[str]) -> Series[bool]:
-        """Check that column3 values have two elements after being split with '_'"""
-        return series.str.split("_", expand=True).shape[1] == 2
+    def custom_check(cls, series: pd.Series) -> pd.Series:
+        return series.str.len() == 1
 
 Schema.validate(df)
 ```
@@ -266,8 +259,13 @@ In the case that a validation `Check` is violated:
 
 simple_schema = pa.DataFrameSchema({
     "column1": pa.Column(
-        int, pa.Check(lambda x: 0 <= x <= 10, element_wise=True,
-                    error="range checker [0, 10]"))
+        int,
+        pa.Check(
+            lambda x: 0 <= x <= 10,
+            element_wise=True,
+            error="range checker [0, 10]"
+        )
+    )
 })
 
 # validation rule violated
@@ -309,7 +307,12 @@ and dataframe:
 ```{code-cell} python
 :tags: [raises-exception]
 
-schema = pa.DataFrameSchema({"id": pa.Column(int, pa.Check.lt(10))}, name="MySchema", strict=True)
+schema = pa.DataFrameSchema(
+    {"id": pa.Column(int, pa.Check.lt(10))},
+    name="MySchema",
+    strict=True,
+)
+
 df = pd.DataFrame({"id": [1, None, 30], "extra_column": [1, 2, 3]})
 
 try:
@@ -331,36 +334,39 @@ lists corresponding to a `SchemaError`
 
 ## Supported Features by DataFrame Backend
 
-Currently, pandera provides three validation backends: `pandas`, `pyspark`, and
-`polars`. The table below shows which of pandera's features are available for the
-{ref}`supported dataframe libraries <dataframe-libraries>`:
+Currently, pandera provides six validation backends: `pandas`, `pyspark`, `polars`,
+`ibis`, `pyarrow`, and `datafusion`. The table below shows which of pandera's features
+are available for the {ref}`supported dataframe libraries <dataframe-libraries>`:
 
 :::{table}
 :widths: auto
 :align: left
 
-| feature | pandas | pyspark | polars |
-| :------ | ------ | ------- | ------ |
-| {ref}`DataFrameSchema validation <dataframeschemas>`                      | ✅ | ✅ | ✅ |
-| {ref}`DataFrameModel validation <dataframe-models>`                       | ✅ | ✅ | ✅ |
-| {ref}`SeriesSchema validation <seriesschemas>`                            | ✅ | 🚫 | ❌ |
-| {ref}`Index/MultiIndex validation <index-validation>`                     | ✅ | 🚫 | 🚫 |
-| {ref}`Built-in and custom Checks <checks>`                                | ✅ | ✅ | ✅ |
-| {ref}`Groupby checks <column-check-groups>`                               | ✅ | ❌ | ❌ |
-| {ref}`Custom check registration <extensions>`                             | ✅ | ✅ | ❌ |
-| {ref}`Hypothesis testing <hypothesis>`                                    | ✅ | ❌ | ❌ |
-| {ref}`Built-in <dtype-validation>` and {ref}`custom <dtypes>` `DataType`s | ✅ | ✅ | ✅ |
-| {ref}`Preprocessing with Parsers <parsers>`                               | ✅ | ❌ | ❌ |
-| {ref}`Data synthesis strategies <data-synthesis-strategies>`              | ✅ | ❌ | ❌ |
-| {ref}`Validation decorators <decorators>`                                 | ✅ | ✅ | ✅ |
-| {ref}`Lazy validation <lazy-validation>`                                  | ✅ | ✅ | ✅ |
-| {ref}`Dropping inalid rows <drop-invalid-rows>`                           | ✅ | ❌ | ✅ |
-| {ref}`Pandera configuration <configuration>`                              | ✅ | ✅ | ✅ |
-| {ref}`Schema Inference <schema-inference>`                                | ✅ | ❌ | ❌ |
-| {ref}`Schema persistence <schema-persistence>`                            | ✅ | ❌ | ❌ |
-| {ref}`Data Format Conversion <data-format-conversion>`                    | ✅ | ❌ | ❌ |
-| {ref}`Pydantic type support <pydantic-integration>`                       | ✅ | ❌ | ❌ |
-| {ref}`FastAPI support <fastapi-integration>`                              | ✅ | ❌ | ❌ |
+| feature | pandas | pyspark | polars | ibis | pyarrow | datafusion |
+| :------ | ------ | ------- | ------ | ---- | ------- | ---------- |
+| {ref}`DataFrameSchema validation <dataframeschemas>`                      | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| {ref}`DataFrameModel validation <dataframe-models>`                       | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| {ref}`Nested DataFrameModels/DataFrameSchemas <nested-schemas>`           | ❌ | ❌ | ✅ | ❌ | ❌ | ❌ |
+| {ref}`SeriesSchema validation <seriesschemas>`                            | ✅ | 🚫 | ❌ | ❌ | ❌ | ❌ |
+| {ref}`Index/MultiIndex validation <index-validation>`                     | ✅ | 🚫 | 🚫 | 🚫 | 🚫 | 🚫 |
+| {ref}`Built-in and custom Checks <checks>`                                | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| {ref}`Groupby checks <column-check-groups>`                               | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| {ref}`Custom check registration <extensions>`                             | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ |
+| {ref}`Hypothesis testing <hypothesis>`                                    | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| {ref}`Built-in <dtype-validation>` and {ref}`custom <dtypes>` `DataType`s | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| {ref}`Preprocessing with Parsers <parsers>`                               | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| {ref}`Derived columns (ParsedField/ParsedColumn) <derived-columns>`       | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| {ref}`Decision parsing & semantic checks <decisions>`                     | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| {ref}`Data synthesis strategies <data-synthesis-strategies>`              | ✅ | ✅ | ✅ | ✅ | ❌ | ✅ |
+| {ref}`Validation decorators <decorators>`                                 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| {ref}`Lazy validation <lazy-validation>`                                  | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| {ref}`Dropping invalid rows <drop-invalid-rows>`                          | ✅ | ❌ | ✅ | ❌ | ✅ | ✅ |
+| {ref}`Pandera configuration <configuration>`                              | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| {ref}`Schema Inference <schema-inference>`                                | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| {ref}`Schema persistence <schema-persistence>`                            | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| {ref}`Data Format Conversion <data-format-conversion>`                    | ✅ | ❌ | ❌ | ❌ | ✅ | ✅ |
+| {ref}`Pydantic type support <pydantic-integration>`                       | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| {ref}`FastAPI support <fastapi-integration>`                              | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
 
 :::
 
@@ -376,6 +382,46 @@ Currently, pandera provides three validation backends: `pandas`, `pyspark`, and
 :::{note}
 The `dask`, `modin`, `geopandas`, and `pyspark.pandas` support in pandera all
 leverage the pandas validation backend.
+:::
+
+:::{note}
+The `pyarrow` and `datafusion` backends are served entirely by the
+{ref}`Narwhals-powered backend <narwhals-backend>`, so they need no opt-in
+configuration. These caveats apply to their columns above:
+
+- `coerce=True` is not yet implemented, so it emits a warning and reports a
+  `WRONG_DATATYPE` error rather than casting.
+- {ref}`Data format conversion <data-format-conversion>` covers `dict`,
+  `parquet` and `feather`, plus `csv` and `json` for `datafusion`.
+- A `datafusion.DataFrame` is a lazy query plan, so data-level checks only run
+  when the validation depth is set to `SCHEMA_AND_DATA`.
+
+See {ref}`PyArrow <pyarrow>` and {ref}`DataFusion <datafusion>` for details.
+:::
+
+:::{important}
+*new in 0.32.0*; Pandera ships an optional
+{ref}`Narwhals-powered backend <narwhals-backend>` that keeps validation
+fully lazy when possible. Install the extra for each backend you use and
+enable it with either of the following:
+
+```bash
+pip install 'pandera[narwhals,polars]'    # Polars
+pip install 'pandera[narwhals,ibis]'      # Ibis
+pip install 'pandera[narwhals,pyspark]'   # PySpark SQL
+
+export PANDERA_USE_NARWHALS_BACKEND=True
+```
+
+```python
+import pandera
+
+pandera.set_config(use_narwhals_backend=True)
+```
+
+You can call {func}`~pandera.set_config` before or after importing a pandera
+backend module. See {ref}`Backend registration <narwhals-backend-registration>`
+for details on lazy registration and runtime re-registration.
 :::
 
 
@@ -399,7 +445,7 @@ Submit issues, feature requests or bugfixes on
 There are many ways of getting help with your questions. You can ask a question
 on [Github Discussions](https://github.com/pandera-dev/pandera/discussions/categories/q-a)
 page or reach out to the maintainers and pandera community on
-[Discord](https://discord.gg/vyanhWuaKB)
+[Slack](https://flyte-org.slack.com/archives/C08FDTY2X3L)
 
 ```{toctree}
 :caption: Introduction
@@ -412,7 +458,7 @@ Official Website <https://union.ai/pandera>
 ```
 
 ```{toctree}
-:caption: User Guide
+:caption: Basics
 :hidden: true
 :maxdepth: 6
 
@@ -421,20 +467,46 @@ dataframe_models
 series_schemas
 dtype_validation
 checks
+dtypes
+lazy_validation
+error_report
+cli_guide
+```
+
+```{toctree}
+:caption: Tutorials
+:hidden: true
+:maxdepth: 2
+
+financial_reconciliation
+decision_parsing_tutorial
+```
+
+```{toctree}
+:caption: Advanced
+:hidden: true
+:maxdepth: 6
+
 hypothesis
 parsers
-dtypes
 decorators
 drop_invalid_rows
 schema_inference
-lazy_validation
-error_report
 data_synthesis_strategies
-extensions
 data_format_conversion
-supported_libraries
-integrations
+extensions
 configuration
+```
+
+```{toctree}
+:caption: Integrations
+:hidden: true
+:maxdepth: 6
+
+supported_libraries
+xarray_guide/index
+pytorch_guide/index
+integrations
 ```
 
 ```{toctree}
@@ -442,6 +514,7 @@ configuration
 :hidden: true
 :maxdepth: 6
 
+cli
 reference/index
 ```
 
@@ -460,7 +533,7 @@ consider citing the paper and/or software package.
 
 ### [Paper](https://conference.scipy.org/proceedings/scipy2020/niels_bantilan.html)
 
-```bash
+```
 @InProceedings{ niels_bantilan-proc-scipy-2020,
   author    = { {N}iels {B}antilan },
   title     = { pandera: {S}tatistical {D}ata {V}alidation of {P}andas {D}ataframes },
@@ -481,7 +554,7 @@ consider citing the paper and/or software package.
 
 ## License and Credits
 
-`pandera` is licensed under the [MIT license](https://github.com/pandera-dev/pandera/blob/main/LICENSE.txt).
+`pandera` is licensed under the [MIT license](https://github.com/pandera-dev/pandera/blob/main/LICENSE.txt)
 and is written and maintained by Niels Bantilan (niels@union.ai)
 
 # Indices and tables

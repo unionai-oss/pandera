@@ -6,7 +6,8 @@ together to implement the pandera schema specification.
 """
 
 from abc import ABC
-from typing import Any, FrozenSet, Iterable, List, NamedTuple, Optional, Union
+from collections.abc import Iterable
+from typing import Any, NamedTuple, Optional, Union
 
 # from pandera.api.base.checks import BaseCheck
 from pandera.errors import SchemaError, SchemaErrorReason
@@ -16,38 +17,39 @@ class CoreCheckResult(NamedTuple):
     """Namedtuple for holding results of core checks."""
 
     passed: bool
-    check: Optional[Union[str, "BaseCheck"]] = None  # type: ignore
-    check_index: Optional[int] = None
-    check_output: Optional[Any] = None
-    reason_code: Optional[SchemaErrorReason] = None
-    message: Optional[str] = None
-    failure_cases: Optional[Any] = None
-    schema_error: Optional[SchemaError] = None
-    original_exc: Optional[Exception] = None
+    check: Union[str, "BaseCheck"] | None = None  # type: ignore
+    check_index: int | None = None
+    check_output: Any | None = None
+    reason_code: SchemaErrorReason | None = None
+    message: str | None = None
+    failure_cases: Any | None = None
+    schema_error: SchemaError | None = None
+    original_exc: Exception | None = None
 
 
 class ColumnInfo(NamedTuple):
     """Column metadata used during validation."""
 
     sorted_column_names: Iterable
-    expanded_column_names: FrozenSet
-    destuttered_column_names: List
-    absent_column_names: List
-    regex_match_patterns: List
+    expanded_column_names: frozenset
+    destuttered_column_names: list
+    absent_column_names: list
+    regex_match_patterns: list | None = None
+    lazy_exclude_column_names: list | None = None
 
 
 class CoreParserResult(NamedTuple):
     """Namedtuple for holding core parser results."""
 
     passed: bool
-    parser: Optional[Union[str, "BaseParser"]] = None  # type: ignore
-    parser_index: Optional[int] = None
-    parser_output: Optional[Any] = None
-    reason_code: Optional[SchemaErrorReason] = None
-    message: Optional[str] = None
-    failure_cases: Optional[Any] = None
-    schema_error: Optional[SchemaError] = None
-    original_exc: Optional[Exception] = None
+    parser: Union[str, "BaseParser"] | None = None  # type: ignore
+    parser_index: int | None = None
+    parser_output: Any | None = None
+    reason_code: SchemaErrorReason | None = None
+    message: str | None = None
+    failure_cases: Any | None = None
+    schema_error: SchemaError | None = None
+    original_exc: Exception | None = None
 
 
 class BaseSchemaBackend(ABC):
@@ -64,10 +66,10 @@ class BaseSchemaBackend(ABC):
     def subsample(
         self,
         check_obj,
-        head: Optional[int] = None,
-        tail: Optional[int] = None,
-        sample: Optional[int] = None,
-        random_state: Optional[int] = None,
+        head: int | None = None,
+        tail: int | None = None,
+        sample: int | None = None,
+        random_state: int | None = None,
     ):
         """Subsamples a check object before applying check functions."""
         raise NotImplementedError
@@ -77,10 +79,10 @@ class BaseSchemaBackend(ABC):
         check_obj,
         schema,
         *,
-        head: Optional[int] = None,
-        tail: Optional[int] = None,
-        sample: Optional[int] = None,
-        random_state: Optional[int] = None,
+        head: int | None = None,
+        tail: int | None = None,
+        sample: int | None = None,
+        random_state: int | None = None,
         lazy: bool = False,
         inplace: bool = False,
     ):
@@ -116,6 +118,7 @@ class BaseSchemaBackend(ABC):
     def run_schema_component_checks(
         self,
         check_obj,
+        schema,
         schema_components,
         lazy,
     ):
@@ -139,7 +142,7 @@ class BaseSchemaBackend(ABC):
         raise NotImplementedError
 
     def failure_cases_metadata(
-        self, schema_name: str, schema_errors: List[SchemaError]
+        self, schema_name: str, schema_errors: list[SchemaError]
     ):
         """Get failure cases metadata for lazy validation."""
         raise NotImplementedError
@@ -152,7 +155,7 @@ class BaseSchemaBackend(ABC):
 class BaseCheckBackend(ABC):
     """Abstract base class for a check backend implementation."""
 
-    def __init__(self, check):  # pylint: disable=unused-argument
+    def __init__(self, check):
         """Initializes a check backend object."""
 
     def __call__(self, check_obj, key=None):
@@ -194,7 +197,7 @@ class BaseCheckBackend(ABC):
 class BaseParserBackend(ABC):
     """Abstract base class for a parser backend implementation."""
 
-    def __init__(self, parser):  # pylint: disable=unused-argument
+    def __init__(self, parser):
         """Initializes a parser backend object."""
 
     def __call__(self, parse_obj, key=None):

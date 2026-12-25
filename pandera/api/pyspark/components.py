@@ -1,29 +1,37 @@
-"""Core pyspark schema component specifications."""
+"""Core PySpark schema component specifications."""
 
-from typing import Any, Dict, Iterable, Optional, Tuple, Union
+from collections.abc import Iterable
+from typing import Any, Optional, Union
 
-import pyspark.sql as ps
+from pandera.api.base.types import CheckList, ParserList
+from pandera.api.dataframe.components import ComponentSchema
+from pandera.backends.pyspark.register import register_pyspark_backends
+from pandera.dtypes import DataType
+from pandera.engines import pyspark_engine
+from pandera.utils import is_regex
 
-from pandera.api.base.error_handler import ErrorHandler
-from pandera.api.pyspark.column_schema import ColumnSchema
-from pandera.api.pyspark.types import CheckList, PySparkDtypeInputTypes
+from .types import (
+    PySparkDataFrameTypes,
+    PySparkDtypeInputTypes,
+    PySparkFrame,
+)
 
 
-class Column(ColumnSchema):
+class Column(ComponentSchema[PySparkDataFrameTypes]):
     """Validate types and properties of DataFrame columns."""
 
     def __init__(
         self,
-        dtype: PySparkDtypeInputTypes = None,
-        checks: Optional[CheckList] = None,
+        dtype: PySparkDtypeInputTypes | None = None,
+        checks: CheckList | None = None,
         nullable: bool = False,
         coerce: bool = False,
         required: bool = True,
-        name: Union[str, Tuple[str, ...], None] = None,
+        name: Union[str, tuple[str, ...], None] = None,
         regex: bool = False,
-        title: Optional[str] = None,
-        description: Optional[str] = None,
-        metadata: Optional[dict] = None,
+        title: str | None = None,
+        description: str | None = None,
+        metadata: dict | None = None,
     ) -> None:
         """Create column validator object.
 
@@ -48,22 +56,25 @@ class Column(ColumnSchema):
 
         :example:
 
-        >>> import pyspark as ps
-        >>> from pyspark.sql import SparkSession
-        >>> import pandera.pyspark as pa
-        >>>
-        >>>
-        >>> schema = pa.DataFrameSchema({
-        ...     "column": pa.Column(str)
-        ... })
-        >>> spark = SparkSession.builder.getOrCreate()
-        >>> schema.validate(spark.createDataFrame([{"column": "foo"},{ "column":"bar"}])).show()
-            +------+
-            |column|
-            +------+
-            |   foo|
-            |   bar|
-            +------+
+        .. doctest::
+            :skipif: SKIP_PYSPARK_TYPING
+
+            >>> import pyspark as ps
+            >>> from pyspark.sql import SparkSession
+            >>> import pandera.pyspark as pa
+            >>>
+            >>>
+            >>> schema = pa.DataFrameSchema({
+            ...     "column": pa.Column(str)
+            ... })
+            >>> spark = SparkSession.builder.getOrCreate()
+            >>> schema.validate(spark.createDataFrame([{"column": "foo"},{ "column":"bar"}])).show()
+                +------+
+                |column|
+                +------+
+                |   foo|
+                |   bar|
+                +------+
 
         See :ref:`here<column>` for more usage details.
         """
@@ -77,14 +88,27 @@ class Column(ColumnSchema):
             description=description,
             metadata=metadata,
         )
-        if name is not None and not isinstance(name, str) and regex:
+
+        self.required = required
+        self.regex = regex
+
+    def _validate_attributes(self):
+        if (
+            self.name is not None
+            and not isinstance(self.name, str)
+            and self.regex
+        ):
             raise ValueError(
                 "You cannot specify a non-string name when setting regex=True"
             )
-        self.required = required
-        self.name = name
-        self.regex = regex
-        self.metadata = metadata
+
+    @staticmethod
+    def register_default_backends(check_obj_cls: type):
+        from pandera.config import CONFIG
+
+        register_pyspark_backends(
+            use_narwhals_backend=CONFIG.use_narwhals_backend
+        )
 
     @property
     def _allow_groupby(self) -> bool:
@@ -92,7 +116,25 @@ class Column(ColumnSchema):
         return True
 
     @property
-    def properties(self) -> Dict[str, Any]:
+    def dtype(
+        self,
+    ) -> DataType:
+        """Get the dtype property."""
+        return self._dtype  # type: ignore
+
+    @dtype.setter
+    def dtype(self, value: PySparkDtypeInputTypes) -> None:
+        """Set the pyspark dtype property."""
+        self._dtype = pyspark_engine.Engine.dtype(value) if value else None  # pylint:disable=no-value-for-parameter
+
+    @property
+    def selector(self):
+        if self.name is not None and not is_regex(self.name) and self.regex:
+            return f"^{self.name}$"
+        return self.name
+
+    @property
+    def properties(self) -> dict[str, Any]:
         """Get column properties."""
         return {
             "dtype": self.dtype,
@@ -107,26 +149,16 @@ class Column(ColumnSchema):
             "metadata": self.metadata,
         }
 
-    def set_name(self, name: str):
-        """Used to set or modify the name of a column object.
-
-        :param str name: the name of the column object
-
-        """
-        self.name = name
-        return self
-
     def validate(
         self,
-        check_obj: ps.DataFrame,
-        head: Optional[int] = None,
-        tail: Optional[int] = None,
-        sample: Optional[int] = None,
-        random_state: Optional[int] = None,
-        lazy: bool = True,
+        check_obj: PySparkFrame,
+        head: int | None = None,
+        tail: int | None = None,
+        sample: int | None = None,
+        random_state: int | None = None,
+        lazy: bool = False,
         inplace: bool = False,
-        error_handler: ErrorHandler = None,
-    ) -> ps.DataFrame:
+    ) -> PySparkFrame:
         """Validate a Column in a DataFrame object.
 
         :param check_obj: pyspark DataFrame to validate.
@@ -142,7 +174,6 @@ class Column(ColumnSchema):
             ``SchemaError`` as soon as one occurs.
         :param inplace: if True, applies coercion to the object of validation,
             otherwise creates a copy of the data.
-        :param error_handler: pyspark error handler object to provide the error in a dictionary format.
         :returns: validated DataFrame.
         """
         return self.get_backend(check_obj).validate(
@@ -154,18 +185,18 @@ class Column(ColumnSchema):
             random_state=random_state,
             lazy=lazy,
             inplace=inplace,
-            error_handler=error_handler,
         )
 
     def get_regex_columns(self, check_obj: Any) -> Iterable:
         """Get matching column names based on regex column name pattern.
 
-        :param columns: columns to regex pattern match
+        :param check_obj: dataframe whose column names are matched against
+            the regex pattern
         :returns: matching columns
         """
-        return self.get_backend(check_type=ps.DataFrame).get_regex_columns(
-            self, check_obj
-        )
+        return self.get_backend(
+            check_type=PySparkDataFrameTypes
+        ).get_regex_columns(self, check_obj)
 
     def __eq__(self, other):
         if not isinstance(other, self.__class__):

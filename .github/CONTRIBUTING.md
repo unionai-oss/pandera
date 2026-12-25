@@ -34,32 +34,33 @@ Pandera offers a `environment.yml` to set up a conda-based environment and
 
 ### Environment Setup
 
-#### Option 1: `miniconda` Setup
-
-Install [miniconda](https://docs.conda.io/en/latest/miniconda.html), then run:
+This project recommends using [uv](https://docs.astral.sh/uv) to manage the
+development environment. If you don't have `uv` yet, install it with the
+standalone installer (see the
+[uv installation guide](https://docs.astral.sh/uv/getting-started/installation/)
+for other options, such as `pipx install uv`):
 
 ```bash
-conda create -n pandera-dev python=3.11  # or any python version 3.7+
-conda env update -n pandera-dev -f environment.yml
-conda activate pandera-dev
-pip install -e .
+curl -LsSf https://astral.sh/uv/install.sh | sh
 ```
 
-#### Option 2: `virtualenv` Setup
+Avoid `pip install uv` into your system Python: on Debian, Ubuntu and other
+distributions that mark it as externally managed
+([PEP 668](https://peps.python.org/pep-0668/)), it fails with
+`error: externally-managed-environment`.
+
+Then create the environment:
 
 ```bash
-pip install virtualenv
-virtualenv .venv/pandera-dev
-source .venv/pandera-dev/bin/activate
-pip install --upgrade pip
-pip install -r dev/requirements-3.11.txt  # or any python version 3.7+
-pip install -e .
+uv venv
+uv sync --all-extras
+source .venv/bin/activate
 ```
 
 #### Run Tests
 
 ```bash
-pytest tests
+uv run pytest tests/ --ignore=tests/pyspark  # remove the `ignore` flag to test pyspark as well
 ```
 
 #### Build Documentation Locally
@@ -70,52 +71,39 @@ make docs
 
 #### Adding New Dependencies
 
-This repo uses [mamba](https://github.com/mamba-org/mamba), which is a faster
-implementation of [miniconda](https://docs.conda.io/en/latest/miniconda.html),
-to run the `nox` test suite. Simply install it via conda-forge:
-
-```bash
-conda install -c conda-forge mamba
-```
-
 To add new dependencies to the project, first alter the `environment.yml` file. Then to sync the dependencies from the `environment.yml` file to the `requirements.in`, run the following command:
 
 ```bash
-make nox-requirements
+make deps-from-environment.yml
 ```
 
-This will:
+This will invoke `python scripts/generate_pip_deps_from_conda.py` to convert
+`environment.yml` to a `requirements.in` file. This is so that you can install
+your development environment using the package manager of your choice like
+`pip`, `uv`, `conda`, etc.
 
-- Invoke `python scripts/generate_pip_deps_from_conda.py` to convert `environment.yml`
-  to a `requirements.in` file.
-- Use `pip-compile` via the `uv` package to create requirements files in the
-  `ci` and `dev` directories. The `ci` requirements files are used by github
-   actions, while those in the `dev` directory should be used to create local
-   development enviornments.
-
-You can use the resulting `requirements-{3.x}.txt` file to install your dependencies
-with `pip`:
-
-```bash
-pip install -r dev/requirements-{3.x}.txt  # replace {3.x} with desired python version
-```
-
-Moreover to add new extra dependencies in setup.py, it is necessary to add it to
-the **_extras_require** dictionary.
+Moreover to add new extra dependencies in `pyproject.toml`, it is necessary to
+add it to the `dependencies` and `[project.optional-dependencies]` section.
 
 
-#### Set up `pre-commit`
+#### Set up `prek`
 
-This project uses [pre-commit](https://pre-commit.com/) to ensure that code
+This project uses [prek](https://prek.j178.dev/) to ensure that code
 standard checks pass locally before pushing to the remote project repo. Follow
-the [installation instructions](https://pre-commit.com/#installation), then
-set up hooks with `pre-commit install`. After, `black`, `pylint` and `mypy`
-checks should be run with every commit.
+the [installation instructions](https://prek.j178.dev/installation/), then
+set up hooks with `prek install`. After that, the configured checks,
+including Ruff linting and formatting, Mypy, and other hooks, will run
+with every commit.
+
+For VS Code users, the repository recommends the Ruff extension and
+configures it as the default Python formatter. Enable Format on Save
+in your editor if you want Python files formatted automatically when
+saving.
 
 Make sure everything is working correctly by running
 
 ```bash
-pre-commit run --all
+prek run --all-files
 ```
 
 ### Making Changes
@@ -150,6 +138,9 @@ do not break any tests by running:
 make nox-tests
 ```
 
+This will run the full test suite that matches the tests that are run on
+github actions, defined in `.github/workflows/ci-tests.yml`.
+
 ### Run a Specific Test Suite Locally
 
 The above command will run the tests in mamba virtual environments for all of
@@ -164,16 +155,16 @@ You should see an output like this:
 
 ```bash
 ...
-* tests(extra='core', pydantic='1.10.11', python='3.8', pandas='1.5.3') -> Run the test suite.
-* tests(extra='strategies', pydantic='1.10.11', python='3.8', pandas='1.5.3') -> Run the test suite.
-* tests(extra='hypotheses', pydantic='1.10.11', python='3.8', pandas='1.5.3') -> Run the test suite.
+* tests-3.9(extra='pandas', pandas='2.1.1', pydantic='1.10.11') -> Run the test suite.
+* tests-3.9(extra='strategies', pandas='2.2.3', pydantic='2.10.6') -> Run the test suite.
+* tests-3.9(extra='hypotheses', pandas='2.2.3', pydantic='2.10.6') -> Run the test suite.
 ...
 ```
 
 Then run a specific test condition with:
 
 ```bash
-nox -db mamba --envdir .nox-mamba -s "tests(extra='core', pydantic='1.10.11', python='3.8', pandas='1.5.3')"
+nox -db uv -s "tests(extra='core', pydantic='1.10.11', python='3.9', pandas='2.1.1')"
 ```
 
 ### Project Releases
@@ -196,9 +187,9 @@ ideas for documentation improvements, you can create a new issue [here](https://
 
 This project uses Sphinx for auto-documentation and RST syntax for docstrings.
 Once you have the code downloaded and you find something that is in need of some
-TLD, take a look at the [Sphinx](https://www.sphinx-doc.org/en/1.0/rest.html)
+TLD, take a look at the [Sphinx](https://www.sphinx-doc.org/en/master/usage/restructuredtext/basics.html)
 documentation or well-documented
-[examples](https://pandera.readthedocs.io/en/stable/_modules/pandera/schemas.html#DataFrameSchema)
+[examples](https://pandera.readthedocs.io/en/stable/dataframe_schemas.html)
 within the codebase for guidance on contributing.
 
 You can build the html documentation by running `nox -s docs`. The built
@@ -255,7 +246,9 @@ for each pull request.
 If specifying a single column DataFrame, this can be expressed as a one-liner:
 
 ```python
-DataFrameSchema({"col1": Column(...)})
+from pandera.pandas import Check, Column, DataFrameSchema
+
+DataFrameSchema({"col1": Column(int)})
 ```
 
 If specifying one column with multiple lines, or multiple columns:
@@ -266,8 +259,8 @@ DataFrameSchema(
         "col1": Column(
             int,
             checks=[
-                Check(...),
-                Check(...),
+                Check.ge(0),
+                Check.lt(100),
             ]
         ),
     }
@@ -292,10 +285,11 @@ DataFrameSchema(
             int,
             nullable=True,
             coerce=True,
-            ...
+            checks=Check.ge(0),
         ),
         "b": Column(
-            ...,
+            str,
+            checks=Check.isin(["x", "y", "z"]),
         )
     },
     strict=True)

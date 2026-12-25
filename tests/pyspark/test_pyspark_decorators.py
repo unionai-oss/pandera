@@ -1,7 +1,5 @@
 """This module is to test the behaviour change based on defined config in pandera"""
 
-# pylint:disable=import-outside-toplevel,abstract-method
-
 import logging
 from contextlib import nullcontext as does_not_raise
 
@@ -10,9 +8,13 @@ import pytest
 from pyspark.sql import DataFrame
 
 from pandera.backends.pyspark.decorators import cache_check_obj
-from pandera.config import config_context
+from pandera.config import CONFIG, config_context
 from pandera.pyspark import Check, Column, DataFrameSchema
 from tests.pyspark.conftest import spark_df
+
+pytestmark = pytest.mark.parametrize(
+    "spark_session", ["spark", "spark_connect"]
+)
 
 
 class TestPanderaDecorators:
@@ -20,9 +22,12 @@ class TestPanderaDecorators:
 
     sample_data = [("Bread", 9), ("Cutter", 15)]
 
-    def test_cache_dataframe_requirements(self, spark, sample_spark_schema):
+    def test_cache_dataframe_requirements(
+        self, spark_session, sample_spark_schema, request
+    ):
         """Validates if decorator can only be applied in a proper function."""
         # Set expected properties in Config object
+        spark = request.getfixturevalue(spark_session)
         input_df = spark_df(spark, self.sample_data, sample_spark_schema)
 
         class FakeDataFrameSchemaBackend:
@@ -63,28 +68,84 @@ class TestPanderaDecorators:
         "cache_enabled,keep_cache_enabled,"
         "expected_caching_message,expected_unpersisting_message",
         [
-            (True, True, True, None),
-            (True, False, True, True),
-            (False, True, None, None),
-            (False, False, None, None),
+            pytest.param(
+                True,
+                True,
+                True,
+                None,
+                marks=pytest.mark.xfail(
+                    CONFIG.use_narwhals_backend,
+                    reason=(
+                        "narwhals backend does not use PySpark caching "
+                        "decorators; cache/unpersist log messages are not "
+                        "emitted"
+                    ),
+                    strict=True,
+                ),
+            ),
+            pytest.param(
+                True,
+                False,
+                True,
+                True,
+                marks=pytest.mark.xfail(
+                    CONFIG.use_narwhals_backend,
+                    reason=(
+                        "narwhals backend does not use PySpark caching "
+                        "decorators; cache/unpersist log messages are not "
+                        "emitted"
+                    ),
+                    strict=True,
+                ),
+            ),
+            pytest.param(
+                False,
+                True,
+                None,
+                None,
+                marks=pytest.mark.xfail(
+                    CONFIG.use_narwhals_backend,
+                    reason=(
+                        "narwhals backend raises SchemaErrors when price_val "
+                        "column is missing from the DataFrame; native PySpark "
+                        "attaches errors lazily and returns a DataFrame"
+                    ),
+                    strict=True,
+                ),
+            ),
+            pytest.param(
+                False,
+                False,
+                None,
+                None,
+                marks=pytest.mark.xfail(
+                    CONFIG.use_narwhals_backend,
+                    reason=(
+                        "narwhals backend raises SchemaErrors when price_val "
+                        "column is missing from the DataFrame; native PySpark "
+                        "attaches errors lazily and returns a DataFrame"
+                    ),
+                    strict=True,
+                ),
+            ),
         ],
         scope="function",
     )
-
-    # pylint:disable=too-many-locals
     def test_cache_dataframe_settings(
         self,
-        spark,
+        spark_session,
         sample_spark_schema,
         cache_enabled,
         keep_cache_enabled,
         expected_caching_message,
         expected_unpersisting_message,
         caplog,
+        request,
     ):
         """This function validates that caching/unpersisting works as expected."""
         # Set expected properties in Config object
         # Prepare test data
+        spark = request.getfixturevalue(spark_session)
         input_df = spark_df(spark, self.sample_data, sample_spark_schema)
         pandera_schema = DataFrameSchema(
             {
@@ -107,19 +168,19 @@ class TestPanderaDecorators:
         CACHE_MESSAGE = "Caching dataframe..."
         UNPERSIST_MESSAGE = "Unpersisting dataframe..."
         if expected_caching_message:
-            assert (
-                CACHE_MESSAGE in caplog.text
-            ), "Debugging info has no information about caching the dataframe."
+            assert CACHE_MESSAGE in caplog.text, (
+                "Debugging info has no information about caching the dataframe."
+            )
         else:
-            assert (
-                CACHE_MESSAGE not in caplog.text
-            ), "Debugging info has information about caching. It shouldn't."
+            assert CACHE_MESSAGE not in caplog.text, (
+                "Debugging info has information about caching. It shouldn't."
+            )
 
         if expected_unpersisting_message:
-            assert (
-                UNPERSIST_MESSAGE in caplog.text
-            ), "Debugging info has no information about unpersisting the dataframe."
+            assert UNPERSIST_MESSAGE in caplog.text, (
+                "Debugging info has no information about unpersisting the dataframe."
+            )
         else:
-            assert (
-                UNPERSIST_MESSAGE not in caplog.text
-            ), "Debugging info has information about unpersisting. It shouldn't."
+            assert UNPERSIST_MESSAGE not in caplog.text, (
+                "Debugging info has information about unpersisting. It shouldn't."
+            )

@@ -16,9 +16,14 @@ import logging as pylogging
 # documentation root, use os.path.abspath to make it absolute, like shown here.
 #
 import os
+import re
 import shutil
 import subprocess
 import sys
+import time
+import urllib.error
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 import sphinx.application
 from sphinx.util import logging
@@ -26,6 +31,58 @@ from sphinx.util import logging
 import pandera
 
 sys.path.insert(0, os.path.abspath("../.."))
+
+
+def _java_specification_major() -> int | None:
+    """Return Java major version, or None if java is missing or unparsable."""
+    try:
+        proc = subprocess.run(
+            ["java", "-XshowSettings:properties", "-version"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        err = proc.stderr or ""
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    for line in err.splitlines():
+        line = line.strip()
+        if not line.startswith("java.specification.version"):
+            continue
+        parts = line.split("=", 1)
+        if len(parts) != 2:
+            continue
+        raw = parts[1].strip()
+        try:
+            if raw.startswith("1."):
+                return int(raw.split(".", 1)[1])
+            return int(re.match(r"(\d+)", raw).group(1))
+        except (ValueError, AttributeError):
+            return None
+    return None
+
+
+def _ensure_pyspark_jdk24_jvm_opts() -> None:
+    """Let local Spark start on JDK 24 (Hadoop UGI / Subject.getSubject).
+
+    See JEP 486. Notebook kernels inherit this process env. Only applies to
+    JDK 24: on JDK 25+ the JVM hard-fails at startup ("Enabling a Security
+    Manager is not supported") if this flag is present at all, and Spark
+    starts fine there without it, so this is a no-op outside JDK 24.
+    """
+    flag = "-Djava.security.manager=allow"
+    if flag in os.environ.get("JAVA_TOOL_OPTIONS", ""):
+        return
+    major = _java_specification_major()
+    if major != 24:
+        return
+    prev = os.environ.get("JAVA_TOOL_OPTIONS", "").strip()
+    os.environ["JAVA_TOOL_OPTIONS"] = (
+        f"{prev} {flag}".strip() if prev else flag
+    )
+
+
+_ensure_pyspark_jdk24_jvm_opts()
 
 
 # -- Project information -----------------------------------------------------
@@ -50,7 +107,7 @@ extensions = [
     "sphinx.ext.linkcode",  # link to github, see linkcode_resolve() below
     "sphinx_copybutton",
     "sphinx_design",
-    # "sphinx_docsearch",
+    "sphinxcontrib.typer",
     "myst_nb",
 ]
 
@@ -70,6 +127,29 @@ except ImportError:
 else:
     SKIP_STRATEGY = False
 
+try:
+    from pyspark.sql import SparkSession
+    # Try to create a SparkSession to check if Java is available
+    try:
+        spark = SparkSession.builder.getOrCreate()
+        spark.stop()
+        SKIP_PYSPARK = False
+    except Exception:
+        SKIP_PYSPARK = True
+except ImportError:
+    SKIP_PYSPARK = True
+
+try:
+    import pyspark.sql._typing
+    SKIP_PYSPARK_TYPING = False
+except ImportError:
+    SKIP_PYSPARK_TYPING = True
+
+try:
+    import frictionless
+    SKIP_FRICTIONLESS_TESTS = False
+except ImportError:
+    SKIP_FRICTIONLESS_TESTS = True
 
 SKIP = sys.version_info < (3, 6)
 PY36 = sys.version_info < (3, 7)
@@ -112,7 +192,15 @@ master_doc = "index"
 # List of patterns, relative to source directory, that match files and
 # directories to ignore when looking for source files.
 # This pattern also affects html_static_path and html_extra_path.
-exclude_patterns = [".ipynb_checkpoints/*", "notebooks/try_pandera.ipynb"]
+exclude_patterns = [
+    ".ipynb_checkpoints/*",
+    "notebooks/try_pandera.ipynb",
+    "_intersphinx_cache/*",
+]
+
+# sphinxcontrib-typer emits pdf/png image nodes for non-html builders (e.g.
+# the doctest builder), but those files are only generated for the html build.
+suppress_warnings = ["image.not_readable"]
 
 autoclass_content = "both"
 
@@ -135,8 +223,9 @@ html_theme = "furo"
 # documentation.
 
 announcement = """
-📢 Pandera 0.19.0 now supports <a href="polars.html">Polars</a> 🎉.
-If you like this project, <a href='https://github.com/unionai-oss/pandera' target='_blank'>give us a star ⭐️! </a>
+📢 New in Pandera 0.37.0: synthesize realistic data with
+<a href='./data_synthesis_strategies.html#synthesis-backends'>Faker-backed
+data synthesis</a> on every backend.
 """
 
 html_logo = "_static/pandera-banner.png"
@@ -167,10 +256,15 @@ html_theme_options = {
 html_static_path = ["_static"]
 
 html_css_files = [
-    "default.css",
     "https://cdnjs.cloudflare.com/ajax/libs/font-awesome/4.7.0/css/font-awesome.min.css",
+    "https://cdn.jsdelivr.net/npm/@docsearch/css@3",
+    "default.css",
 ]
-html_js_files = ["custom.js"]
+html_js_files = [
+    "custom.js",
+    "https://cdn.jsdelivr.net/npm/@docsearch/js@3",
+    "docsearch_config.js",
+]
 
 autosummary_generate = True
 autosummary_generate_overwrite = False
@@ -182,13 +276,110 @@ autosummary_filename_map = {
 intersphinx_mapping = {
     "python": ("https://docs.python.org/3/", None),
     "numpy": ("https://numpy.org/doc/stable/", None),
-    "pandas": ("https://pandas.pydata.org/pandas-docs/stable/", None),
+    "pandas": ("https://pandas.pydata.org/docs/", None),
     "dask": ("https://docs.dask.org/en/latest/", None),
     "pyspark": ("https://spark.apache.org/docs/latest/api/python/", None),
     "modin": ("https://modin.readthedocs.io/en/latest/", None),
     "polars": ("https://docs.pola.rs/py-polars/html/", None),
     "typeguard": ("https://typeguard.readthedocs.io/en/stable/", None),
+    "xarray": ("https://docs.xarray.dev/en/stable/", None),
 }
+
+
+# -- Intersphinx inventory prefetch ------------------------------------------
+# Sphinx fetches the remote intersphinx inventories at build time, and a
+# transient network error (e.g. a CDN 503) is reported as a warning, which
+# fails the build under -W (warnings-as-errors). To keep the build resilient
+# to that kind of flakiness, download each inventory into
+# ``_intersphinx_cache/`` (with retries and a TTL) and point
+# ``intersphinx_mapping`` at the local copies. The target URIs are left
+# untouched, so cross-references still resolve to the published docs.
+
+_INTERSPHINX_CACHE_DIR = os.path.join(root_dir, "_intersphinx_cache")
+_INTERSPHINX_CACHE_TTL = int(
+    os.getenv("PANDERA_DOCS_INTERSPHINX_TTL", "86400")
+)
+
+
+def _is_valid_inventory(data: bytes) -> bool:
+    """Guard against writing HTML error pages into the cache."""
+    return data.startswith(b"# Sphinx inventory version")
+
+
+def _fetch_inventory_with_retries(
+    url: str,
+    dest: str,
+    attempts: int = 4,
+    timeout: float = 20.0,
+) -> bool:
+    """Download *url* to *dest*, retrying with exponential backoff."""
+    for attempt in range(1, attempts + 1):
+        try:
+            request = urllib.request.Request(
+                url, headers={"User-Agent": "pandera-docs (intersphinx)"}
+            )
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                data = response.read()
+            if _is_valid_inventory(data):
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                tmp_path = f"{dest}.tmp"
+                with open(tmp_path, "wb") as fh:
+                    fh.write(data)
+                os.replace(tmp_path, dest)
+                return True
+        except (OSError, ValueError) as exc:
+            print(
+                f"[intersphinx] {url}: attempt {attempt}/{attempts} "
+                f"failed: {exc}"
+            )
+        if attempt < attempts:
+            time.sleep(2.0 * 2 ** (attempt - 1))
+    return False
+
+
+def _prefetch_intersphinx_inventories(mapping):
+    """Point each mapping entry at a locally cached inventory file.
+
+    Falls back to the previous cache copy if the download keeps failing; if
+    there is no cache at all, keeps the live location so the build fails
+    loudly rather than silently losing the cross-references.
+    """
+
+    def prepare(name: str, base_url: str):
+        inv_url = base_url.rstrip("/") + "/objects.inv"
+        dest = os.path.join(_INTERSPHINX_CACHE_DIR, name, "objects.inv")
+        cached = os.path.isfile(dest)
+        fresh_enough = (
+            cached
+            and time.time() - os.path.getmtime(dest) < _INTERSPHINX_CACHE_TTL
+        )
+        if not fresh_enough:
+            if not _fetch_inventory_with_retries(inv_url, dest):
+                if not cached:
+                    print(
+                        f"[intersphinx] {name}: download failed and no "
+                        f"cached copy exists; sphinx will attempt a live "
+                        f"fetch and fail the build if it also fails"
+                    )
+                    return name, (base_url, None)
+                print(
+                    f"[intersphinx] {name}: using cached copy "
+                    f"({inv_url} unreachable)"
+                )
+        location = os.path.relpath(dest, root_dir).replace(os.sep, "/")
+        return name, (base_url, location)
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(
+            pool.map(
+                lambda item: prepare(item[0], item[1]),
+                [(name, url) for name, (url, _loc) in mapping.items()],
+            )
+        )
+    return dict(results)
+
+
+intersphinx_mapping = _prefetch_intersphinx_inventories(intersphinx_mapping)
 
 # strip prompts
 copybutton_prompt_text = (
@@ -249,8 +440,26 @@ class FilterTypeAnnotationWarnings(pylogging.Filter):
         )
 
 
+class FilterExternalPackageModinDocUtilsWarnings(pylogging.Filter):
+    def filter(self, record: pylogging.LogRecord) -> bool:
+        return not (
+            "modin" in record.location
+            and record.getMessage().startswith(
+                (
+                    "Inline strong start-string without end-string",
+                    "Inline interpreted text or phrase reference start-string "
+                    "without end-string",
+                    "Unexpected section title",
+                )
+            )
+        )
+
+
 logging.getLogger("sphinx_autodoc_typehints").logger.addFilter(
     FilterTypeAnnotationWarnings()
+)
+logging.getLogger("sphinx.util.docutils").logger.addFilter(
+    FilterExternalPackageModinDocUtilsWarnings()
 )
 
 
@@ -312,16 +521,18 @@ myst_enable_extensions = [
 ]
 myst_heading_anchors = 3
 
-myst_heading_anchors = 3
-
-nb_execution_mode = "auto"
+nb_execution_mode = os.getenv("PANDERA_DOCS_NB_EXECUTION_MODE", "auto")
 nb_execution_timeout = 60
 nb_execution_excludepatterns = ["_contents/try_pandera.ipynb"]
 
-# # docsearch configuration
-# docsearch_app_id = "GA9NROLUXR"
-# docsearch_api_key = os.getenv("DOCSEARCH_SEARCH_API_KEY")
-# docsearch_index_name = "pandera"
+# docsearch configuration
+docsearch_container = "#docsearch"
+docsearch_app_id = os.getenv("DOCSEARCH_SEARCH_APP_ID", "GA9NROLUXR")
+docsearch_api_key = os.getenv("DOCSEARCH_SEARCH_API_KEY", "<PLACEHOLDER>")
+docsearch_index_name = os.getenv("DOCSEARCH_INDEX_NAME", "pandera")
+docsearch_search_parameters = {
+    "facetFilters": [f"version:{os.getenv('READTHEDOCS_VERSION', 'stable')}"]
+}
 
 
 class CustomWarningSuppressor(pylogging.Filter):
@@ -356,13 +567,56 @@ class CustomWarningSuppressor(pylogging.Filter):
         return True
 
 
-def setup(app: sphinx.application.Sphinx) -> None:
-    """Setup root logger for Sphinx"""
+def add_warning_suppressor(app: sphinx.application.Sphinx) -> None:
     logger = pylogging.getLogger("sphinx")
-
-    warning_handler, *_ = [
+    warning_handler, *_ = (
         h
         for h in logger.handlers
         if isinstance(h, logging.WarningStreamHandler)
-    ]
+    )
     warning_handler.filters.insert(0, CustomWarningSuppressor(app))
+
+
+def add_docsearch_config(app: sphinx.application.Sphinx) -> None:
+    app.add_config_value(
+        "docsearch_app_id", default="", rebuild="html", types=[str]
+    )
+    app.add_config_value(
+        "docsearch_api_key", default="", rebuild="html", types=[str]
+    )
+    app.add_config_value(
+        "docsearch_index_name", default="", rebuild="html", types=[str]
+    )
+    app.add_config_value(
+        "docsearch_container",
+        default="#docsearch",
+        rebuild="html",
+        types=[str],
+    )
+    app.add_config_value(
+        "docsearch_search_parameters", default="", rebuild="html", types=[dict]
+    )
+
+
+def add_docsearch_assets(
+    app: sphinx.application.Sphinx, config: sphinx.application.Config
+):
+    app.add_js_file("docsearch_config.js", loading_method="defer")
+
+    # Update global context
+    config.html_context.update(
+        {
+            "docsearch_app_id": config.docsearch_app_id,
+            "docsearch_api_key": app.config.docsearch_api_key,
+            "docsearch_index_name": app.config.docsearch_index_name,
+            "docsearch_container": app.config.docsearch_container,
+            "docsearch_search_parameters": app.config.docsearch_search_parameters,
+        }
+    )
+
+
+def setup(app: sphinx.application.Sphinx) -> None:
+    add_warning_suppressor(app)
+    add_docsearch_config(app)
+
+    app.connect("config-inited", add_docsearch_assets)

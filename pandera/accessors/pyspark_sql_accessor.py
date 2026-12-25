@@ -1,8 +1,10 @@
-"""Custom accessor functionality for PySpark.Sql. Register pyspark accessor for pandera schema metadata.
-"""
+"""Custom accessor functionality for PySpark.Sql. Register pyspark accessor for pandera schema metadata."""
 
+import logging
 import warnings
-from typing import Optional
+
+import pyspark
+from packaging import version
 
 from pandera.api.base.error_handler import ErrorHandler
 from pandera.api.pyspark.container import DataFrameSchema
@@ -11,14 +13,17 @@ Schemas = DataFrameSchema  # type: ignore
 Errors = ErrorHandler  # type: ignore
 
 
+logger = logging.getLogger(__name__)
+
+
 class PanderaAccessor:
     """Pandera accessor for pyspark object."""
 
     def __init__(self, pyspark_obj):
         """Initialize the pandera accessor."""
         self._pyspark_obj = pyspark_obj
-        self._schema: Optional[Schemas] = None
-        self._errors: Optional[Errors] = None
+        self._schema: Schemas | None = None
+        self._errors: Errors | None = None
 
     @staticmethod
     def check_schema_type(schema: Schemas):  # type: ignore
@@ -32,17 +37,17 @@ class PanderaAccessor:
         return self._pyspark_obj
 
     @property
-    def schema(self) -> Optional[Schemas]:  # type: ignore
+    def schema(self) -> Schemas | None:  # type: ignore
         """Access schema metadata."""
         return self._schema
 
     @property
-    def errors(self) -> Optional[Errors]:  # type: ignore
+    def errors(self) -> Errors | None:  # type: ignore
         """Access errors details."""
         return self._errors
 
     @errors.setter
-    def errors(self, value: Optional[Errors]):  # type: ignore
+    def errors(self, value: Errors | None):  # type: ignore
         """Set errors details."""
         self._errors = value
 
@@ -87,7 +92,7 @@ def _register_accessor(name, cls):
         if hasattr(cls, name):
             msg = (
                 f"registration of accessor {accessor} under name '{name}' for "
-                "type {cls.__name__} is overriding a preexisting attribute "
+                f"type {cls.__name__} is overriding a preexisting attribute "
                 "with the same name."
             )
 
@@ -104,15 +109,35 @@ def _register_accessor(name, cls):
 
 def register_dataframe_accessor(name):
     """
-    Register a custom accessor with a DataFrame
+    Register a custom accessor with a classical Spark DataFrame
 
     :param name: name used when calling the accessor after its registered
     :returns: a class decorator callable.
     """
-    # pylint: disable=import-outside-toplevel
+
     from pyspark.sql import DataFrame
 
     return _register_accessor(name, DataFrame)
+
+
+def register_connect_dataframe_accessor(name):
+    """
+    Register a custom accessor with a Spark Connect DataFrame
+
+    :param name: name used when calling the accessor after its registered
+    :returns: a class decorator callable.
+    """
+
+    from pyspark.sql.connect.dataframe import DataFrame as psc_DataFrame
+
+    if hasattr(psc_DataFrame, name):
+        logger.info(
+            f"Accessor {name} already registered for "
+            "pyspark.sql.connect.dataframe.DataFrame",
+        )
+        return lambda x: None  # type: ignore
+
+    return _register_accessor(name, psc_DataFrame)
 
 
 class PanderaDataFrameAccessor(PanderaAccessor):
@@ -127,3 +152,12 @@ class PanderaDataFrameAccessor(PanderaAccessor):
 
 
 register_dataframe_accessor("pandera")(PanderaDataFrameAccessor)
+# Handle optional Spark Connect imports for pyspark>=3.4 (if available)
+if version.parse(pyspark.__version__) >= version.parse("3.4"):
+    try:
+        register_connect_dataframe_accessor("pandera")(
+            PanderaDataFrameAccessor
+        )
+    except ImportError:
+        # grpcio-status or other Spark Connect dependencies not installed
+        pass

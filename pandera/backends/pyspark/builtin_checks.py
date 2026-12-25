@@ -1,11 +1,12 @@
-"""PySpark implementation of built-in checks"""
+"""Built-in checks for PySpark."""
 
-from typing import Any, Iterable, TypeVar
+import re
+from collections.abc import Iterable
+from typing import Any, TypeVar, Union
 
 import pyspark.sql.types as pst
 from pyspark.sql.functions import col
 
-import pandera.strategies as st
 from pandera.api.extensions import register_builtin_check
 from pandera.api.pyspark.types import PysparkDataframeColumnObject
 from pandera.backends.pyspark.decorators import register_input_datatypes
@@ -37,10 +38,11 @@ STRING_TYPE = pst.StringType
     )
 )
 def equal_to(data: PysparkDataframeColumnObject, value: Any) -> bool:
-    """Ensure all elements of a data container equal a certain value.
+    """Ensure all elements of a column equal a certain value.
 
-    :param data: PysparkDataframeColumnObject column object which is a contains dataframe and column name to do the check
-    :param value: values in this DataFrame data structure must be
+    :param data: NamedTuple PysparkDataframeColumnObject contains the dataframe and column name for the check. The key
+        to access the dataframe is "dataframe", and the key to access the column name is "column_name".
+    :param value: Values in this PySpark data structure must be
         equal to this value.
     """
     cond = col(data.column_name) == value
@@ -49,7 +51,6 @@ def equal_to(data: PysparkDataframeColumnObject, value: Any) -> bool:
 
 @register_builtin_check(
     aliases=["ne"],
-    strategy=st.ne_strategy,
     error="not_equal_to({value})",
 )
 @register_input_datatypes(
@@ -58,11 +59,11 @@ def equal_to(data: PysparkDataframeColumnObject, value: Any) -> bool:
     )
 )
 def not_equal_to(data: PysparkDataframeColumnObject, value: Any) -> bool:
-    """Ensure no elements of a data container equals a certain value.
+    """Ensure no element of a column equals a certain value.
 
-    :param data: NamedTuple PysparkDataframeColumnObject contains the dataframe and column name for the check. The keys
-                to access the dataframe is "dataframe" and column name using "column_name".
-    :param value: This value must not occur in the checked
+    :param data: NamedTuple PysparkDataframeColumnObject contains the dataframe and column name for the check. The key
+        to access the dataframe is "dataframe", and the key to access the column name is "column_name".
+    :param value: This value must not occur in the checked data structure.
     """
     cond = col(data.column_name) != value
     return data.dataframe.filter(~cond).limit(1).count() == 0
@@ -76,12 +77,13 @@ def not_equal_to(data: PysparkDataframeColumnObject, value: Any) -> bool:
     acceptable_datatypes=convert_to_list(ALL_NUMERIC_TYPE, ALL_DATE_TYPE)
 )
 def greater_than(data: PysparkDataframeColumnObject, min_value: Any) -> bool:
-    """
-    Ensure values of a data container are strictly greater than a minimum
+    """Ensure values of a column are strictly greater than a minimum
     value.
-    :param data: NamedTuple PysparkDataframeColumnObject contains the dataframe and column name for the check. The keys
-                to access the dataframe is "dataframe" and column name using "column_name".
-    :param min_value: Lower bound to be exceeded.
+
+    :param data: NamedTuple PysparkDataframeColumnObject contains the dataframe and column name for the check. The key
+        to access the dataframe is "dataframe", and the key to access the column name is "column_name".
+    :param min_value: Lower bound to be exceeded. Must be a type comparable
+        to the dtype of the :class:`pyspark.sql.Column` to be validated.
     """
     cond = col(data.column_name) > min_value
     return data.dataframe.filter(~cond).limit(1).count() == 0
@@ -89,7 +91,6 @@ def greater_than(data: PysparkDataframeColumnObject, min_value: Any) -> bool:
 
 @register_builtin_check(
     aliases=["ge"],
-    strategy=st.ge_strategy,
     error="greater_than_or_equal_to({min_value})",
 )
 @register_input_datatypes(
@@ -98,11 +99,12 @@ def greater_than(data: PysparkDataframeColumnObject, min_value: Any) -> bool:
 def greater_than_or_equal_to(
     data: PysparkDataframeColumnObject, min_value: Any
 ) -> bool:
-    """Ensure all values are greater or equal a certain value.
-    :param data: NamedTuple PysparkDataframeColumnObject contains the dataframe and column name for the check. The keys
-                to access the dataframe is "dataframe" and column name using "column_name".
-    :param min_value: Allowed minimum value for values of a series. Must be
-        a type comparable to the dtype of the column datatype of pyspark
+    """Ensure all values are greater than or equal to a minimum value.
+
+    :param data: NamedTuple PysparkDataframeColumnObject contains the dataframe and column name for the check. The key
+        to access the dataframe is "dataframe", and the key to access the column name is "column_name".
+    :param min_value: Allowed minimum value. Must be a type comparable
+        to the dtype of the :class:`pyspark.sql.Column` to be validated.
     """
     cond = col(data.column_name) >= min_value
     return data.dataframe.filter(~cond).limit(1).count() == 0
@@ -110,19 +112,19 @@ def greater_than_or_equal_to(
 
 @register_builtin_check(
     aliases=["lt"],
-    strategy=st.lt_strategy,
     error="less_than({max_value})",
 )
 @register_input_datatypes(
     acceptable_datatypes=convert_to_list(ALL_NUMERIC_TYPE, ALL_DATE_TYPE)
 )
 def less_than(data: PysparkDataframeColumnObject, max_value: Any) -> bool:
-    """Ensure values of a series are strictly below a maximum value.
+    """Ensure values of a column are strictly less than a maximum value.
 
-    :param data: NamedTuple PysparkDataframeColumnObject contains the dataframe and column name for the check. The keys
-                to access the dataframe is "dataframe" and column name using "column_name".
-    :param max_value: All elements of a series must be strictly smaller
-        than this. Must be a type comparable to the dtype of the column datatype of pyspark
+    :param data: NamedTuple PysparkDataframeColumnObject contains the dataframe and column name for the check. The key
+        to access the dataframe is "dataframe", and the key to access the column name is "column_name".
+    :param max_value: All elements of a column must be strictly smaller
+        than this. Must be a type comparable to the dtype of the
+        :class:`pyspark.sql.Column` to be validated.
     """
     # test case exists but not detected by pytest so no cover added
     if max_value is None:  # pragma: no cover
@@ -133,7 +135,6 @@ def less_than(data: PysparkDataframeColumnObject, max_value: Any) -> bool:
 
 @register_builtin_check(
     aliases=["le"],
-    strategy=st.le_strategy,
     error="less_than_or_equal_to({max_value})",
 )
 @register_input_datatypes(
@@ -142,12 +143,12 @@ def less_than(data: PysparkDataframeColumnObject, max_value: Any) -> bool:
 def less_than_or_equal_to(
     data: PysparkDataframeColumnObject, max_value: Any
 ) -> bool:
-    """Ensure values of a series are strictly below a maximum value.
+    """Ensure all values are less than or equal to a maximum value.
 
-    :param data: NamedTuple PysparkDataframeColumnObject contains the dataframe and column name for the check. The keys
-                to access the dataframe is "dataframe" and column name using "column_name".
-    :param max_value: Upper bound not to be exceeded. Must be
-        a type comparable to the dtype of the column datatype of pyspark
+    :param data: NamedTuple PysparkDataframeColumnObject contains the dataframe and column name for the check. The key
+        to access the dataframe is "dataframe", and the key to access the column name is "column_name".
+    :param max_value: Upper bound not to be exceeded. Must be a type comparable to the dtype of the
+        :class:`pyspark.sql.Column` to be validated.
     """
     # test case exists but not detected by pytest so no cover added
     if max_value is None:  # pragma: no cover
@@ -158,7 +159,6 @@ def less_than_or_equal_to(
 
 @register_builtin_check(
     aliases=["between"],
-    strategy=st.in_range_strategy,
     error="in_range({min_value}, {max_value})",
 )
 @register_input_datatypes(
@@ -174,10 +174,10 @@ def in_range(
     """Ensure all values of a column are within an interval.
 
     Both endpoints must be a type comparable to the dtype of the
-    :class:`pyspark.sql.function.col` to be validated.
+    :class:`pyspark.sql.Column` to be validated.
 
-    :param data: NamedTuple PysparkDataframeColumnObject contains the dataframe and column name for the check. The keys
-                to access the dataframe is "dataframe" and column name using "column_name".
+    :param data: NamedTuple PysparkDataframeColumnObject contains the dataframe and column name for the check. The key
+        to access the dataframe is "dataframe", and the key to access the column name is "column_name".
     :param min_value: Left / lower endpoint of the interval.
     :param max_value: Right / upper endpoint of the interval. Must not be
         smaller than min_value.
@@ -188,23 +188,23 @@ def in_range(
         (the default) or whether all values must be strictly smaller than
         max_value.
     """
-    # Using functions from operator module to keep conditions out of the
-    # closure
-    cond_right = (
+    compare_min = (
         col(data.column_name) >= min_value
         if include_min
         else col(data.column_name) > min_value
     )
-    cond_left = (
+    compare_max = (
         col(data.column_name) <= max_value
         if include_max
         else col(data.column_name) < max_value
     )
-    return data.dataframe.filter(~(cond_right & cond_left)).limit(1).count() == 0  # type: ignore
+    return (
+        data.dataframe.filter(~(compare_min & compare_max)).limit(1).count()
+        == 0
+    )  # type: ignore
 
 
 @register_builtin_check(
-    strategy=st.isin_strategy,
     error="isin({allowed_values})",
 )
 @register_input_datatypes(
@@ -217,15 +217,15 @@ def isin(data: PysparkDataframeColumnObject, allowed_values: Iterable) -> bool:
 
     Remember it can be a compute intensive check on large dataset. So, use it with caution.
 
-    This checks whether all elements of a :class:`pyspark.sql.function.col`
+    This checks whether all elements of a :class:`pyspark.sql.Column`
     are part of the set of elements of allowed values. If allowed
     values is a string, the set of elements consists of all distinct
     characters of the string. Thus only single characters which occur
     in allowed_values at least once can meet this condition. If you
     want to check for substrings use :meth:`Check.str_contains`.
 
-    :param data: NamedTuple PysparkDataframeColumnObject contains the dataframe and column name for the check. The keys
-                to access the dataframe is "dataframe" and column name using "column_name".
+    :param data: NamedTuple PysparkDataframeColumnObject contains the dataframe and column name for the check. The key
+        to access the dataframe is "dataframe", and the key to access the column name is "column_name".
     :param allowed_values: The set of allowed values. May be any iterable.
     """
     return (
@@ -239,7 +239,6 @@ def isin(data: PysparkDataframeColumnObject, allowed_values: Iterable) -> bool:
 
 
 @register_builtin_check(
-    strategy=st.notin_strategy,
     error="notin({forbidden_values})",
 )
 @register_input_datatypes(
@@ -259,8 +258,8 @@ def notin(
     as set of prohibited characters. Any string of length > 1 can't be in it by
     design.
 
-    :param data: NamedTuple PysparkDataframeColumnObject contains the dataframe and column name for the check. The keys
-                to access the dataframe is "dataframe" and column name using "column_name".
+    :param data: NamedTuple PysparkDataframeColumnObject contains the dataframe and column name for the check. The key
+        to access the dataframe is "dataframe", and the key to access the column name is "column_name".
     :param forbidden_values: The set of values which should not occur. May
         be any iterable.
     """
@@ -275,7 +274,33 @@ def notin(
 
 
 @register_builtin_check(
-    strategy=st.str_contains_strategy,
+    error="str_matches('{pattern}')",
+)
+@register_input_datatypes(acceptable_datatypes=convert_to_list(STRING_TYPE))
+def str_matches(
+    data: PysparkDataframeColumnObject,
+    pattern: Union[str, re.Pattern],
+) -> bool:
+    """Ensure that all values start with a match of a regular expression pattern.
+
+    Remember it can be a compute intensive check on large dataset. So, use it with caution.
+
+    :param data: NamedTuple PysparkDataframeColumnObject contains the dataframe and column name for the check. The key
+        to access the dataframe is "dataframe", and the key to access the column name is "column_name".
+    :param pattern: Regular expression pattern to use for matching.
+    """
+    pattern = pattern.pattern if isinstance(pattern, re.Pattern) else pattern
+    if not pattern.startswith("^"):
+        pattern = f"^{pattern}"
+    return (
+        data.dataframe.filter(~col(data.column_name).rlike(pattern))
+        .limit(1)
+        .count()
+        == 0
+    )
+
+
+@register_builtin_check(
     error="str_contains('{pattern}')",
 )
 @register_input_datatypes(acceptable_datatypes=convert_to_list(STRING_TYPE))
@@ -284,9 +309,9 @@ def str_contains(data: PysparkDataframeColumnObject, pattern: str) -> bool:
 
     Remember it can be a compute intensive check on large dataset. So, use it with caution.
 
-    :param data: NamedTuple PysparkDataframeColumnObject contains the dataframe and column name for the check. The keys
-                to access the dataframe is "dataframe" and column name using "column_name".
-    :param pattern: Regular expression pattern to use for searching
+    :param data: NamedTuple PysparkDataframeColumnObject contains the dataframe and column name for the check. The key
+        to access the dataframe is "dataframe", and the key to access the column name is "column_name".
+    :param pattern: Regular expression pattern to use for searching.
     """
     return (
         data.dataframe.filter(~col(data.column_name).rlike(pattern))
@@ -305,26 +330,93 @@ def str_startswith(data: PysparkDataframeColumnObject, string: str) -> bool:
 
     Remember it can be a compute intensive check on large dataset. So, use it with caution.
 
-    :param data: NamedTuple PysparkDataframeColumnObject contains the dataframe and column name for the check. The keys
-                to access the dataframe is "dataframe" and column name using "column_name".
-    :param string: String all values should start with
+    :param data: NamedTuple PysparkDataframeColumnObject contains the dataframe and column name for the check. The key
+        to access the dataframe is "dataframe", and the key to access the column name is "column_name".
+    :param string: String all values should start with.
     """
     cond = col(data.column_name).startswith(string)
     return data.dataframe.filter(~cond).limit(1).count() == 0
 
 
-@register_builtin_check(
-    strategy=st.str_endswith_strategy, error="str_endswith('{string}')"
-)
+@register_builtin_check(error="str_endswith('{string}')")
 @register_input_datatypes(acceptable_datatypes=convert_to_list(STRING_TYPE))
 def str_endswith(data: PysparkDataframeColumnObject, string: str) -> bool:
     """Ensure that all values end with a certain string.
 
     Remember it can be a compute intensive check on large dataset. So, use it with caution.
 
-    :param data: NamedTuple PysparkDataframeColumnObject contains the dataframe and column name for the check. The keys
-                to access the dataframe is "dataframe" and column name using "column_name".
-    :param string: String all values should end with
+    :param data: NamedTuple PysparkDataframeColumnObject contains the dataframe and column name for the check. The key
+        to access the dataframe is "dataframe", and the key to access the column name is "column_name".
+    :param string: String all values should end with.
     """
     cond = col(data.column_name).endswith(string)
     return data.dataframe.filter(~cond).limit(1).count() == 0
+
+
+@register_builtin_check()
+@register_input_datatypes(acceptable_datatypes=convert_to_list(STRING_TYPE))
+def str_length(
+    data: PysparkDataframeColumnObject,
+    min_value: int | None = None,
+    max_value: int | None = None,
+    exact_value: int | None = None,
+) -> bool:
+    """Ensure that the length of strings is within a specified range.
+
+    Remember it can be a compute intensive check on large dataset. So, use it with caution.
+
+    :param data: NamedTuple PysparkDataframeColumnObject contains the dataframe and column name for the check. The key
+        to access the dataframe is "dataframe", and the key to access the column name is "column_name".
+    :param min_value: Minimum length of strings (inclusive). (default: no minimum)
+    :param max_value: Maximum length of strings (inclusive). (default: no maximum)
+    :param exact_value: Exact length of strings. (default: no exact value)
+    """
+    from pyspark.sql.functions import length
+
+    str_len = length(col(data.column_name))
+    if exact_value is not None:
+        cond = str_len == exact_value
+        return data.dataframe.filter(~cond).limit(1).count() == 0
+
+    if min_value is None and max_value is None:
+        raise ValueError(
+            "Must provide at least one of 'min_value' and 'max_value'"
+        )
+    elif min_value is None:
+        cond = str_len <= max_value
+    elif max_value is None:
+        cond = str_len >= min_value
+    else:
+        cond = (str_len >= min_value) & (str_len <= max_value)
+
+    return data.dataframe.filter(~cond).limit(1).count() == 0
+
+
+@register_builtin_check(
+    error="unique_values_eq({values})",
+)
+@register_input_datatypes(
+    acceptable_datatypes=convert_to_list(
+        ALL_NUMERIC_TYPE, ALL_DATE_TYPE, STRING_TYPE, BINARY_TYPE
+    )
+)
+def unique_values_eq(
+    data: PysparkDataframeColumnObject, values: Iterable
+) -> bool:
+    """Ensure that unique values in the data object contain all values.
+
+    Remember it can be a compute intensive check on large dataset. So, use it with caution.
+
+    .. note::
+        In contrast with :func:`isin`, this check makes sure that all the items
+        in the ``values`` iterable are contained within the series.
+
+    :param data: NamedTuple PysparkDataframeColumnObject contains the dataframe and column name for the check. The key
+        to access the dataframe is "dataframe", and the key to access the column name is "column_name".
+    :param values: The set of values that must be present. May be any iterable.
+    """
+    unique_values = {
+        row[data.column_name]
+        for row in data.dataframe.select(data.column_name).distinct().collect()
+    }
+    return unique_values == set(values)

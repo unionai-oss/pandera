@@ -1,14 +1,17 @@
 """Unit tests for polars components."""
 
-from typing import Iterable, List, Optional, Union
+from collections.abc import Iterable
+from datetime import datetime, timezone
+from typing import Optional, Union
 
+import numpy as np
 import polars as pl
 import pytest
 
 import pandera.polars as pa
-from pandera.api.polars.utils import get_lazyframe_schema
 from pandera.backends.base import CoreCheckResult
 from pandera.backends.polars.components import ColumnBackend
+from pandera.config import CONFIG
 from pandera.dtypes import DataType
 from pandera.engines import polars_engine
 from pandera.errors import SchemaDefinitionError, SchemaError
@@ -24,15 +27,47 @@ DTYPES_AND_DATA = [
     (pl.Utf8, ["foo", "bar", "baz"]),
     (pl.Float64, [1.0, 2.0, 3.0]),
     (pl.Boolean, [True, False, True]),
+    (pl.List(pl.Int64), [[1], [2], [3]]),
+    (
+        pl.Datetime(time_unit="ns"),
+        [
+            datetime(2026, 1, 1),
+            datetime(2026, 1, 2),
+        ],
+    ),
+    (
+        pl.Datetime(time_zone="UTC"),
+        [
+            datetime(2026, 1, 1, tzinfo=timezone.utc),
+            datetime(2026, 1, 2, tzinfo=timezone.utc),
+        ],
+    ),
 ]
 
 
+@pytest.mark.xfail(
+    condition=CONFIG.use_narwhals_backend,
+    reason="Narwhals backend column validation error for basic dtypes",
+    strict=True,
+)
 @pytest.mark.parametrize("dtype,data", DTYPES_AND_DATA)
 def test_column_schema_simple_dtypes(dtype, data):
     schema = pa.Column(dtype, name="column")
-    data = pl.LazyFrame({"column": data})
-    validated_data = schema.validate(data).collect()
-    assert validated_data.equals(data.collect())
+    series_dtype = dtype.type if isinstance(dtype, DataType) else dtype
+    series = pl.Series("column", data).cast(series_dtype)
+    lazyframe = pl.LazyFrame({"column": series})
+    validated_data = schema.validate(lazyframe).collect()
+    assert validated_data.equals(lazyframe.collect())
+
+
+def test_column_schema_inplace():
+    schema = pa.Column(name="column")
+    data = pl.LazyFrame({"column": [1, 2, 3]})
+    with pytest.warns(
+        UserWarning,
+        match="setting inplace=True will have no effect",
+    ):
+        schema.validate(data, inplace=True)
 
 
 def test_column_schema_name_none():
@@ -45,6 +80,11 @@ def test_column_schema_name_none():
         schema.validate(data).collect()
 
 
+@pytest.mark.xfail(
+    condition=CONFIG.use_narwhals_backend,
+    reason="Regex column selection broken in Narwhals backend (KeyError in is_float_dtype)",
+    strict=True,
+)
 @pytest.mark.parametrize(
     "column_kwargs",
     [
@@ -65,7 +105,12 @@ def test_column_schema_regex(column_kwargs):
             invalid_data.pipe(schema.validate).collect()
 
 
-def test_get_columnd_backend():
+@pytest.mark.xfail(
+    condition=CONFIG.use_narwhals_backend,
+    reason="Narwhals backend overrides native polars ColumnBackend",
+    strict=True,
+)
+def test_get_column_backend():
     assert isinstance(pa.Column.get_backend(pl.LazyFrame()), ColumnBackend)
     assert isinstance(
         pa.Column.get_backend(check_type=pl.LazyFrame), ColumnBackend
@@ -84,7 +129,7 @@ def test_get_regex_columns(kwargs):
     backend = ColumnBackend()
     data = pl.DataFrame({f"col_{i}": [1, 2, 3] for i in range(10)}).lazy()
     matched_columns = backend.get_regex_columns(column_schema, data)
-    assert matched_columns == get_lazyframe_schema(data)
+    assert matched_columns == data.collect_schema()
 
     no_match_data = data.rename(
         lambda c: c.replace(
@@ -141,7 +186,7 @@ def test_check_nullable(dtype, data, nullable):
     data = pl.LazyFrame({"column": pl.Series(data, dtype=dtype)})
     column_schema = pa.Column(dtype, nullable=nullable, name="column")
     backend = ColumnBackend()
-    check_results: List[CoreCheckResult] = backend.check_nullable(
+    check_results: list[CoreCheckResult] = backend.check_nullable(
         data, column_schema
     )
     for result in check_results:
@@ -195,6 +240,11 @@ def test_check_dtype(data, from_dtype, check_dtype):
         )
 
 
+@pytest.mark.xfail(
+    condition=CONFIG.use_narwhals_backend,
+    reason="Custom dtype check incompatible with Narwhals backend",
+    strict=True,
+)
 def test_check_data_container():
     @polars_engine.Engine.register_dtype
     class MyTestStartsWithID(polars_engine.String):
@@ -205,7 +255,9 @@ def test_check_data_container():
         def check(
             self,
             pandera_dtype: DataType,
-            data_container: Optional[polars_engine.PolarsData] = None,
+            data_container: pl.LazyFrame
+            | polars_engine.PolarsData
+            | None = None,
         ) -> Union[bool, Iterable[bool]]:
             if data_container:
                 ldf = data_container.lazyframe
@@ -254,6 +306,71 @@ def test_set_default(data, dtype, default):
     backend = ColumnBackend()
     validated_data = backend.set_default(data, column_schema).collect()
     assert validated_data.select(pl.col("column").eq(default).any()).item()
+
+
+@pytest.mark.xfail(
+    condition=CONFIG.use_narwhals_backend,
+    reason="set_default not implemented in Narwhals backend",
+    strict=True,
+)
+def test_expr_as_default():
+    schema = pa.DataFrameSchema(
+        columns={
+            "a": pa.Column(int),
+            "b": pa.Column(float, default=1),
+            "c": pa.Column(str, default=pl.lit("foo")),
+            "d": pa.Column(int, nullable=True, default=pl.col("a")),
+        },
+        add_missing_columns=True,
+        coerce=True,
+    )
+    df = pl.LazyFrame({"a": [1, 2, 3]})
+    assert schema.validate(df).collect().to_dict(as_series=False) == {
+        "a": [1, 2, 3],
+        "b": [1.0, 1.0, 1.0],
+        "c": ["foo", "foo", "foo"],
+        "d": [1, 2, 3],
+    }
+
+
+@pytest.mark.xfail(
+    condition=CONFIG.use_narwhals_backend,
+    reason="add_missing_columns with coerce not implemented in Narwhals backend",
+    strict=True,
+)
+def test_missing_with_extra_columns():
+    schema = pa.DataFrameSchema(
+        columns={
+            "a": pa.Column(int),
+            "b": pa.Column(float, default=1),
+        },
+        add_missing_columns=True,
+        coerce=True,
+    )
+    df = pl.LazyFrame({"a": [1, 2, 3], "c": [4, 5, 6]})
+    assert schema.validate(df).collect().to_dict(as_series=False) == {
+        "a": [1, 2, 3],
+        "b": [1.0, 1.0, 1.0],
+        "c": [4, 5, 6],
+    }
+
+
+@pytest.mark.xfail(
+    condition=CONFIG.use_narwhals_backend,
+    reason="set_default with coerce not implemented in Narwhals backend",
+    strict=True,
+)
+def test_float_set_default():
+    schema = pa.DataFrameSchema(
+        columns={
+            "a": pa.Column(float, default=0.0),
+        },
+        coerce=True,
+    )
+    df = pl.LazyFrame({"a": [1.0, 2.0, None, np.nan]})
+    assert schema.validate(df).collect().to_dict(as_series=False) == {
+        "a": [1.0, 2.0, 0.0, 0.0]
+    }
 
 
 def test_column_schema_on_lazyframe_coerce(): ...

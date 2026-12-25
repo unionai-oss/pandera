@@ -1,17 +1,29 @@
-# pylint: disable=cyclic-import,unexpected-keyword-arg,no-value-for-parameter
 """Pyarrow data types for the pandas type engine."""
 
 import dataclasses
 import datetime
-from typing import Any, Dict, Iterable, Optional, Tuple, Union
+from collections.abc import Iterable
+from typing import Any, Optional, Union
 
 import pandas as pd
 import pyarrow
 
 from pandera import dtypes
 from pandera.dtypes import immutable
-from pandera.engines.pandas_engine import Engine, DataType, BOOL
+from pandera.engines.engine import StrictEquivalent
+from pandera.engines.pandas_engine import BOOL, DataType, Engine
 from pandera.engines.type_aliases import PandasObject
+
+
+class ArrowDataType(DataType):
+    """Base `DataType` for boxing Pandas Arrow data types."""
+
+    def coerce_value(self, value: Any) -> Any:
+        """Coerce a value to a particular type."""
+        return pyarrow.scalar(
+            value,
+            type=(self.type.pyarrow_dtype if self.type else None),
+        )
 
 
 @Engine.register_dtype(
@@ -22,10 +34,10 @@ from pandera.engines.type_aliases import PandasObject
     ]
 )
 @immutable
-class ArrowBool(BOOL):
+class ArrowBool(ArrowDataType, BOOL):
     """Semantic representation of a :class:`pyarrow.bool_`."""
 
-    type = pd.ArrowDtype(pyarrow.bool_())
+    type: pd.ArrowDtype = pd.ArrowDtype(pyarrow.bool_())  # type: ignore[assignment]
 
 
 @Engine.register_dtype(
@@ -36,7 +48,7 @@ class ArrowBool(BOOL):
     ]
 )
 @immutable
-class ArrowInt64(DataType, dtypes.Int):
+class ArrowInt64(ArrowDataType, dtypes.Int):
     """Semantic representation of a :class:`pyarrow.int64`."""
 
     type = pd.ArrowDtype(pyarrow.int64())
@@ -92,12 +104,14 @@ class ArrowInt8(ArrowInt16):
     equivalents=[
         pyarrow.string,
         pyarrow.utf8,
-        pd.ArrowDtype(pyarrow.string()),
-        pd.ArrowDtype(pyarrow.utf8()),
+        # Use StrictEquivalent to avoid collision with pandas_engine.STRING
+        # since pd.ArrowDtype(pyarrow.string()) == "string[pyarrow]" in pandas
+        StrictEquivalent(pd.ArrowDtype(pyarrow.string())),
+        StrictEquivalent(pd.ArrowDtype(pyarrow.utf8())),
     ]
 )
 @immutable
-class ArrowString(DataType, dtypes.String):
+class ArrowString(ArrowDataType, dtypes.String):
     """Semantic representation of a :class:`pyarrow.string`."""
 
     type = pd.ArrowDtype(pyarrow.string())
@@ -111,7 +125,7 @@ class ArrowString(DataType, dtypes.String):
     ]
 )
 @immutable
-class ArrowUInt64(DataType, dtypes.UInt):
+class ArrowUInt64(ArrowDataType, dtypes.UInt):
     """Semantic representation of a :class:`pyarrow.uint64`."""
 
     type = pd.ArrowDtype(pyarrow.uint64())
@@ -171,7 +185,7 @@ class ArrowUInt8(ArrowUInt16):
     ]
 )
 @immutable
-class ArrowFloat64(DataType, dtypes.Float):
+class ArrowFloat64(ArrowDataType, dtypes.Float):
     """Semantic representation of a :class:`pyarrow.float64`."""
 
     type = pd.ArrowDtype(pyarrow.float64())
@@ -212,10 +226,10 @@ class ArrowFloat16(ArrowFloat32):
     equivalents=[pyarrow.decimal128, pyarrow.Decimal128Type]
 )
 @immutable(init=True)
-class ArrowDecimal128(DataType, dtypes.Decimal):
+class ArrowDecimal128(ArrowDataType, dtypes.Decimal):
     """Semantic representation of a :class:`pyarrow.decimal128`."""
 
-    type: Optional[pd.ArrowDtype] = dataclasses.field(default=None, init=False)
+    type: pd.ArrowDtype | None = dataclasses.field(default=None, init=False)
     precision: int = 28
     scale: int = 0
 
@@ -228,17 +242,19 @@ class ArrowDecimal128(DataType, dtypes.Decimal):
         cls,
         pyarrow_dtype: pyarrow.Decimal128Type,
     ):
-        return cls(precision=pyarrow_dtype.precision, scale=pyarrow_dtype.scale)  # type: ignore
+        return cls(
+            precision=pyarrow_dtype.precision, scale=pyarrow_dtype.scale
+        )  # type: ignore
 
 
 @Engine.register_dtype(equivalents=[pyarrow.timestamp, pyarrow.TimestampType])
 @immutable(init=True)
-class ArrowTimestamp(DataType, dtypes.Timestamp):
+class ArrowTimestamp(ArrowDataType, dtypes.Timestamp):
     """Semantic representation of a :class:`pyarrow.timestamp`."""
 
-    type: Optional[pd.ArrowDtype] = dataclasses.field(default=None, init=False)
-    unit: Optional[str] = "ns"
-    tz: Optional[datetime.tzinfo] = None
+    type: pd.ArrowDtype | None = dataclasses.field(default=None, init=False)
+    unit: str | None = "ns"
+    tz: datetime.tzinfo | None = None
 
     def __post_init__(self):
         type_ = pd.ArrowDtype(pyarrow.timestamp(self.unit, self.tz))
@@ -253,12 +269,12 @@ class ArrowTimestamp(DataType, dtypes.Timestamp):
     equivalents=[pyarrow.dictionary, pyarrow.DictionaryType]
 )
 @immutable(init=True)
-class ArrowDictionary(DataType, dtypes.Category):
+class ArrowDictionary(ArrowDataType):
     """Semantic representation of a :class:`pyarrow.dictionary`."""
 
-    type: Optional[pd.ArrowDtype] = dataclasses.field(default=None, init=False)
-    index_type: Optional[pyarrow.DataType] = pyarrow.int64()
-    value_type: Optional[pyarrow.DataType] = pyarrow.int64()
+    type: pd.ArrowDtype | None = dataclasses.field(default=None, init=False)
+    index_type: pyarrow.DataType | None = pyarrow.int64()
+    value_type: pyarrow.DataType | None = pyarrow.int64()
     ordered: bool = False
 
     def __post_init__(self):
@@ -288,14 +304,14 @@ class ArrowDictionary(DataType, dtypes.Category):
     ]
 )
 @immutable(init=True)
-class ArrowList(DataType):
+class ArrowList(ArrowDataType):
     """Semantic representation of a :class:`pyarrow.list_`."""
 
-    type: Optional[pd.ArrowDtype] = dataclasses.field(default=None, init=False)
-    value_type: Optional[Union[pyarrow.DataType, pyarrow.Field]] = (
+    type: pd.ArrowDtype | None = dataclasses.field(default=None, init=False)
+    value_type: Union[pyarrow.DataType, pyarrow.Field] | None = (
         pyarrow.string()
     )
-    list_size: Optional[int] = -1
+    list_size: int | None = -1
 
     def __post_init__(self):
         type_ = pd.ArrowDtype(pyarrow.list_(self.value_type, self.list_size))
@@ -318,16 +334,17 @@ class ArrowList(DataType):
 
 @Engine.register_dtype(equivalents=[pyarrow.struct, pyarrow.StructType])
 @immutable(init=True)
-class ArrowStruct(DataType):
+class ArrowStruct(ArrowDataType):
     """Semantic representation of a :class:`pyarrow.struct`."""
 
-    type: Optional[pd.ArrowDtype] = dataclasses.field(default=None, init=False)
-    fields: Optional[
+    type: pd.ArrowDtype | None = dataclasses.field(default=None, init=False)
+    fields: (
         Union[
-            Iterable[Union[pyarrow.Field, Tuple[str, pyarrow.DataType]]],
-            Dict[str, pyarrow.DataType],
+            Iterable[Union[pyarrow.Field, tuple[str, pyarrow.DataType]]],
+            dict[str, pyarrow.DataType],
         ]
-    ] = tuple()
+        | None
+    ) = tuple()
 
     def __post_init__(self):
         type_ = pd.ArrowDtype(pyarrow.struct(self.fields))
@@ -336,7 +353,9 @@ class ArrowStruct(DataType):
     @classmethod
     def from_parametrized_dtype(cls, pyarrow_dtype: pyarrow.StructType):
         return cls(
-            fields=[pyarrow_dtype.field(i) for i in range(pyarrow_dtype.num_fields)]  # type: ignore
+            fields=[
+                pyarrow_dtype.field(i) for i in range(pyarrow_dtype.num_fields)
+            ]  # type: ignore
         )
 
 
@@ -348,7 +367,7 @@ class ArrowStruct(DataType):
     ]
 )
 @immutable
-class ArrowNull(DataType):
+class ArrowNull(ArrowDataType):
     """Semantic representation of a :class:`pyarrow.null`."""
 
     type = pd.ArrowDtype(pyarrow.null())
@@ -362,7 +381,7 @@ class ArrowNull(DataType):
     ]
 )
 @immutable
-class ArrowDate32(DataType, dtypes.Date):
+class ArrowDate32(ArrowDataType, dtypes.Date):
     """Semantic representation of a :class:`pyarrow.date32`."""
 
     type = pd.ArrowDtype(pyarrow.date32())
@@ -376,7 +395,7 @@ class ArrowDate32(DataType, dtypes.Date):
     ]
 )
 @immutable
-class ArrowDate64(DataType, dtypes.Date):
+class ArrowDate64(ArrowDataType, dtypes.Date):
     """Semantic representation of a :class:`pyarrow.date64`."""
 
     type = pd.ArrowDtype(pyarrow.date64())
@@ -384,11 +403,11 @@ class ArrowDate64(DataType, dtypes.Date):
 
 @Engine.register_dtype(equivalents=[pyarrow.duration, pyarrow.DurationType])
 @immutable(init=True)
-class ArrowDuration(DataType):
+class ArrowDuration(ArrowDataType):
     """Semantic representation of a :class:`pyarrow.duration`."""
 
-    type: Optional[pd.ArrowDtype] = dataclasses.field(default=None, init=False)
-    unit: Optional[str] = "ns"
+    type: pd.ArrowDtype | None = dataclasses.field(default=None, init=False)
+    unit: str | None = "ns"
 
     def __post_init__(self):
         type_ = pd.ArrowDtype(pyarrow.duration(self.unit))
@@ -401,11 +420,11 @@ class ArrowDuration(DataType):
 
 @Engine.register_dtype(equivalents=[pyarrow.time32, pyarrow.Time32Type])
 @immutable(init=True)
-class ArrowTime32(DataType):
+class ArrowTime32(ArrowDataType):
     """Semantic representation of a :class:`pyarrow.time32`."""
 
-    type: Optional[pd.ArrowDtype] = dataclasses.field(default=None, init=False)
-    unit: Optional[str] = "ms"
+    type: pd.ArrowDtype | None = dataclasses.field(default=None, init=False)
+    unit: str | None = "ms"
 
     def __post_init__(self):
         type_ = pd.ArrowDtype(pyarrow.time32(self.unit))
@@ -421,16 +440,16 @@ class ArrowTime32(DataType):
         else:
             return data_container.astype(
                 pd.ArrowDtype(pyarrow.int32())
-            ).astype(self.type)
+            ).astype(self.type)  # type: ignore[arg-type]
 
 
 @Engine.register_dtype(equivalents=[pyarrow.time64, pyarrow.Time64Type])
 @immutable(init=True)
-class ArrowTime64(DataType):
+class ArrowTime64(ArrowDataType):
     """Semantic representation of a :class:`pyarrow.time64`."""
 
-    type: Optional[pd.ArrowDtype] = dataclasses.field(default=None, init=False)
-    unit: Optional[str] = "ns"
+    type: pd.ArrowDtype | None = dataclasses.field(default=None, init=False)
+    unit: str | None = "ns"
 
     def __post_init__(self):
         type_ = pd.ArrowDtype(pyarrow.time64(self.unit))
@@ -446,17 +465,17 @@ class ArrowTime64(DataType):
         else:
             return data_container.astype(
                 pd.ArrowDtype(pyarrow.int64())
-            ).astype(self.type)
+            ).astype(self.type)  # type: ignore[arg-type]
 
 
 @Engine.register_dtype(equivalents=[pyarrow.map_, pyarrow.MapType])
 @immutable(init=True)
-class ArrowMap(DataType):
+class ArrowMap(ArrowDataType):
     """Semantic representation of a :class:`pyarrow.map_`."""
 
-    type: Optional[pd.ArrowDtype] = dataclasses.field(default=None, init=False)
-    key_type: Optional[pyarrow.DataType] = pyarrow.int64()
-    item_type: Optional[pyarrow.DataType] = pyarrow.int64()
+    type: pd.ArrowDtype | None = dataclasses.field(default=None, init=False)
+    key_type: pyarrow.DataType | None = pyarrow.int64()
+    item_type: pyarrow.DataType | None = pyarrow.int64()
     keys_sorted: bool = False
 
     def __post_init__(self):
@@ -477,17 +496,6 @@ class ArrowMap(DataType):
             keys_sorted=pyarrow_dtype.keys_sorted,  # type: ignore
         )
 
-    def coerce_value(self, value: Any) -> Any:
-        """Coerce a value to a particular type."""
-        return pyarrow.scalar(
-            value,
-            type=(
-                self.type.pyarrow_dtype  # pylint: disable=E1101
-                if self.type
-                else None
-            ),
-        )
-
 
 @Engine.register_dtype(
     equivalents=[
@@ -498,11 +506,11 @@ class ArrowMap(DataType):
     ]
 )
 @immutable(init=True)
-class ArrowBinary(DataType, dtypes.Binary):
+class ArrowBinary(ArrowDataType, dtypes.Binary):
     """Semantic representation of a :class:`pyarrow.binary`."""
 
-    type: Optional[pd.ArrowDtype] = dataclasses.field(default=None, init=False)
-    length: Optional[int] = -1
+    type: pd.ArrowDtype | None = dataclasses.field(default=None, init=False)
+    length: int | None = -1
 
     def __post_init__(self):
         type_ = pd.ArrowDtype(pyarrow.binary(self.length))
@@ -528,7 +536,7 @@ class ArrowBinary(DataType, dtypes.Binary):
     ]
 )
 @immutable
-class ArrowLargeBinary(DataType):
+class ArrowLargeBinary(ArrowDataType):
     """Semantic representation of a :class:`pyarrow.large_binary`."""
 
     type = pd.ArrowDtype(pyarrow.large_binary())
@@ -544,7 +552,7 @@ class ArrowLargeBinary(DataType):
     ]
 )
 @immutable
-class ArrowLargeString(DataType, dtypes.String):
+class ArrowLargeString(ArrowDataType, dtypes.String):
     """Semantic representation of a :class:`pyarrow.large_string`."""
 
     type = pd.ArrowDtype(pyarrow.large_string())

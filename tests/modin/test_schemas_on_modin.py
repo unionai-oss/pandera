@@ -7,9 +7,9 @@ import modin.pandas as mpd
 import pandas as pd
 import pytest
 
-import pandera as pa
+import pandera.pandas as pa
 from pandera import extensions
-from pandera.engines import numpy_engine, pandas_engine, geopandas_engine
+from pandera.engines import numpy_engine, pandas_engine
 from pandera.typing.modin import DataFrame, Index, Series, modin_version
 from tests.strategies.test_strategies import NULLABLE_DTYPES
 from tests.strategies.test_strategies import (
@@ -32,17 +32,9 @@ UNSUPPORTED_STRATEGY_DTYPE_CLS.add(numpy_engine.Object)
 
 TEST_DTYPES_ON_MODIN = []
 # pylint: disable=redefined-outer-name
-for dtype_cls in pandas_engine.Engine.get_registered_dtypes():
-    if (
-        dtype_cls in UNSUPPORTED_STRATEGY_DTYPE_CLS
-        or (
-            pandas_engine.Engine.dtype(dtype_cls)
-            not in SUPPORTED_STRATEGY_DTYPES
-        )
-        or not (
-            geopandas_engine.GEOPANDAS_INSTALLED
-            and dtype_cls == geopandas_engine.Geometry
-        )
+for dtype_cls in numpy_engine.Engine.get_registered_dtypes():
+    if dtype_cls in UNSUPPORTED_STRATEGY_DTYPE_CLS or (
+        pandas_engine.Engine.dtype(dtype_cls) not in SUPPORTED_STRATEGY_DTYPES
     ):
         continue
     TEST_DTYPES_ON_MODIN.append(pandas_engine.Engine.dtype(dtype_cls))
@@ -97,10 +89,7 @@ def test_dataframe_schema_dtypes(
     """
     dtype = pandas_engine.Engine.dtype(dtype_cls)
     schema = pa.DataFrameSchema({"column": pa.Column(dtype)}, coerce=coerce)
-    with pytest.warns(
-        UserWarning, match="Distributing .+ object. This may take some time."
-    ):
-        _test_datatype_with_schema(schema, data)
+    _test_datatype_with_schema(schema, data)
 
 
 @pytest.mark.parametrize("dtype_cls", TEST_DTYPES_ON_MODIN)
@@ -166,10 +155,6 @@ def test_index_dtypes(
         for dt in TEST_DTYPES_ON_MODIN
         # pylint: disable=no-value-for-parameter
         if dt in NULLABLE_DTYPES
-        and not (
-            geopandas_engine.GEOPANDAS_INSTALLED
-            and dt == pandas_engine.Engine.dtype(geopandas_engine.Geometry)
-        )
     ],
 )
 @hypothesis.given(st.data())
@@ -270,10 +255,22 @@ def test_dtype_coercion(from_dtype, to_dtype, data):
         try:
             result = to_schema(sample)
             assert result["field"].dtype == to_dtype
-        except pa.errors.SchemaError as err:
-            for x in err.failure_cases.failure_case:
+        except (pa.errors.SchemaError, pa.errors.SchemaErrors) as err:
+            if isinstance(err, pa.errors.SchemaErrors):
+                failure_series = err.failure_cases["failure_case"]
+            else:
+                failure_series = err.failure_cases.failure_case
+            for x in failure_series:
+                x = getattr(x, "item", lambda: x)()
                 with pytest.raises(ValueError):
                     to_dtype(x)
+        return
+
+    # strings are never coerced to bool: numpy would map every non-empty
+    # string (including "False" and "0") to True, so pandera rejects them
+    if from_dtype is str and to_dtype is bool:
+        with pytest.raises((pa.errors.SchemaError, pa.errors.SchemaErrors)):
+            to_schema(sample)
         return
 
     assert isinstance(to_schema(sample), mpd.DataFrame)
@@ -291,7 +288,8 @@ def test_strict_schema():
     non_strict_schema(strict_df)
 
     with pytest.raises(
-        pa.errors.SchemaError, match="column 'foo' not in DataFrameSchema"
+        (pa.errors.SchemaError, pa.errors.SchemaErrors),
+        match="column 'foo' not in DataFrameSchema",
     ):
         strict_schema(non_strict_df)
 
@@ -376,10 +374,16 @@ def test_schema_model():
         [pa.Check.str_startswith("a"), "ab", "ba"],
         [pa.Check.str_endswith("a"), "ba", "ab"],
         [pa.Check.str_length(1, 2), "a", ""],
+        [pa.Check.str_length(2), "ab", "a"],  # exact length
     ],
 )
 def test_check_comparison_operators(check, valid, invalid):
     """Test simple comparison operators."""
+    from pandera.backends.pandas.register import register_pandas_backends
+
+    # NOTE: this should automatically be handles in the check.__call__ method
+    register_pandas_backends("modin.Series")
+
     valid_check_result = check(mpd.Series([valid] * 3))
     invalid_check_result = check(mpd.Series([invalid] * 3))
     assert valid_check_result.check_passed

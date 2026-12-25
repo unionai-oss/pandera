@@ -23,9 +23,7 @@ function.
 
 ```{code-cell} python
 import pandas as pd
-import pandera as pa
-
-from pandera import DataFrameSchema, Column, Check, check_input
+import pandera.pandas as pa
 
 
 df = pd.DataFrame({
@@ -33,15 +31,16 @@ df = pd.DataFrame({
     "column2": [-1.3, -1.4, -2.9, -10.1, -20.4],
 })
 
-in_schema = DataFrameSchema({
-    "column1": Column(int,
-                        Check(lambda x: 0 <= x <= 10, element_wise=True)),
-    "column2": Column(float, Check(lambda x: x < -1.2)),
+in_schema = pa.DataFrameSchema({
+    "column1": pa.Column(
+        int, pa.Check(lambda x: 0 <= x <= 10, element_wise=True)
+    ),
+    "column2": pa.Column(float, pa.Check(lambda x: x < -1.2)),
 })
 
 # by default, check_input assumes that the first argument is
 # dataframe/series.
-@check_input(in_schema)
+@pa.check_input(in_schema)
 def preprocessor(dataframe):
     dataframe["column3"] = dataframe["column1"] + dataframe["column2"]
     return dataframe
@@ -53,17 +52,23 @@ print(preprocessed_df)
 You can also provide the argument name as a string
 
 ```{code-cell} python
-@check_input(in_schema, "dataframe")
+@pa.check_input(in_schema, "dataframe")
 def preprocessor(dataframe):
-    ...
+    dataframe["column3"] = dataframe["column1"] + dataframe["column2"]
+    return dataframe
+
+preprocessor(dataframe=df)
 ```
 
 Or an integer representing the index in the positional arguments.
 
 ```{code-cell} python
-@check_input(in_schema, 1)
+@pa.check_input(in_schema, 1)
 def preprocessor(foo, dataframe):
-    ...
+    dataframe["column3"] = dataframe["column1"] + dataframe["column2"]
+    return dataframe
+
+preprocessor("foo", df)
 ```
 
 ## Check Output
@@ -73,9 +78,7 @@ DataFrame/Series of the decorated function.
 
 ```{code-cell} python
 import pandas as pd
-import pandera as pa
-
-from pandera import DataFrameSchema, Column, Check, check_output
+import pandera.pandas as pa
 
 
 preprocessed_df = pd.DataFrame({
@@ -83,34 +86,34 @@ preprocessed_df = pd.DataFrame({
 })
 
 # assert that all elements in "column1" are zero
-out_schema = DataFrameSchema({
-    "column1": Column(int, Check(lambda x: x == 0))
+out_schema = pa.DataFrameSchema({
+    "column1": pa.Column(int, pa.Check(lambda x: x == 0))
 })
 
 
 # by default assumes that the pandas DataFrame/Schema is the only output
-@check_output(out_schema)
+@pa.check_output(out_schema)
 def zero_column_1(df):
     df["column1"] = 0
     return df
 
 
 # you can also specify in the index of the argument if the output is list-like
-@check_output(out_schema, 1)
+@pa.check_output(out_schema, 1)
 def zero_column_1_arg(df):
     df["column1"] = 0
     return "foobar", df
 
 
 # or the key containing the data structure to verify if the output is dict-like
-@check_output(out_schema, "out_df")
+@pa.check_output(out_schema, "out_df")
 def zero_column_1_dict(df):
     df["column1"] = 0
     return {"out_df": df, "out_str": "foobar"}
 
 
 # for more complex outputs, you can specify a function
-@check_output(out_schema, lambda x: x[1]["out_df"])
+@pa.check_output(out_schema, lambda x: x[1]["out_df"])
 def zero_column_1_custom(df):
     df["column1"] = 0
     return ("foobar", {"out_df": df})
@@ -122,16 +125,31 @@ zero_column_1_dict(preprocessed_df)
 zero_column_1_custom(preprocessed_df)
 ```
 
-## Check IO
+## Check Inputs And Outputs
 
-For convenience, you can also use the {func}`~pandera.decorators.check_io`
-decorator where you can specify input and output schemas more concisely:
+The {func}`~pandera.decorators.check_types` decorator validates both inputs and outputs
+using type annotations. This is especially useful when working with
+{class}`~pandera.pandas.DataFrameModel` schemas and the {class}`~pandera.typing.DataFrame`
+generic type.
 
 ```{code-cell} python
 import pandas as pd
-import pandera as pa
+import pandera.pandas as pa
+from pandera.typing import DataFrame, Series
 
-from pandera import DataFrameSchema, Column, Check, check_input
+
+class InputSchema(pa.DataFrameModel):
+    column1: Series[int] = pa.Field(ge=0, le=10)
+    column2: Series[float] = pa.Field(lt=-1.0)
+
+
+class OutputSchema(InputSchema):
+    column3: Series[float]
+
+
+@pa.check_types
+def preprocessor(df: DataFrame[InputSchema]) -> DataFrame[OutputSchema]:
+    return df.assign(column3=df["column1"] + df["column2"])
 
 
 df = pd.DataFrame({
@@ -139,12 +157,81 @@ df = pd.DataFrame({
     "column2": [-1.3, -1.4, -2.9, -10.1, -20.4],
 })
 
-in_schema = DataFrameSchema({
-    "column1": Column(int),
-    "column2": Column(float),
+preprocessed_df = preprocessor(df)
+print(preprocessed_df)
+```
+
+## Collection Types
+
+The {func}`~pandera.decorators.check_input`, {func}`~pandera.decorators.check_output`, and {func}`~pandera.decorators.check_types` decorators all support validating DataFrames inside both `Union` and collection types (ex. `tuple`, `list`, `dict`).
+
+### Union Types
+
+```{code-cell} python
+import typing
+
+
+class OnlyZeroesSchema(pa.DataFrameModel):
+    a: Series[int] = pa.Field(eq=0)
+
+
+class OnlyOnesSchema(pa.DataFrameModel):
+    a: Series[int] = pa.Field(eq=1)
+
+
+@pa.check_types
+def process_either(
+    df: typing.Union[DataFrame[OnlyZeroesSchema], DataFrame[OnlyOnesSchema]],
+) -> typing.Union[DataFrame[OnlyZeroesSchema], DataFrame[OnlyOnesSchema]]:
+    return df
+
+
+# Both of these are valid:
+process_either(pd.DataFrame({"a": [0, 0, 0]}))
+process_either(pd.DataFrame({"a": [1, 1, 1]}))
+```
+
+### Collection Types
+
+```{code-cell} python
+@pa.check_types
+def process_tuple_and_return_dict(
+    dfs: tuple[DataFrame[OnlyZeroesSchema], DataFrame[OnlyOnesSchema]],
+) -> dict[str, DataFrame[OnlyZeroesSchema]]:
+    return {
+        "foo": dfs[0],
+        "bar": dfs[0]
+    }
+
+
+result = process_tuple_and_return_dict((
+    pd.DataFrame({"a": [0, 0]}),
+    pd.DataFrame({"a": [1, 1]}),
+))
+print(result)
+```
+
+## Check IO
+
+For convenience, you can also use the {func}`~pandera.decorators.check_io`
+decorator where you can specify input and output schemas more concisely:
+
+```{code-cell} python
+import pandas as pd
+import pandera.pandas as pa
+
+
+df = pd.DataFrame({
+    "column1": [1, 4, 0, 10, 9],
+    "column2": [-1.3, -1.4, -2.9, -10.1, -20.4],
 })
 
-out_schema = in_schema.add_columns({"column3": Column(float)})
+in_schema = pa.DataFrameSchema({
+    "column1": pa.Column(int),
+    "column2": pa.Column(float),
+})
+
+out_schema = in_schema.add_columns({"column3": pa.Column(float)})
 
 @pa.check_io(df1=in_schema, df2=in_schema, out=out_schema)
 def preprocessor(df1, df2):
@@ -167,7 +254,7 @@ functions/coroutines. For example, one can use the same decorators on:
 All decorators work on sync/async regular/class/static methods of metaclasses as well.
 
 ```{code-cell} python
-import pandera as pa
+import pandera.pandas as pa
 from pandera.typing import DataFrame, Series
 
 class Schema(pa.DataFrameModel):

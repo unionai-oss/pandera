@@ -17,21 +17,19 @@ that verifies the columns and index of a pandas `DataFrame` object.
 The {class}`~pandera.api.pandas.container.DataFrameSchema` object consists of `Column`s and an `Index` (if applicable).
 
 ```{code-cell} python
-import pandera as pa
+import pandera.pandas as pa
 
-from pandera import Column, DataFrameSchema, Check, Index
-
-schema = DataFrameSchema(
+schema = pa.DataFrameSchema(
     {
-        "column1": Column(int),
-        "column2": Column(float, Check(lambda s: s < -1.2)),
+        "column1": pa.Column(int),
+        "column2": pa.Column(float, pa.Check(lambda s: s < -1.2)),
         # you can provide a list of validators
-        "column3": Column(str, [
-            Check(lambda s: s.str.startswith("value")),
-            Check(lambda s: s.str.split("_", expand=True).shape[1] == 2)
+        "column3": pa.Column(str, [
+            pa.Check(lambda s: s.str.startswith("value")),
+            pa.Check(lambda s: s.str.split("_", expand=True).shape[1] == 2)
         ]),
     },
-    index=Index(int),
+    index=pa.Index(int),
     strict=True,
     coerce=True,
 )
@@ -88,14 +86,12 @@ nullable. In order to accept null values, you need to explicitly specify
 ```{code-cell} python
 import numpy as np
 import pandas as pd
-import pandera as pa
-
-from pandera import Check, Column, DataFrameSchema
+import pandera.pandas as pa
 
 df = pd.DataFrame({"column1": [5, 1, np.nan]})
 
-non_null_schema = DataFrameSchema({
-    "column1": Column(float, Check(lambda x: x > 0))
+non_null_schema = pa.DataFrameSchema({
+    "column1": pa.Column(float, pa.Check(lambda x: x > 0))
 })
 
 try:
@@ -107,8 +103,8 @@ except pa.errors.SchemaError as exc:
 Setting `nullable=True` allows for null values in the corresponding column.
 
 ```{code-cell} python
-null_schema = DataFrameSchema({
-    "column1": Column(float, Check(lambda x: x > 0), nullable=True)
+null_schema = pa.DataFrameSchema({
+    "column1": pa.Column(float, pa.Check(lambda x: x > 0), nullable=True)
 })
 
 null_schema.validate(df)
@@ -128,12 +124,10 @@ checks.
 
 ```{code-cell} python
 import pandas as pd
-import pandera as pa
-
-from pandera import Column, DataFrameSchema
+import pandera.pandas as pa
 
 df = pd.DataFrame({"column1": [1, 2, 3]})
-schema = DataFrameSchema({"column1": Column(str, coerce=True)})
+schema = pa.DataFrameSchema({"column1": pa.Column(str, coerce=True)})
 
 validated_df = schema.validate(df)
 assert isinstance(validated_df.column1.iloc[0], str)
@@ -147,13 +141,13 @@ and null values are allowed in the column.
 
 ```{code-cell} python
 df = pd.DataFrame({"column1": [1., 2., 3, np.nan]})
-schema = DataFrameSchema({
-    "column1": Column(int, coerce=True, nullable=True)
+schema = pa.DataFrameSchema({
+    "column1": pa.Column(int, coerce=True, nullable=True)
 })
 
 try:
     schema.validate(df)
-except pa.errors.SchemaError as exc:
+except (pa.errors.SchemaError, pa.errors.SchemaErrors) as exc:
     print(exc)
 ```
 
@@ -161,11 +155,11 @@ The best way to handle this case is to simply specify the column as a
 `Float` or `Object`.
 
 ```{code-cell} python
-schema_object = DataFrameSchema({
-    "column1": Column(object, coerce=True, nullable=True)
+schema_object = pa.DataFrameSchema({
+    "column1": pa.Column(object, coerce=True, nullable=True)
 })
-schema_float = DataFrameSchema({
-    "column1": Column(float, coerce=True, nullable=True)
+schema_float = pa.DataFrameSchema({
+    "column1": pa.Column(float, coerce=True, nullable=True)
 })
 
 print(schema_object.validate(df).dtypes)
@@ -189,14 +183,13 @@ in the column constructor:
 
 ```{code-cell} python
 import pandas as pd
-import pandera as pa
+import pandera.pandas as pa
 
-from pandera import Column, DataFrameSchema
 
 df = pd.DataFrame({"column2": ["hello", "pandera"]})
-schema = DataFrameSchema({
-    "column1": Column(int, required=False),
-    "column2": Column(str)
+schema = pa.DataFrameSchema({
+    "column1": pa.Column(int, required=False),
+    "column2": pa.Column(str)
 })
 
 schema.validate(df)
@@ -205,9 +198,9 @@ schema.validate(df)
 Since `required=True` by default, missing columns would raise an error:
 
 ```{code-cell} python
-schema = DataFrameSchema({
-    "column1": Column(int),
-    "column2": Column(str),
+schema = pa.DataFrameSchema({
+    "column1": pa.Column(int),
+    "column2": pa.Column(str),
 })
 
 try:
@@ -215,6 +208,42 @@ try:
 except pa.errors.SchemaError as exc:
     print(exc)
 ```
+
+`required=False` means that a column may be absent from the input
+DataFrame. It does not add the column during validation. To add missing
+columns, use {ref}`add_missing_columns=True <adding-missing-columns>`
+with required columns that specify a `default` value or `nullable=True`.
+
+(warn-on-missing-columns)=
+
+### Warning on missing optional columns
+
+Optional columns pass silently when they are absent, which can hide typos or
+upstream changes in long pipelines. Set `on_missing="warn"` on a column to
+emit a {class}`~pandera.errors.SchemaWarning` when that optional column is
+missing, instead of ignoring it:
+
+```{code-cell} python
+import warnings
+
+df = pd.DataFrame({"column2": ["hello", "pandera"]})
+schema = pa.DataFrameSchema({
+    "column1": pa.Column(int, required=False, on_missing="warn"),
+    "column2": pa.Column(str),
+})
+
+with warnings.catch_warnings(record=True) as caught:
+    warnings.simplefilter("always")
+    schema.validate(df)
+print([str(w.message) for w in caught])
+```
+
+To apply this to every optional column in a schema, set the schema-wide
+`on_missing_columns="warn"` option instead. A per-column `on_missing` value
+takes precedence over the schema-wide setting. This has no effect on required
+columns, whose absence is always an error. With
+{ref}`class-based schemas <dataframe-models>`, use `Field(on_missing="warn")`
+on a field or `on_missing_columns = "warn"` in the model's `Config`.
 
 (column-validation-1)=
 
@@ -225,7 +254,7 @@ objects can also be used to validate columns in a dataframe on its own:
 
 ```{code-cell} python
 import pandas as pd
-import pandera as pa
+import pandera.pandas as pa
 
 df = pd.DataFrame({
     "column1": [1, 2, 3],
@@ -259,10 +288,22 @@ In the case that your dataframe has multiple columns that share common
 statistical properties, you might want to specify a regex pattern that matches
 a set of meaningfully grouped columns that have `str` names.
 
+:::{note}
+The pandas and polars validation backends use different regular expression
+engines to match column names, so the same pattern may behave differently
+depending on the backend. The pandas backend uses Python's built-in
+[`re`](https://docs.python.org/3/library/re.html) module, while the polars
+backend uses polars' native regex engine (the Rust
+[`regex`](https://docs.rs/regex/latest/regex/) crate). Patterns that rely on
+features unsupported by the Rust `regex` crate—such as look-around assertions
+and backreferences—work with the pandas backend but not with the polars
+backend. See {ref}`polars` for more details.
+:::
+
 ```{code-cell} python
 import numpy as np
 import pandas as pd
-import pandera as pa
+import pandera.pandas as pa
 
 categories = ["A", "B", "C"]
 
@@ -327,24 +368,27 @@ schema.validate(dataframe).head()
 
 By default, columns that aren’t specified in the schema aren’t checked.
 If you want to check that the DataFrame *only* contains columns in the
-schema, specify `strict=True`:
+schema, specify `strict=True`. Unexpected columns are reported as
+{class}`~pandera.errors.SchemaErrors` (see {attr}`~pandera.errors.SchemaErrors.schema_errors`),
+which may list more than one column when several are not in the schema.
 
 ```{code-cell} python
 import pandas as pd
-import pandera as pa
+import pandera.pandas as pa
 
-from pandera import Column, DataFrameSchema
 
-schema = DataFrameSchema(
-    {"column1": Column(int)},
+schema = pa.DataFrameSchema(
+    {"column1": pa.Column(int)},
     strict=True)
 
 df = pd.DataFrame({"column2": [1, 2, 3]})
 
 try:
     schema.validate(df)
-except pa.errors.SchemaError as exc:
-    print(exc)
+except pa.errors.SchemaErrors as exc:
+    # Strict column checks are reported as SchemaErrors (one or more entries)
+    for err in exc.schema_errors:
+        print(err)
 ```
 
 Alternatively, if your DataFrame contains columns that are not in the schema,
@@ -353,15 +397,21 @@ you can specify `strict='filter'`.
 
 ```{code-cell} python
 import pandas as pd
-import pandera as pa
+import pandera.pandas as pa
 
-from pandera import Column, DataFrameSchema
 
 df = pd.DataFrame({"column1": ["drop", "me"],"column2": ["keep", "me"]})
-schema = DataFrameSchema({"column2": Column(str)}, strict='filter')
-
-schema.validate(df)
+schema = pa.DataFrameSchema({"column2": pa.Column(str)}, strict='filter')
+result = schema.validate(df)
+result
 ```
+
+Column filtering is performed without the deprecated pandas ``inplace``
+parameter of ``pandas.DataFrame.drop``: filtering never mutates the input
+``DataFrame``, and the filtered data is returned by ``validate``. Calling
+``schema.validate(df, inplace=True)`` with ``strict='filter'`` is deprecated
+and will raise a ``FutureWarning``; callers should use the returned
+``DataFrame`` instead of relying on the input being modified in place.
 
 (ordered)=
 
@@ -376,11 +426,13 @@ For some applications the order of the columns is important. For example:
 - Machine learning: Many ML libraries will cast a Dataframe to numpy arrays,
   for which order becomes crucial.
 
-To validate the order of the Dataframe columns, specify `ordered=True`:
+To validate the order of the Dataframe columns, specify `ordered=True`.
+Out-of-order columns are reported as {class}`~pandera.errors.SchemaErrors`
+(one entry per schema column that is not in the expected position).
 
 ```{code-cell} python
 import pandas as pd
-import pandera as pa
+import pandera.pandas as pa
 
 schema = pa.DataFrameSchema(
     columns={"a": pa.Column(int), "b": pa.Column(int)}, ordered=True
@@ -389,9 +441,65 @@ df = pd.DataFrame({"b": [1], "a": [1]})
 
 try:
     schema.validate(df)
-except pa.errors.SchemaError as exc:
-    print(exc)
+except pa.errors.SchemaErrors as exc:
+    for err in exc.schema_errors:
+        print(err)
 ```
+
+(strict-and-ordered)=
+
+### Using `strict=True` and `ordered=True` together
+
+When both flags are set, pandera checks **every** column in the dataframe for:
+
+- **Extra columns** (`strict`): columns not defined in the schema.
+- **Column order** (`ordered`): schema columns must appear left-to-right in the
+  same order as in the schema.
+
+If the data has more than one problem (for example, columns out of order *and*
+an unexpected column), validation raises a single {class}`~pandera.errors.SchemaErrors`
+whose {attr}`~pandera.errors.SchemaErrors.schema_errors` list contains all
+relevant issues. Each entry is a {class}`~pandera.errors.SchemaError` with a
+{attr}`~pandera.errors.SchemaError.reason_code` of either
+`SchemaErrorReason.COLUMN_NOT_ORDERED` or
+`SchemaErrorReason.COLUMN_NOT_IN_SCHEMA`.
+
+```{code-cell} python
+import pandas as pd
+import pandera.pandas as pa
+from pandera.errors import SchemaErrorReason
+
+schema = pa.DataFrameSchema(
+    columns={
+        "id": pa.Column(pa.Int64, nullable=False),
+        "name": pa.Column(pa.String, nullable=True),
+    },
+    strict=True,
+    ordered=True,
+)
+
+# Wrong order (name before id) and an extra column
+df = pd.DataFrame(
+    {
+        "name": ["Alice", "Bob"],
+        "id": [1, 2],
+        "extra": ["x", "y"],
+    }
+)
+
+try:
+    schema.validate(df)
+except pa.errors.SchemaErrors as exc:
+    reasons = {e.reason_code for e in exc.schema_errors}
+    assert SchemaErrorReason.COLUMN_NOT_ORDERED in reasons
+    assert SchemaErrorReason.COLUMN_NOT_IN_SCHEMA in reasons
+```
+
+With `lazy=True`, these column checks are still collected into
+{class}`~pandera.errors.SchemaErrors` together with later validation errors
+(checks, dtypes, etc.) when applicable. With the default `lazy=False`, any
+`SchemaErrors` raised during this phase is raised immediately so you see every
+strict/ordered issue at once.
 
 (index)=
 
@@ -401,7 +509,7 @@ In some cases you might want to ensure that a group of columns are unique:
 
 ```{code-cell} python
 import pandas as pd
-import pandera as pa
+import pandera.pandas as pa
 
 schema = pa.DataFrameSchema(
     columns={col: pa.Column(int) for col in ["a", "b", "c"]},
@@ -418,13 +526,13 @@ except pa.errors.SchemaError as exc:
 ```
 
 To control how unique errors are reported, the `report_duplicates` argument accepts:
-: - `exclude_first`: (default) report all duplicates except first occurence
-  - `exclude_last`: report all duplicates except last occurence
+: - `exclude_first`: (default) report all duplicates except first occurrence
+  - `exclude_last`: report all duplicates except last occurrence
   - `all`: report all duplicates
 
 ```{code-cell} python
 import pandas as pd
-import pandera as pa
+import pandera.pandas as pa
 
 schema = pa.DataFrameSchema(
     columns={col: pa.Column(int) for col in ["a", "b", "c"]},
@@ -455,15 +563,19 @@ When you call `schema.validate(data)`, the schema will add any missing columns
 to the dataframe, defaulting to the `default` value if supplied at the column-level,
 or to `NaN` if the column is nullable.
 
+Columns declared with `required=False` are allowed to be absent from the
+input data and are not added to the validated output.
+
 ```{code-cell} python
 import pandas as pd
-import pandera as pa
+import pandera.pandas as pa
 
 schema = pa.DataFrameSchema(
     columns={
         "a": pa.Column(int),
         "b": pa.Column(int, default=1),
         "c": pa.Column(float, nullable=True),
+        "d": pa.Column(str, required=False),
     },
     add_missing_columns=True,
     coerce=True,
@@ -480,15 +592,14 @@ You can also specify an {class}`~pandera.api.pandas.components.Index` in the {cl
 
 ```{code-cell} python
 import pandas as pd
-import pandera as pa
+import pandera.pandas as pa
 
-from pandera import Column, DataFrameSchema, Index, Check
 
-schema = DataFrameSchema(
-    columns={"a": Column(int)},
-    index=Index(
+schema = pa.DataFrameSchema(
+    columns={"a": pa.Column(int)},
+    index=pa.Index(
         str,
-        Check(lambda x: x.str.startswith("index_"))))
+        pa.Check(lambda x: x.str.startswith("index_"))))
 
 df = pd.DataFrame(
     data={"a": [1, 2, 3]},
@@ -524,13 +635,12 @@ tuples for each level in the index hierarchy:
 
 ```{code-cell} python
 import pandas as pd
-import pandera as pa
+import pandera.pandas as pa
 
-from pandera import Column, DataFrameSchema, Index
 
-schema = DataFrameSchema({
-    ("foo", "bar"): Column(int),
-    ("foo", "baz"): Column(str)
+schema = pa.DataFrameSchema({
+    ("foo", "bar"): pa.Column(int),
+    ("foo", "baz"): pa.Column(str)
 })
 
 df = pd.DataFrame({
@@ -550,7 +660,7 @@ indexes by composing a list of `pandera.Index` objects.
 
 ```{code-cell} python
 import pandas as pd
-import pandera as pa
+import pandera.pandas as pa
 
 schema = pa.DataFrameSchema(
     columns={"column1": pa.Column(int)},
@@ -587,7 +697,7 @@ Some examples of where this can be provided to pandas are:
 
 ```{code-cell} python
 import pandas as pd
-import pandera as pa
+import pandera.pandas as pa
 
 schema = pa.DataFrameSchema(
     columns={
@@ -618,15 +728,16 @@ schema.validate(df)
 
 Once you've defined a schema, you can then make modifications to it, both on
 the schema level -- such as adding or removing columns and setting or resetting
-the index -- or on the column level -- such as changing the data type or checks.
+the index -- or on the column or index level -- such as changing the data type
+or checks.
 
-This is useful for re-using schema objects in a data pipeline when additional
-computation has been done on a dataframe, where the column objects may have
-changed or perhaps where additional checks may be required.
+This is useful for reusing schema objects in a data pipeline when additional
+computation has been done on a dataframe, where the column or index objects
+may have changed or perhaps where additional checks may be required.
 
 ```{code-cell} python
 import pandas as pd
-import pandera as pa
+import pandera.pandas as pa
 
 data = pd.DataFrame({"col1": range(1, 6)})
 
@@ -653,7 +764,7 @@ Similarly, if you want dropped columns to be explicitly validated in a
 data pipeline:
 
 ```{code-cell} python
-import pandera as pa
+import pandera.pandas as pa
 
 schema = pa.DataFrameSchema(
     columns={
@@ -673,27 +784,88 @@ index, you can simply update the initial input schema using the
 the pipeline output.
 
 ```{code-cell} python
-import pandera as pa
+import pandera.pandas as pa
 
-from pandera import Column, DataFrameSchema, Check, Index
 
-schema = DataFrameSchema(
+schema = pa.DataFrameSchema(
     {
-        "column1": Column(int),
-        "column2": Column(float)
+        "column1": pa.Column(int),
+        "column2": pa.Column(float)
     },
-    index=Index(int, name = "column3"),
+    index=pa.Index(int, name = "column3"),
     strict=True,
     coerce=True,
 )
 schema.set_index(["column1"], append = True)
 ```
 
+And if you want to update the checks on a column or an index, you can use the
+{func}`~pandera.api.dataframe.container.DataFrameSchema.update_column` or
+{func}`~pandera.api.dataframe.container.DataFrameSchema.update_index` method.
+
+```{code-cell} python
+import pandas as pd
+import pandera.pandas as pa
+schema = pa.DataFrameSchema(
+    {
+        "column1": pa.Column(int),
+        "column2": pa.Column(float)
+    },
+    index=pa.Index(int, name = "column3"),
+    strict=True,
+    coerce=True,
+)
+df = pd.DataFrame(
+    data={"column1": [1, 2, 3], "column2": [1.0, 2.0, 3.0]},
+    index=pd.Index([0, 1, 2], name="column3")
+)
+schema.validate(df)
+
+schema = (
+  schema
+  .update_index(
+    "column3", checks=pa.Check(lambda s: s.isin([0, 1, 2])),
+  ).update_column(
+    "column1", checks=pa.Check(lambda s: s > 0)
+  )
+)
+df = pd.DataFrame(
+    data={"column1": [1, 2, 3], "column2": [1.0, 2.0, 3.0]},
+    index=pd.Index([0, 1, 2], name="column3")
+)
+
+schema.validate(df)
+```
+
+
 The available methods for altering the schema are:
 
 - {func}`~pandera.api.dataframe.container.DataFrameSchema.add_columns`
 - {func}`~pandera.api.dataframe.container.DataFrameSchema.remove_columns`
+- {func}`~pandera.api.dataframe.container.DataFrameSchema.update_column`
 - {func}`~pandera.api.dataframe.container.DataFrameSchema.update_columns`
 - {func}`~pandera.api.dataframe.container.DataFrameSchema.rename_columns`
+- {func}`~pandera.api.dataframe.container.DataFrameSchema.update_index`
+- {func}`~pandera.api.dataframe.container.DataFrameSchema.update_indexes`
+- {func}`~pandera.api.dataframe.container.DataFrameSchema.rename_indexes`
 - {func}`~pandera.api.dataframe.container.DataFrameSchema.set_index`
 - {func}`~pandera.api.dataframe.container.DataFrameSchema.reset_index`
+
+Additionally, for {class}`~pandera.api.pandas.container.DataFrameSchema`, you can use the following example to see how `add_missing_columns` works with different column types:
+
+```{code-cell} python
+import pandas as pd
+import pandera.pandas as pa
+
+schema = pa.DataFrameSchema(
+    columns={
+        "a": pa.Column(int),
+        "b": pa.Column(int, default=1),
+        "c": pa.Column(float, nullable=True),
+    },
+    add_missing_columns=True,
+    coerce=True,
+)
+df = pd.DataFrame({"a": [1, 2, 3]})
+schema.validate(df)
+```

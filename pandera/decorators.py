@@ -4,13 +4,10 @@ import functools
 import inspect
 import sys
 import types
-import typing
-from collections import OrderedDict
-from typing import (
+from collections.abc import Callable, Iterable
+from typing import (  # noqa
     Any,
-    Callable,
     Dict,
-    Iterable,
     List,
     NoReturn,
     Optional,
@@ -18,15 +15,15 @@ from typing import (
     TypeVar,
     Union,
     cast,
+    get_type_hints,
     overload,
 )
 
-import pandas as pd
-import wrapt
 from pydantic import validate_arguments
 
 from pandera import errors
-from pandera.api.base.error_handler import ErrorHandler
+from pandera.api.base.error_handler import ErrorHandler, get_error_category
+from pandera.api.base.model import BaseModel
 from pandera.api.dataframe.components import ComponentSchema
 from pandera.api.dataframe.container import DataFrameSchema
 from pandera.api.dataframe.model import DataFrameModel
@@ -37,13 +34,19 @@ from pandera.inspection_utils import (
 from pandera.typing import AnnotationInfo
 from pandera.validation_depth import validation_type
 
-Schemas = Union[DataFrameSchema, ComponentSchema]
+Schemas = Any
 InputGetter = Union[str, int]
 OutputGetter = Union[str, int, Callable]
 F = TypeVar("F", bound=Callable)
 
 
-def _get_fn_argnames(fn: Callable) -> List[str]:
+def _unwrap_fn(fn: Callable) -> Callable:
+    if hasattr(fn, "__wrapped__"):
+        return _unwrap_fn(fn.__wrapped__)
+    return fn
+
+
+def _get_fn_argnames(fn: Callable) -> list[str]:
     """Get argument names of a function.
 
     :param fn: get argument names for this function.
@@ -62,8 +65,18 @@ def _get_fn_argnames(fn: Callable) -> List[str]:
     because that is when Python's handling of classmethods changed and wrapt mirrors it.
     See: https://github.com/GrahamDumpleton/wrapt/issues/182
     """
+    if hasattr(fn, "__wrapped__"):
+        return _get_fn_argnames(fn.__wrapped__)
+
     arg_spec_args = inspect.getfullargspec(fn).args
+
+    if not arg_spec_args:
+        # keyword-only / variadic functions have no positional args to
+        # introspect; there is no self/cls to exclude either.
+        return arg_spec_args
+
     first_arg_is_self = arg_spec_args[0] == "self"
+    first_arg_is_cls = arg_spec_args[0] == "cls"
     is_py_newer_than_39 = sys.version_info[:2] >= (3, 9)
     # Exclusion criteria
     is_regular_method = inspect.ismethod(fn) and first_arg_is_self
@@ -72,7 +85,9 @@ def _get_fn_argnames(fn: Callable) -> List[str]:
     )
     is_cls_method_from_meta_method = is_classmethod_from_meta(fn)
     if (
-        is_regular_method
+        first_arg_is_self
+        or first_arg_is_cls
+        or is_regular_method
         or is_decorated_cls_method
         or is_cls_method_from_meta_method
     ):
@@ -84,7 +99,7 @@ def _get_fn_argnames(fn: Callable) -> List[str]:
 def _handle_schema_error(
     decorator_name,
     fn: Callable,
-    schema: Union[DataFrameSchema, ComponentSchema],
+    schema: Any,
     data_obj: Any,
     schema_error: errors.SchemaError,
 ) -> NoReturn:
@@ -110,7 +125,7 @@ def _handle_schema_error(
 def _parse_schema_error(
     decorator_name,
     fn: Callable,
-    schema: Union[DataFrameSchema, ComponentSchema],
+    schema: Any,
     data_obj: Any,
     schema_error: errors.SchemaError,
     reason_code: errors.SchemaErrorReason,
@@ -142,15 +157,14 @@ def _parse_schema_error(
 
 def check_input(
     schema: Schemas,
-    obj_getter: Optional[InputGetter] = None,
-    head: Optional[int] = None,
-    tail: Optional[int] = None,
-    sample: Optional[int] = None,
-    random_state: Optional[int] = None,
+    obj_getter: InputGetter | None = None,
+    head: int | None = None,
+    tail: int | None = None,
+    sample: int | None = None,
+    random_state: int | None = None,
     lazy: bool = False,
     inplace: bool = False,
 ) -> Callable[[F], F]:
-    # pylint: disable=duplicate-code
     """Validate function argument when function is called.
 
     This is a decorator function that validates the schema of a dataframe
@@ -183,7 +197,7 @@ def check_input(
     Check the input of a decorated function.
 
     >>> import pandas as pd
-    >>> import pandera as pa
+    >>> import pandera.pandas as pa
     >>>
     >>>
     >>> schema = pa.DataFrameSchema({"column": pa.Column(int)})
@@ -209,86 +223,114 @@ def check_input(
 
     """
 
-    @wrapt.decorator
-    def _wrapper(
-        fn: Callable,
-        instance: Union[None, Any],
-        args: Tuple[Any, ...],
-        kwargs: Dict[str, Any],
-    ):
-        # pylint: disable=unused-argument
-        """Check pandas DataFrame or Series before calling the function.
+    def decorator(wrapped):
+        @functools.wraps(wrapped)
+        def _wrapper(*args, **kwargs):
+            """Check pandas DataFrame or Series before calling the function."""
 
-        :param fn: check the DataFrame or Series input of this function
-        :param instance: the object to which the wrapped function was bound
-            when it was called. Only applies to methods.
-        :param args: the list of positional arguments supplied when the
-            decorated function was called.
-        :param kwargs: the dictionary of keyword arguments supplied when the
-            decorated function was called.
-        """
-        args = list(args)
-        validate_args = (head, tail, sample, random_state, lazy, inplace)
-        if isinstance(obj_getter, int):
-            try:
-                args[obj_getter] = schema.validate(args[obj_getter])
-            except IndexError as exc:
-                raise IndexError(
-                    f"error in check_input decorator of function '{fn.__name__}': the "
-                    f"index '{obj_getter}' was supplied to the check but this "
-                    f"function accepts '{len(_get_fn_argnames(fn))}' arguments, so the maximum "
-                    f"index is 'max(0, len(_get_fn_argnames(fn)) - 1)'. The full error is: '{exc}'"
-                ) from exc
-        elif isinstance(obj_getter, str):
-            if obj_getter in kwargs:
-                kwargs[obj_getter] = schema.validate(
-                    kwargs[obj_getter], *validate_args
-                )
+            args = list(args)
+            validate_args = (head, tail, sample, random_state, lazy, inplace)
+
+            sig = inspect.signature(_unwrap_fn(wrapped))
+            is_method = [*sig.parameters][0] in ("self", "cls")
+            if (
+                is_method
+                and len(args) + len(kwargs) == len(sig.parameters) - 1
+            ):
+                pos_args = sig.bind_partial(None, *args).arguments
             else:
-                arg_spec_args = _get_fn_argnames(fn)
-                args_dict = OrderedDict(zip(arg_spec_args, args))
-                args_dict[obj_getter] = schema.validate(
-                    args_dict[obj_getter], *validate_args
-                )
-                args = list(args_dict.values())
-        elif obj_getter is None and args:
-            try:
-                args[0] = schema.validate(args[0], *validate_args)
-            except errors.SchemaError as e:
-                _handle_schema_error("check_input", fn, schema, args[0], e)
-        elif obj_getter is None and kwargs:
-            # get the first key in the same order specified in the
-            # function argument.
-            args_names = _get_fn_argnames(fn)
+                pos_args = sig.bind_partial(*args).arguments
 
-            try:
-                kwargs[args_names[0]] = schema.validate(
-                    kwargs[args_names[0]], *validate_args
-                )
-            except errors.SchemaError as e:
-                _handle_schema_error(
-                    "check_input", fn, schema, kwargs[args_names[0]], e
-                )
-        else:
-            raise TypeError(
-                f"obj_getter is unrecognized type: {type(obj_getter)}"
-            )
-        return fn(*args, **kwargs)
+            if isinstance(obj_getter, int):
+                try:
+                    arg_idx = obj_getter + 1 if is_method else obj_getter
+                    args[arg_idx] = schema.validate(
+                        args[arg_idx], *validate_args
+                    )
+                except IndexError as exc:
+                    raise IndexError(
+                        f"error in check_input decorator of function '{wrapped.__name__}': the "
+                        f"index '{obj_getter}' was supplied to the check but this "
+                        f"function accepts '{len(_get_fn_argnames(wrapped))}' arguments, so the maximum "
+                        f"index is 'max(0, len(_get_fn_argnames(fn)) - 1)'. The full error is: '{exc}'"
+                    ) from exc
+            elif isinstance(obj_getter, str):
+                if obj_getter in kwargs:
+                    kwargs[obj_getter] = schema.validate(
+                        kwargs[obj_getter], *validate_args
+                    )
+                else:
+                    arg_spec_args = _get_fn_argnames(wrapped)
+                    pos_args[obj_getter] = schema.validate(
+                        pos_args[obj_getter], *validate_args
+                    )
+                    args = list(pos_args.values())
+            elif obj_getter is None:
+                try:
+                    _fn = _unwrap_fn(wrapped)
+                    argnames = _get_fn_argnames(wrapped)
+                    if argnames:
+                        obj_arg_name = argnames[0]
+                    else:
+                        # No positional args (keyword-only / variadic
+                        # function): fall back to the first signature
+                        # parameter of any kind, minus implicit self/cls.
+                        sig_params = [
+                            name
+                            for name in inspect.signature(_fn).parameters
+                            if name not in ("self", "cls")
+                        ]
+                        if not sig_params:
+                            raise ValueError(
+                                f"error in check_input decorator of function "
+                                f"'{wrapped.__name__}': no argument to validate"
+                            )
+                        obj_arg_name = sig_params[0]
+                    arg_spec_args = inspect.getfullargspec(_fn).args
 
-    return _wrapper
+                    arg_idx = (
+                        arg_spec_args.index(obj_arg_name)
+                        if obj_arg_name in arg_spec_args
+                        else -1
+                    )
+
+                    if obj_arg_name in kwargs:
+                        obj = kwargs[obj_arg_name]
+                        kwargs[obj_arg_name] = schema.validate(
+                            obj, *validate_args
+                        )
+                    elif obj_arg_name in pos_args:
+                        obj = args[arg_idx]
+                        args[arg_idx] = schema.validate(obj, *validate_args)
+                    else:
+                        raise ValueError(
+                            f"argument {obj_arg_name} not found in args or kwargs"
+                        )
+                except errors.SchemaError as e:
+                    _handle_schema_error(
+                        "check_input", wrapped, schema, obj, e
+                    )
+            else:
+                raise TypeError(
+                    f"obj_getter is unrecognized type: {type(obj_getter)}"
+                )
+            return wrapped(*args, **kwargs)
+
+        return _wrapper
+
+    return decorator
 
 
 def check_output(
     schema: Schemas,
-    obj_getter: Optional[OutputGetter] = None,
-    head: Optional[int] = None,
-    tail: Optional[int] = None,
-    sample: Optional[int] = None,
-    random_state: Optional[int] = None,
+    obj_getter: OutputGetter | None = None,
+    head: int | None = None,
+    tail: int | None = None,
+    sample: int | None = None,
+    random_state: int | None = None,
     lazy: bool = False,
     inplace: bool = False,
 ) -> Callable[[F], F]:
-    # pylint: disable=duplicate-code
     """Validate function output.
 
     Similar to input validator, but validates the output of the decorated
@@ -321,7 +363,7 @@ def check_output(
     Check the output a decorated function.
 
     >>> import pandas as pd
-    >>> import pandera as pa
+    >>> import pandera.pandas as pa
     >>>
     >>>
     >>> schema = pa.DataFrameSchema(
@@ -352,10 +394,12 @@ def check_output(
     # make sure that callable obj_getter doesn't work when the schema has
     # any component that requires coercion, since there's no way to re-assign
     # the output to the coerced data.
-    # pylint: disable=too-many-boolean-expressions
+
     if callable(obj_getter) and (
-        schema.coerce
-        or (schema.index is not None and schema.index.coerce)  # type: ignore[union-attr]
+        getattr(schema, "coerce", False)
+        or (
+            getattr(schema, "index", None) is not None and schema.index.coerce  # type: ignore[union-attr]
+        )
         or (
             isinstance(schema, DataFrameSchema)
             and any(col.coerce for col in schema.columns.values())
@@ -393,50 +437,41 @@ def check_output(
 
         raise TypeError(f"obj_getter is unrecognized type: {type(obj_getter)}")
 
-    @wrapt.decorator
-    def _wrapper(
-        fn: Callable,
-        instance: Union[None, Any],
-        args: Tuple[Any, ...],
-        kwargs: Dict[str, Any],
-    ):
-        # pylint: disable=unused-argument
-        """Check pandas DataFrame or Series before calling the function.
+    def decorator(wrapped):
+        @functools.wraps(wrapped)
+        def _wrapper(*args, **kwargs):
+            """Check pandas DataFrame or Series before calling the function."""
+            args = list(args)
+            _fn = _unwrap_fn(wrapped)
 
-        :param fn: check the DataFrame or Series output of this function
-        :param instance: the object to which the wrapped function was bound
-            when it was called. Only applies to methods.
-        :param args: the list of positional arguments supplied when the
-            decorated function was called.
-        :param kwargs: the dictionary of keyword arguments supplied when the
-            decorated function was called.
-        """
-        if inspect.iscoroutinefunction(fn):
+            if inspect.iscoroutinefunction(_fn):
 
-            async def aio_wrapper():
-                res = await fn(*args, **kwargs)
-                validate(res, fn)
-                return res
+                async def aio_wrapper():
+                    res = await wrapped(*args, **kwargs)
+                    validate(res, wrapped)
+                    return res
 
-            return aio_wrapper()
-        else:
-            out = fn(*args, **kwargs)
-            return validate(out, fn)
+                return aio_wrapper()
+            else:
+                out = wrapped(*args, **kwargs)
+                return validate(out, wrapped)
 
-    return _wrapper
+        return _wrapper
+
+    return decorator
 
 
 def check_io(
-    head: Optional[int] = None,
-    tail: Optional[int] = None,
-    sample: Optional[int] = None,
-    random_state: Optional[int] = None,
+    head: int | None = None,
+    tail: int | None = None,
+    sample: int | None = None,
+    random_state: int | None = None,
     lazy: bool = False,
     inplace: bool = False,
     out: Union[
         Schemas,
-        Tuple[OutputGetter, Schemas],
-        List[Tuple[OutputGetter, Schemas]],
+        tuple[OutputGetter, Schemas],
+        list[tuple[OutputGetter, Schemas]],
         None,
     ] = None,
     **inputs: Schemas,
@@ -445,6 +480,7 @@ def check_io(
 
     See :ref:`here<decorators>` for more usage details.
 
+    :param wrapped: the function to decorate.
     :param head: validate the first n rows. Rows overlapping with `tail` or
         `sample` are de-duplicated.
     :param tail: validate the last n rows. Rows overlapping with `head` or
@@ -468,55 +504,54 @@ def check_io(
         data structure referenced by the argument name.
     :returns: wrapped function
     """
+
     check_args = (head, tail, sample, random_state, lazy, inplace)
 
-    @wrapt.decorator
-    def _wrapper(
-        fn: Callable,
-        instance: Union[None, Any],  # pylint: disable=unused-argument
-        args: Tuple[Any, ...],
-        kwargs: Dict[str, Any],
-    ):
-        """Check pandas DataFrame or Series before calling the function.
+    def decorator(wrapped):
+        @functools.wraps(wrapped)
+        def _wrapper(*args, **kwargs):
+            """Check pandas DataFrame or Series before calling the function.
 
-        :param fn: check the DataFrame or Series output of this function
-        :param instance: the object to which the wrapped function was bound
-            when it was called. Only applies to methods.
-        :param args: the list of positional arguments supplied when the
-            decorated function was called.
-        :param kwargs: the dictionary of keyword arguments supplied when the
-            decorated function was called.
-        """
-        out_schemas = out
-        if isinstance(out, list):
+            :param fn: check the DataFrame or Series output of this function
+            :param instance: the object to which the wrapped function was bound
+                when it was called. Only applies to methods.
+            :param args: the list of positional arguments supplied when the
+                decorated function was called.
+            :param kwargs: the dictionary of keyword arguments supplied when the
+                decorated function was called.
+            """
             out_schemas = out
-        elif isinstance(out, (DataFrameSchema, ComponentSchema)):
-            out_schemas = [(None, out)]  # type: ignore
-        elif isinstance(out, tuple):
-            out_schemas = [out]
-        elif out is None:
-            out_schemas = []
-        else:
-            raise TypeError(
-                f"type of out argument not recognized: {type(out)}"
-            )
+            if isinstance(out, list):
+                out_schemas = out
+            elif hasattr(out, "validate"):
+                out_schemas = [(None, out)]  # type: ignore
+            elif isinstance(out, tuple):
+                out_schemas = [out]
+            elif out is None:
+                out_schemas = []
+            else:
+                raise TypeError(
+                    f"type of out argument not recognized: {type(out)}"
+                )
 
-        wrapped_fn = fn
-        for input_getter, input_schema in inputs.items():
-            # pylint: disable=no-value-for-parameter
-            wrapped_fn = check_input(
-                input_schema, input_getter, *check_args  # type: ignore
-            )(wrapped_fn)
+            wrapped_fn = wrapped
+            for input_getter, input_schema in inputs.items():
+                wrapped_fn = check_input(
+                    input_schema,
+                    input_getter,
+                    *check_args,  # type: ignore
+                )(wrapped_fn)
 
-        # pylint: disable=no-value-for-parameter
-        for out_getter, out_schema in out_schemas:  # type: ignore
-            wrapped_fn = check_output(out_schema, out_getter, *check_args)(
-                wrapped_fn
-            )
+            for out_getter, out_schema in out_schemas:  # type: ignore
+                wrapped_fn = check_output(out_schema, out_getter, *check_args)(
+                    wrapped_fn
+                )
 
-        return wrapped_fn(*args, **kwargs)
+            return wrapped_fn(*args, **kwargs)
 
-    return _wrapper
+        return _wrapper
+
+    return decorator
 
 
 @overload
@@ -524,10 +559,10 @@ def check_types(
     wrapped: F,
     *,
     with_pydantic: bool = False,
-    head: Optional[int] = None,
-    tail: Optional[int] = None,
-    sample: Optional[int] = None,
-    random_state: Optional[int] = None,
+    head: int | None = None,
+    tail: int | None = None,
+    sample: int | None = None,
+    random_state: int | None = None,
     lazy: bool = False,
     inplace: bool = False,
 ) -> F: ...  # pragma: no cover
@@ -538,10 +573,10 @@ def check_types(
     wrapped: None = None,
     *,
     with_pydantic: bool = False,
-    head: Optional[int] = None,
-    tail: Optional[int] = None,
-    sample: Optional[int] = None,
-    random_state: Optional[int] = None,
+    head: int | None = None,
+    tail: int | None = None,
+    sample: int | None = None,
+    random_state: int | None = None,
     lazy: bool = False,
     inplace: bool = False,
 ) -> Callable[[F], F]: ...  # pragma: no cover
@@ -551,14 +586,13 @@ def check_types(
     wrapped=None,
     *,
     with_pydantic: bool = False,
-    head: Optional[int] = None,
-    tail: Optional[int] = None,
-    sample: Optional[int] = None,
-    random_state: Optional[int] = None,
+    head: int | None = None,
+    tail: int | None = None,
+    sample: int | None = None,
+    random_state: int | None = None,
     lazy: bool = False,
     inplace: bool = False,
 ) -> Callable:
-    # pylint: disable=too-many-statements
     """Validate function inputs and output based on type annotations.
 
     See the :ref:`User Guide <dataframe-models>` for more.
@@ -579,7 +613,7 @@ def check_types(
     :param inplace: if True, applies coercion to the object of validation,
             otherwise creates a copy of the data.
     """
-    # pylint: disable=too-many-locals
+
     if wrapped is None:
         return functools.partial(
             check_types,
@@ -592,150 +626,278 @@ def check_types(
             inplace=inplace,
         )
 
-    # Front-load annotation parsing
-    annotated_schema_models: Dict[
-        str,
-        Iterable[
-            Tuple[Union[DataFrameModel, None], Union[AnnotationInfo, None]]
-        ],
-    ] = {}
-    for arg_name_, annotation in typing.get_type_hints(wrapped).items():
-        annotation_info = AnnotationInfo(annotation)
-        if not annotation_info.is_generic_df:
-            # pylint: disable=comparison-with-callable
-            if annotation_info.origin == Union:
-                annotation_model_pairs = []
-                for annot in annotation_info.args:  # type: ignore[union-attr]
-                    sub_annotation_info = AnnotationInfo(annot)
-                    if not sub_annotation_info.is_generic_df:
-                        continue
+    class _AnnotationInfoWithModelTree:
+        def __init__(
+            self,
+            annotation_info: AnnotationInfo,
+            children: list["_AnnotationInfoWithModelTree"] | None = None,
+            schema_model: BaseModel | None = None,
+        ) -> None:
+            if children and schema_model:
+                raise ValueError(
+                    "At most one of children or schema_model should be set"
+                )
+            self._children = children
+            self._schema_model = schema_model
+            self._annotation_info = annotation_info
 
-                    schema_model = cast(
-                        DataFrameModel, sub_annotation_info.arg
-                    )
-                    annotation_model_pairs.append(
-                        (schema_model, sub_annotation_info)
-                    )
+        def __repr__(self) -> str:
+            return f"_AnnotationInfoWithModelTree(annotation_info={self._annotation_info}, children={self._children}, schema_model={self._schema_model})"
+
+        @property
+        def annotation_info(self) -> AnnotationInfo:
+            return self._annotation_info
+
+        @property
+        def dataframe_model(self) -> BaseModel | None:
+            return self._schema_model
+
+        @property
+        def children(
+            self,
+        ) -> list["_AnnotationInfoWithModelTree"] | None:
+            return self._children
+
+        def child_at_index(
+            self, index: int
+        ) -> Union["_AnnotationInfoWithModelTree", None]:
+            """
+            Returns the child at the given index, if it exists. Otherwise None.
+            """
+            if self.children and len(self.children) > index:
+                return self.children[index]
             else:
-                continue
-        else:
-            schema_model = cast(DataFrameModel, annotation_info.arg)
-            annotation_model_pairs = [(schema_model, annotation_info)]
+                return None
 
-        annotated_schema_models[arg_name_] = annotation_model_pairs
+        @staticmethod
+        def from_annotation(
+            annotation: type,
+        ) -> "_AnnotationInfoWithModelTree":
+            annotation_info = AnnotationInfo(annotation)
+            if annotation_info.is_generic_model:
+                return _AnnotationInfoWithModelTree(
+                    annotation_info=annotation_info,
+                    schema_model=cast(BaseModel, annotation_info.arg),
+                )
+            elif annotation_info.args and len(annotation_info.args) > 0:
+                return _AnnotationInfoWithModelTree(
+                    annotation_info=annotation_info,
+                    children=[
+                        _AnnotationInfoWithModelTree.from_annotation(arg)
+                        for arg in annotation_info.args
+                    ],
+                )
+            else:
+                return _AnnotationInfoWithModelTree(
+                    annotation_info=annotation_info, children=None
+                )
+
+    # Front-load annotation parsing
+    # @functools.lru_cache
+    def _get_annotated_schema_models(
+        wrapped: Callable,
+    ) -> dict[
+        str,
+        _AnnotationInfoWithModelTree,
+    ]:
+        return {
+            arg_name: _AnnotationInfoWithModelTree.from_annotation(annotation)
+            for arg_name, annotation in get_type_hints(
+                wrapped, include_extras=True
+            ).items()
+        }
+
+    def _check_arg_value_against_model(
+        arg_value: Any,
+        schema_model: BaseModel | None,
+        annotation_info: AnnotationInfo,
+    ) -> Any:
+        if schema_model is None or (
+            annotation_info.optional and arg_value is None
+        ):
+            return arg_value
+
+        # An unresolved type variable (e.g. ``DataFrame[T]`` where ``T`` is a
+        # ``TypeVar``) does not point to a concrete ``DataFrameModel``, so there
+        # is no schema to validate against. Pass the value through unchanged
+        # instead of raising an ``AttributeError``.
+        if isinstance(schema_model, TypeVar):
+            return arg_value
+
+        config = schema_model.__config__
+        data_container_type = annotation_info.origin
+        schema = schema_model.to_schema()
+
+        from_format = getattr(config, "from_format", None) if config else None
+        if data_container_type and from_format:
+            arg_value = data_container_type.from_format(arg_value, config)
+
+        if isinstance(
+            arg_value, (int, str, bool, float, dict, list, tuple, set)
+        ):
+            return arg_value
+
+        arg_value = schema.validate(
+            arg_value,
+            head,
+            tail,
+            sample,
+            random_state,
+            lazy,
+            inplace,
+        )
+
+        to_format = getattr(config, "to_format", None) if config else None
+        if data_container_type and to_format:
+            arg_value = data_container_type.to_format(arg_value, config)
+
+        return arg_value
+
+    def _check_arg_value_against_union(
+        arg_value: Any,
+        union_child_nodes: list[_AnnotationInfoWithModelTree],
+    ) -> Any:
+        # Check if the arg value matches any of the children
+        schema_errors = []
+        for child in union_child_nodes:
+            try:
+                return _check_arg_value_against_model(
+                    arg_value, child.dataframe_model, child.annotation_info
+                )
+            except errors.SchemaError as e:
+                schema_errors.append(e)
+            except errors.SchemaErrors as e:
+                schema_errors.extend(e.schema_errors)
+        if schema_errors:
+            raise errors.SchemaErrors(
+                schema=child.dataframe_model.to_schema()
+                if child.dataframe_model
+                else None,
+                schema_errors=schema_errors,
+                data=arg_value,
+            )
+        return arg_value
+
+    def _check_arg_value_against_tuple(
+        arg_value: Any,
+        tuple_child_nodes: list[_AnnotationInfoWithModelTree],
+    ) -> Any:
+        # Pass through if not a tuple. This handles:
+        # 1. None values in union types like tuple[X, Y] | None
+        # 2. Type mismatches (e.g., passing a scalar to tuple[X, Y] | None)
+        # We don't validate Python types, only DataFrame schemas.
+        if not isinstance(arg_value, tuple):
+            return arg_value
+
+        # Each of the children should match their respective schema
+        for child_arg_value, child_annotation_model_tree in zip(
+            arg_value, tuple_child_nodes
+        ):
+            _check_arg_value(child_arg_value, child_annotation_model_tree)
+        return arg_value
+
+    def _check_arg_value_against_list(
+        arg_value: Any,
+        list_child_node: _AnnotationInfoWithModelTree | None,
+    ) -> Any:
+        if not list_child_node:
+            # List of no specific type
+            return arg_value
+
+        # Pass through if not a list. This handles:
+        # 1. None values in union types like list[X] | None
+        # 2. Type mismatches (e.g., passing a scalar to list[X] | None)
+        # We don't validate Python types, only DataFrame schemas.
+        if not isinstance(arg_value, list):
+            return arg_value
+
+        # Check all children conform to the schema
+        for x in arg_value:
+            _check_arg_value(x, list_child_node)
+        return arg_value
+
+    def _check_arg_value_against_dict(
+        arg_value: Any,
+        dict_child_node: _AnnotationInfoWithModelTree | None,
+    ) -> Any:
+        if not dict_child_node:
+            # Dict of no specific value type
+            return arg_value
+
+        # Pass through if not a dict. This handles:
+        # 1. None values in union types like dict[K, V] | None
+        # 2. Type mismatches (e.g., passing a scalar to dict[K, V] | None)
+        # We don't validate Python types, only DataFrame schemas.
+        if not isinstance(arg_value, dict):
+            return arg_value
+
+        # Check all children conform to the schema
+        for _, x in arg_value.items():
+            _check_arg_value(x, dict_child_node)
+        return arg_value
+
+    def _check_arg_value(
+        arg_value: Any,
+        annotation_model_tree: _AnnotationInfoWithModelTree,
+    ) -> Any:
+        if annotation_model_tree.annotation_info.origin == Union:
+            return _check_arg_value_against_union(
+                arg_value, annotation_model_tree.children or []
+            )
+        # NOTE: We use string literals for Tuple, List, and Dict here to prevent
+        #       pyupgrade from (incorrectly) converting them to tuple, list, and dict.
+        #       This is important because we want to match both list and List, for example.
+        elif annotation_model_tree.annotation_info.origin in [tuple, "Tuple"]:
+            return _check_arg_value_against_tuple(
+                arg_value, annotation_model_tree.children or []
+            )
+        elif annotation_model_tree.annotation_info.origin in [list, "List"]:
+            return _check_arg_value_against_list(
+                arg_value, annotation_model_tree.child_at_index(0)
+            )
+        elif annotation_model_tree.annotation_info.origin in [dict, "Dict"]:
+            return _check_arg_value_against_dict(
+                arg_value, annotation_model_tree.child_at_index(1)
+            )
+        else:
+            return _check_arg_value_against_model(
+                arg_value,
+                annotation_model_tree.dataframe_model,
+                annotation_model_tree.annotation_info,
+            )
 
     def _check_arg(arg_name: str, arg_value: Any) -> Any:
         """
-        Validate function's argument if annoted with a schema, else
+        Validate function's argument if annotated with a schema, else
         pass-through.
         """
-        annotation_model_pairs = annotated_schema_models.get(
-            arg_name, [(None, None)]
-        )
+        annotated_schema_models = _get_annotated_schema_models(wrapped)
 
-        if not annotation_model_pairs:
+        if arg_name not in annotated_schema_models:
             return arg_value
 
-        error_handler = ErrorHandler(lazy=True)
-        for schema_model, annotation_info in annotation_model_pairs:
-            if schema_model is None:
-                return arg_value
+        annotation_model_tree = annotated_schema_models[arg_name]
 
-            if (
-                annotation_info
-                and not (annotation_info.optional and arg_value is None)
-                # the pandera.schema attribute should only be available when
-                # schema.validate has been called in the DF. There's probably
-                # a better way of doing this
-            ):
-                config = schema_model.__config__
-                data_container_type = annotation_info.origin
-                schema = schema_model.to_schema()
-
-                if data_container_type and config and config.from_format:
-                    arg_value = data_container_type.from_format(
-                        arg_value, config
-                    )
-
-                # Don't do checks if value is still a built-in type
-                if isinstance(
-                    arg_value, (int, str, bool, float, dict, list, tuple, set)
-                ):
-                    return arg_value
-
-                if (
-                    not hasattr(arg_value, "pandera")
-                    or arg_value.pandera.schema is None
-                    # don't re-validate a dataframe that contains the same
-                    # exact schema
-                    or arg_value.pandera.schema != schema
-                ):
-                    try:
-                        arg_value = schema.validate(
-                            arg_value,
-                            head,
-                            tail,
-                            sample,
-                            random_state,
-                            lazy,
-                            inplace,
-                        )
-                    except errors.SchemaError as e:
-                        error_handler.collect_error(
-                            validation_type(
-                                errors.SchemaErrorReason.INVALID_TYPE
-                            ),
-                            errors.SchemaErrorReason.INVALID_TYPE,
-                            _parse_schema_error(
-                                "check_types",
-                                wrapped,
-                                schema,
-                                arg_value,
-                                e,
-                                errors.SchemaErrorReason.INVALID_TYPE,
-                            ),
-                        )
-                        continue
-
-                if data_container_type and config and config.to_format:
-                    arg_value = data_container_type.to_format(
-                        arg_value, config
-                    )
-
-                return arg_value
-
-        if error_handler.schema_errors:
-            if len(error_handler.schema_errors) == 1:
-                raise error_handler.schema_errors[0]
-
-            raise errors.SchemaErrors(
-                schema=schema,
-                schema_errors=(
-                    error_handler.schema_errors
-                    if isinstance(arg_value, pd.DataFrame)
-                    else error_handler.collect_errors  # type: ignore
-                ),
-                data=arg_value,
-            )
+        return _check_arg_value(arg_value, annotation_model_tree)
 
     sig = inspect.signature(wrapped)
 
-    def validate_args(
-        named_arguments: Dict[str, Any], arguments: Tuple[Any, ...]
-    ) -> List[Any]:
+    def validate_args(named_arguments: dict[str, Any]) -> list[Any]:
         """
         Validates schemas of both explicit and *args-like function arguments.
 
         :param named_arguments: Bundled function arguments. Organized as key-value pairs of the
             argument name and value. *args-like arguments are bundled into a single tuple.
             Example: OrderedDict({'arg1': 1, 'arg2': 2, 'star_args': (3, 4, 5)})
-        :param arguments: Unpacked function arguments, as written in the function call.
-            Example: (1, 2, 3, 4, 5)
         :return: List of validated function arguments.
         """
 
         # Check for an '*args'-like argument
-        if len(arguments) > len(named_arguments):
+        if (
+            named_arguments
+            and sig.parameters[next(reversed(named_arguments))].kind
+            == inspect.Parameter.VAR_POSITIONAL
+        ):
             (
                 star_args_name,
                 star_args_values,
@@ -760,8 +922,8 @@ def check_types(
             )
 
     def validate_kwargs(
-        named_kwargs: Dict[str, Any], kwargs: Dict[str, Any]
-    ) -> Dict[str, Any]:
+        named_kwargs: dict[str, Any], kwargs: dict[str, Any]
+    ) -> dict[str, Any]:
         """
         Validates schemas of both explicit and **kwargs-like function arguments.
 
@@ -800,67 +962,35 @@ def check_types(
             }
 
     def validate_inputs(
-        instance: Optional[Any],
-        args: Tuple[Any, ...],
-        kwargs: Dict[str, Any],
-    ) -> Tuple[List[Any], Dict[str, Any]]:
-        if instance is not None:
-            # If the wrapped function is a method -> add "self" as the first positional arg
-            args = (instance, *args)
-
-        validated_pos = validate_args(sig.bind_partial(*args).arguments, args)
+        args: tuple[Any, ...],
+        kwargs: dict[str, Any],
+    ) -> tuple[list[Any], dict[str, Any]]:
+        validated_pos = validate_args(sig.bind_partial(*args).arguments)
         validated_kwd = validate_kwargs(
             sig.bind_partial(**kwargs).arguments, kwargs
         )
-
-        if instance is not None:
-            # If the decorated func is a method, "wrapped" is a bound method
-            # -> remove "self" before passing positional args through
-            del validated_pos[0]
-
         return validated_pos, validated_kwd
 
-    if inspect.iscoroutinefunction(wrapped):
+    if inspect.iscoroutinefunction(_unwrap_fn(wrapped)):
 
-        @wrapt.decorator
-        async def _wrapper(
-            wrapped_: Callable,
-            instance: Optional[Any],
-            args: Tuple[Any, ...],
-            kwargs: Dict[str, Any],
-        ):
+        @functools.wraps(wrapped)
+        async def _wrapper(*args, **kwargs):
             if with_pydantic:
-                out = await validate_arguments(wrapped_)(*args, **kwargs)
+                out = await validate_arguments(wrapped)(*args, **kwargs)
             else:
-                validated_pos, validated_kwd = validate_inputs(
-                    instance, args, kwargs
-                )
-                out = await wrapped_(*validated_pos, **validated_kwd)
+                validated_pos, validated_kwd = validate_inputs(args, kwargs)
+                out = await wrapped(*validated_pos, **validated_kwd)
             return _check_arg("return", out)
 
     else:
 
-        @wrapt.decorator
-        def _wrapper(
-            wrapped_: Callable,
-            instance: Optional[Any],
-            args: Tuple[Any, ...],
-            kwargs: Dict[str, Any],
-        ):
+        @functools.wraps(wrapped)
+        def _wrapper(*args, **kwargs):
             if with_pydantic:
-                out = validate_arguments(wrapped_)(*args, **kwargs)
+                out = validate_arguments(wrapped)(*args, **kwargs)
             else:
-                validated_pos, validated_kwd = validate_inputs(
-                    instance, args, kwargs
-                )
-                out = wrapped_(*validated_pos, **validated_kwd)
+                validated_pos, validated_kwd = validate_inputs(args, kwargs)
+                out = wrapped(*validated_pos, **validated_kwd)
             return _check_arg("return", out)
 
-    wrapped_fn = _wrapper(wrapped)  # pylint:disable=no-value-for-parameter
-
-    # The wrapt.decorator function returns a FunctionWrapper, which
-    # exposes an __iter__ method that causes the function to be recognized as
-    # an iterable. This causes unintended downstream issues, see for example:
-    # https://github.com/unionai-oss/pandera/issues/1021
-    wrapped_fn.__iter__ = None
-    return wrapped_fn
+    return _wrapper

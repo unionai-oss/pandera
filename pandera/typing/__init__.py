@@ -5,42 +5,54 @@ the typing module.
 """
 
 from functools import lru_cache
-from typing import Set, Type
-from pandera.typing.common import (
-    BOOL,
-    INT8,
-    INT16,
-    INT32,
-    INT64,
-    STRING,
-    UINT8,
-    UINT16,
-    UINT32,
-    UINT64,
-    AnnotationInfo,
-    Bool,
-    Category,
-    Date,
-    DateTime,
-    Decimal,
-    Float,
-    Float16,
-    Float32,
-    Float64,
-    Int,
-    Int8,
-    Int16,
-    Int32,
-    Int64,
-    Object,
-    String,
-    Timedelta,
-    UInt8,
-    UInt16,
-    UInt32,
-    UInt64,
-)
-from pandera.typing.pandas import DataFrame, Index, Series
+
+from pandera.typing.common import AnnotationInfo, FieldType
+
+try:
+    from pandera.typing.pandas import (
+        INT8,
+        INT16,
+        INT32,
+        INT64,
+        STRING,
+        UINT8,
+        UINT16,
+        UINT32,
+        UINT64,
+        Bool,
+        Category,
+        DataFrame,
+        Date,
+        DateTime,
+        Decimal,
+        Float,
+        Float16,
+        Float32,
+        Float64,
+        Index,
+        Int,
+        Int8,
+        Int16,
+        Int32,
+        Int64,
+        Object,
+        Series,
+        String,
+        Timedelta,
+        UInt8,
+        UInt16,
+        UInt32,
+        UInt64,
+    )
+except ImportError:
+    pass
+
+try:
+    from pandera.typing.tensordict import TensorDict
+
+    _TENSORDICT_TYPING = True
+except ImportError:
+    _TENSORDICT_TYPING = False
 
 
 @lru_cache
@@ -53,7 +65,7 @@ def get_dataframe_types():
         pyspark_sql,
     )
 
-    dataframe_types: Set[Type] = {DataFrame}
+    dataframe_types: set[type] = {DataFrame}
     if dask.DASK_INSTALLED:
         dataframe_types.update({dask.DataFrame})
 
@@ -81,7 +93,7 @@ def get_series_types():
         pyspark,
     )
 
-    series_types: Set[Type] = {Series}
+    series_types: set[type] = {Series}
     if dask.DASK_INSTALLED:
         series_types.update({dask.Series})
 
@@ -101,7 +113,7 @@ def get_series_types():
 def get_index_types():
     from pandera.typing import dask, modin, pyspark
 
-    index_types: Set[Type] = {Index}
+    index_types: set[type] = {Index}
     if dask.DASK_INSTALLED:
         index_types.update({dask.Index})
 
@@ -115,6 +127,8 @@ def get_index_types():
 
 
 __all__ = [
+    "AnnotationInfo",
+    "FieldType",
     "DataFrame",
     "Series",
     "Index",
@@ -122,3 +136,6 @@ __all__ = [
     "get_index_types",
     "get_series_types",
 ]
+
+if _TENSORDICT_TYPING:
+    __all__.append("TensorDict")

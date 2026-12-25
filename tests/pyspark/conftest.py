@@ -1,13 +1,56 @@
-""" conftest """
+"""conftest"""
 
-# pylint:disable=redefined-outer-name
 import datetime
+import os
+import shlex
 
+import pyspark
 import pyspark.sql.types as T
 import pytest
+from packaging import version
 from pyspark.sql import SparkSession
 
-from pandera.config import PanderaConfig
+from pandera.api.base.error_handler import ErrorHandler
+from pandera.config import CONFIG, PanderaConfig
+from pandera.errors import SchemaErrors
+
+PYSPARK_VERSION = version.parse(pyspark.__version__)
+
+# Limit Spark SQL execution thread pools for the test JVM.
+# Diagnostic experiments for #2509 observed substantial
+# thread accumulation in these pools, particularly with
+# PySpark 4.2.0 on macOS ARM64.
+# Configure the limits before JVM startup, preserving
+# explicitly supplied Spark configuration values.
+_THREAD_CAPS = {
+    "spark.sql.shuffleExchange.maxThreadThreshold": 32,
+    "spark.sql.resultQueryStage.maxThreadThreshold": 32,
+    "spark.sql.broadcastExchange.maxThreadThreshold": 16,
+}
+_submit_args = os.environ.get("PYSPARK_SUBMIT_ARGS", "pyspark-shell")
+_tokens = shlex.split(_submit_args)
+_existing_keys = set()
+
+for _index, _token in enumerate(_tokens):
+    if _token == "--conf" and _index + 1 < len(_tokens):
+        _existing_keys.add(_tokens[_index + 1].partition("=")[0])
+    elif _token.startswith("--conf="):
+        _existing_keys.add(_token[len("--conf="):].partition("=")[0])
+
+_missing = " ".join(
+    f"--conf {key}={value}"
+    for key, value in _THREAD_CAPS.items()
+    if key not in _existing_keys
+)
+if _missing:
+    os.environ["PYSPARK_SUBMIT_ARGS"] = f"{_missing} {_submit_args}"
+
+
+@pytest.fixture(autouse=True)
+def spark_env_vars():
+    """Sets environment variables for pyspark."""
+    os.environ["SPARK_LOCAL_IP"] = "127.0.0.1"
+    os.environ["PYARROW_IGNORE_TIMEZONE"] = "1"
 
 
 @pytest.fixture(scope="session")
@@ -15,7 +58,39 @@ def spark() -> SparkSession:
     """
     creates spark session
     """
-    return SparkSession.builder.getOrCreate()
+    builder = SparkSession.builder
+    builder = builder.config("spark.sql.ansi.enabled", False)
+    # Workaround for Java 17+ security manager issues with Hadoop file system
+    # This is needed for PySpark 4.0+ when using Java 17+
+    if PYSPARK_VERSION >= version.parse("4.0.0"):
+        builder = builder.config("spark.hadoop.fs.defaultFS", "file:///")
+        builder = builder.config(
+            "spark.sql.warehouse.dir", "file:///tmp/spark-warehouse"
+        )
+    spark: SparkSession = builder.getOrCreate()
+    yield spark
+    spark.stop()
+
+
+@pytest.fixture(scope="session")
+def spark_connect() -> SparkSession:
+    """
+    creates spark connection session
+    """
+    # Set location of localhost Spark Connect server
+    os.environ["SPARK_LOCAL_REMOTE"] = "sc://localhost"
+    builder = SparkSession.builder
+    builder = builder.config("spark.sql.ansi.enabled", False)
+    # Workaround for Java 17+ security manager issues with Hadoop file system
+    # This is needed for PySpark 4.0+ when using Java 17+
+    if PYSPARK_VERSION >= version.parse("4.0.0"):
+        builder = builder.config("spark.hadoop.fs.defaultFS", "file:///")
+        builder = builder.config(
+            "spark.sql.warehouse.dir", "file:///tmp/spark-warehouse"
+        )
+    spark: SparkSession = builder.getOrCreate()
+    yield spark
+    spark.stop()
 
 
 @pytest.fixture(scope="session")
@@ -146,3 +221,69 @@ def sample_check_data():
 def config_params():
     """This function creates config parameters"""
     return PanderaConfig()
+
+
+def validate_collecting_errors(schema, df, **validate_kwargs):
+    """Backend-aware validation helper that returns ``(out_df, errors_dict)``.
+
+    Abstracts the difference between:
+    - Native PySpark backend: validation attaches errors to ``df.pandera.errors``
+      and returns the DataFrame.
+    - Narwhals backend (``CONFIG.use_narwhals_backend=True``): validation raises
+      ``pandera.errors.SchemaErrors`` on failure.
+
+    :param schema: A ``DataFrameSchema`` or ``DataFrameModel`` with a
+        ``.validate()`` method.
+    :param df: The PySpark DataFrame to validate.
+    :param validate_kwargs: Additional keyword arguments forwarded to
+        ``schema.validate()``.
+    :returns: A ``(out_df, errors_dict)`` tuple where ``errors_dict`` is a
+        ``dict`` with ``"SCHEMA"`` and/or ``"DATA"`` keys (same format as
+        ``df.pandera.errors`` under the native backend).  On success the dict
+        is empty (``{}``).  On narwhals-backend failure ``out_df`` is ``None``;
+        on native-backend failure ``out_df`` is the annotated DataFrame.
+
+    Under the narwhals backend, success returns ``(out_df, {})`` directly
+    without accessor access — the ``.pandera`` accessor is not populated by
+    the narwhals backend.
+    """
+    try:
+        out_df = schema.validate(df, **validate_kwargs)
+    except SchemaErrors as exc:
+        # Narwhals path: rebuild the same nested dict structure from the exception.
+        handler = ErrorHandler(lazy=True)
+        handler.collect_errors(exc.schema_errors)
+        # DataFrameModel is a class; DataFrameSchema is an instance.
+        # Use __name__ for classes (DataFrameModel subclasses) so the schema
+        # name in errors matches the class name (e.g. "PanderaSchema").
+        schema_name = getattr(schema, "name", None) or getattr(
+            schema, "__name__", None
+        )
+        errors = handler.summarize(schema_name=schema_name)
+        return (None, dict(errors))
+
+    # Success path: native backend attaches errors via accessor;
+    # narwhals backend does not set .pandera.errors — treat as empty.
+    try:
+        errors = out_df.pandera.errors
+    except AttributeError:
+        errors = None
+    return (out_df, dict(errors) if errors is not None else {})
+
+
+def _cmp_errors(actual, expected):
+    """Compare pandera error dicts ignoring the exact error message text.
+
+    Error message format varies by backend (Narwhals vs native PySpark),
+    so only structural fields (check, column, schema) are compared.
+    """
+
+    def drop_error(entries):
+        return [{k: v for k, v in e.items() if k != "error"} for e in entries]
+
+    assert set(actual) == set(expected)
+    for key in expected:
+        assert drop_error(actual[key]) == drop_error(expected[key])
+        assert all(
+            "error" in e and e["error"] is not None for e in actual[key]
+        )

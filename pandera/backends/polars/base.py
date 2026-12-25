@@ -1,14 +1,13 @@
-"""Polars Parsing, Validation, and Error Reporting Backends."""
+"""Polars parsing, validation, and error-reporting backends."""
 
 import warnings
 from collections import defaultdict
-from typing import Dict, List, Optional
+from typing import Optional
 
 import polars as pl
 
 from pandera.api.base.error_handler import ErrorHandler
-from pandera.api.polars.types import CheckResult
-from pandera.api.polars.utils import get_lazyframe_column_dtypes
+from pandera.api.polars.types import CheckResult, PolarsFrame
 from pandera.backends.base import BaseSchemaBackend, CoreCheckResult
 from pandera.constants import CHECK_OUTPUT_KEY
 from pandera.errors import (
@@ -23,32 +22,35 @@ def is_float_dtype(check_obj: pl.LazyFrame, selector):
     """Check if a column/selector is a float."""
     return all(
         dtype in {pl.Float32, pl.Float64}
-        for dtype in get_lazyframe_column_dtypes(
-            check_obj.select(pl.col(selector))
-        )
+        for dtype in check_obj.select(pl.col(selector))
+        .collect_schema()
+        .dtypes()
     )
 
 
 class PolarsSchemaBackend(BaseSchemaBackend):
-    """Backend for polars LazyFrame schema."""
+    """Backend for Polars LazyFrame schema."""
 
     def subsample(
         self,
-        check_obj: pl.LazyFrame,
-        head: Optional[int] = None,
-        tail: Optional[int] = None,
-        sample: Optional[int] = None,
-        random_state: Optional[int] = None,
-    ):
+        check_obj: PolarsFrame,
+        head: int | None = None,
+        tail: int | None = None,
+        sample: int | None = None,
+        random_state: int | None = None,
+    ) -> PolarsFrame:
         obj_subsample = []
         if head is not None:
             obj_subsample.append(check_obj.head(head))
         if tail is not None:
             obj_subsample.append(check_obj.tail(tail))
         if sample is not None:
-            obj_subsample.append(
-                check_obj.sample(sample, random_state=random_state)
-            )
+            if isinstance(check_obj, pl.LazyFrame):
+                raise NotImplementedError(
+                    "Sample is not pl.LazyFrame inputs as polars does not implement LazyFrame.sample. "
+                    "Instead either pass a pl.DataFrame, or validate a subset using head/tail."
+                )
+            obj_subsample.append(check_obj.sample(sample, seed=random_state))
         return (
             check_obj
             if not obj_subsample
@@ -89,7 +91,11 @@ class PolarsSchemaBackend(BaseSchemaBackend):
                 )
             else:
                 # use check_result
-                failure_cases = check_result.failure_cases.collect()
+                _failure_cases = check_result.failure_cases
+                if CHECK_OUTPUT_KEY in _failure_cases.collect_schema():
+                    _failure_cases = _failure_cases.drop(CHECK_OUTPUT_KEY)
+
+                failure_cases = _failure_cases.collect()
                 failure_cases_msg = failure_cases.head().rows(named=True)
                 message = (
                     f"{schema.__class__.__name__} '{schema.name}' failed "
@@ -103,6 +109,7 @@ class PolarsSchemaBackend(BaseSchemaBackend):
                 warnings.warn(
                     message,
                     SchemaWarning,
+                    stacklevel=2,
                 )
                 return CoreCheckResult(
                     passed=True,
@@ -122,15 +129,14 @@ class PolarsSchemaBackend(BaseSchemaBackend):
     def failure_cases_metadata(
         self,
         schema_name: str,
-        schema_errors: List[SchemaError],
+        schema_errors: list[SchemaError],
     ) -> FailureCaseMetadata:
         """Create failure cases metadata required for SchemaErrors exception."""
-        error_counts: Dict[str, int] = defaultdict(int)
+        error_counts: dict[str, int] = defaultdict(int)
 
         failure_case_collection = []
 
         for err in schema_errors:
-
             error_counts[err.reason_code] += 1
 
             check_identifier = (
@@ -158,10 +164,8 @@ class PolarsSchemaBackend(BaseSchemaBackend):
                 failure_cases_df = err.failure_cases
 
                 # get row number of the failure cases
-                if hasattr(err.check_output, "with_row_index"):
-                    _index_lf = err.check_output.with_row_index("index")
-                else:
-                    _index_lf = err.check_output.with_row_count("index")
+                assert err.check_output is not None
+                _index_lf = err.check_output.with_row_index("index")
 
                 index = _index_lf.filter(pl.col(CHECK_OUTPUT_KEY).eq(False))[
                     "index"
@@ -179,12 +183,30 @@ class PolarsSchemaBackend(BaseSchemaBackend):
                         {err.failure_cases.columns[0]: "failure_case"}
                     )
 
+                # Nested dtypes (List, Array, Struct, and arbitrary
+                # nestings thereof) cannot be cast directly to Utf8.
+                # JSON-encode via a singleton struct wrapper, then
+                # strip the wrapper so the failure-case report keeps
+                # the column's own shape.
+                failure_case_dtype = failure_cases_df.schema["failure_case"]
+                if isinstance(
+                    failure_case_dtype, (pl.List, pl.Array, pl.Struct)
+                ):
+                    failure_cases_df = failure_cases_df.with_columns(
+                        failure_case=(
+                            pl.struct(pl.col("failure_case").alias("v"))
+                            .struct.json_encode()
+                            .str.slice(5)
+                            .str.head(-1)
+                        )
+                    )
+
                 failure_cases_df = failure_cases_df.with_columns(
                     schema_context=pl.lit(err.schema.__class__.__name__),
                     column=pl.lit(err.schema.name),
                     check=pl.lit(check_identifier),
                     check_number=pl.lit(err.check_index),
-                    index=index,
+                    index=index.limit(failure_cases_df.shape[0]),
                 ).cast(
                     {
                         "failure_case": pl.Utf8,
@@ -241,10 +263,10 @@ class PolarsSchemaBackend(BaseSchemaBackend):
 
     def drop_invalid_rows(
         self,
-        check_obj: pl.LazyFrame,
+        check_obj: PolarsFrame,
         error_handler: ErrorHandler,
-    ) -> pl.LazyFrame:
-        """Remove invalid elements in a check obj according to failures in caught by the error handler."""
+    ) -> PolarsFrame:
+        """Remove invalid elements in a check obj according to failures caught by the error handler."""
         errors = error_handler.schema_errors
         check_outputs = pl.DataFrame(
             {str(i): err.check_output for i, err in enumerate(errors)}

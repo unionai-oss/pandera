@@ -20,8 +20,14 @@ Pandera supports validation of the following DataFrame libraries:
   - Validate pandas dataframes. This is the original dataframe library supported
     by pandera.
 * - {ref}`Polars <polars>`
-  - Validate Polars dataframes, the blazingly fast dataframe library.
-* - {ref}`Pyspark SQL <native-pyspark>`
+  - Validate Polars dataframes. Polars is a blazingly fast dataframe library.
+* - {ref}`Ibis <ibis>`
+  - Validate Ibis tables. Ibis is the portable Python dataframe library.
+* - {ref}`PyArrow <pyarrow>`
+  - Validate PyArrow tables. Arrow is the in-memory columnar exchange format.
+* - {ref}`DataFusion <datafusion>`
+  - Validate DataFusion dataframes. DataFusion is an Arrow-native query engine.
+* - {ref}`PySpark SQL <native-pyspark>`
   - A data processing library for large-scale data.
 :::
 
@@ -30,7 +36,10 @@ Pandera supports validation of the following DataFrame libraries:
 :maxdepth: 1
 
 Polars <polars>
-Pyspark SQL <pyspark_sql>
+Ibis <ibis>
+PyArrow <pyarrow>
+DataFusion <datafusion>
+PySpark SQL <pyspark_sql>
 ```
 
 ## Validating Pandas-like DataFrames
@@ -81,6 +90,29 @@ container types specific to these libraries.
 :maxdepth: 1
 
 GeoPandas <geopandas>
+```
+
+## Interoperable Dataframe Backends
+
+*new in 0.32.0*
+
+Pandera provides opt-in support for Narwhals-powered interoperable dataframe backends.
+This allows Pandera to use a single backend to power the validation of different
+dataframe libraries for the library-specific schema definitions, where checks
+are expressed in the native library's API.
+
+:::{list-table}
+:widths: 25 75
+
+* - {ref}`Narwhals <narwhals-backend>`
+  - Unified opt-in backend for Polars, Ibis, PySpark SQL, and pandas. Enable with ``PANDERA_USE_NARWHALS_BACKEND=True`` or {func}`~pandera.set_config`.
+:::
+
+```{toctree}
+:hidden: true
+:maxdepth: 1
+
+Narwhals-powered backend <narwhals_backend>
 ```
 
 ## Alternative Acceleration Frameworks

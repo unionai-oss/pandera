@@ -5,8 +5,6 @@ import polars as pl
 import pytest
 
 import pandera.polars as pa
-from pandera.engines.polars_engine import polars_version
-from pandera.api.polars.utils import get_lazyframe_schema
 from pandera.api.base.error_handler import ErrorCategory
 from pandera.config import (
     CONFIG,
@@ -16,6 +14,19 @@ from pandera.config import (
     get_config_global,
     reset_config_context,
 )
+
+
+@pytest.fixture(scope="function")
+def validation_disabled():
+    """Disable validation in the context of a fixture."""
+    _validation_enabled = CONFIG.validation_enabled
+    CONFIG.validation_enabled = False
+    reset_config_context()
+    try:
+        yield
+    finally:
+        CONFIG.validation_enabled = _validation_enabled
+        reset_config_context()
 
 
 @pytest.fixture(scope="function")
@@ -60,6 +71,17 @@ def schema() -> pa.DataFrameSchema:
     )
 
 
+def test_validation_disabled(validation_disabled, schema):
+    """Test that disabling validation doesn't raise errors for invalid data."""
+    invalid = pl.DataFrame({"a": [-1, 2, 3], "b": [*"abc"]})
+    assert schema.validate(invalid).equals(invalid)
+
+
+@pytest.mark.xfail(
+    condition=CONFIG.use_narwhals_backend,
+    reason="Narwhals backend does not support coerce; validation depth behavior differs",
+    strict=True,
+)
 def test_lazyframe_validation_depth_none(validation_depth_none, schema):
     """
     Test that with default configuration setting for validation depth (None),
@@ -103,6 +125,11 @@ def test_lazyframe_validation_depth_none(validation_depth_none, schema):
             invalid_data_level.pipe(schema.validate)
 
 
+@pytest.mark.xfail(
+    condition=CONFIG.use_narwhals_backend,
+    reason="Narwhals backend does not support coerce; validation depth behavior differs",
+    strict=True,
+)
 def test_dataframe_validation_depth_none(validation_depth_none, schema):
     valid = pl.DataFrame({"a": [1, 2, 3], "b": [*"abc"]})
     invalid_data_level = pl.DataFrame({"a": [1, 2, -3], "b": [*"abc"]})
@@ -124,6 +151,11 @@ def test_dataframe_validation_depth_none(validation_depth_none, schema):
         assert schema.validate(invalid_schema_level)
 
 
+@pytest.mark.xfail(
+    condition=CONFIG.use_narwhals_backend,
+    reason="Error message format differs in Narwhals backend",
+    strict=True,
+)
 def test_lazyframe_validation_depth_schema_and_data(
     validation_depth_schema_and_data,
     schema,
@@ -150,6 +182,11 @@ def test_lazyframe_validation_depth_schema_and_data(
         assert ErrorCategory.DATA.name in exc.message
 
 
+@pytest.mark.xfail(
+    condition=CONFIG.use_narwhals_backend,
+    reason="Narwhals backend does not support dtype coercion",
+    strict=True,
+)
 def test_coerce_validation_depth_none(validation_depth_none, schema):
     assert get_config_global().validation_depth is None
     schema._coerce = True
@@ -158,14 +195,9 @@ def test_coerce_validation_depth_none(validation_depth_none, schema):
     # simply calling validation shouldn't raise a coercion error, since we're
     # casting the types lazily
     validated_data = schema.validate(data)
-    assert get_lazyframe_schema(validated_data)["a"] == pl.Int64
+    assert validated_data.collect_schema()["a"] == pl.Int64
 
-    ErrorCls = (
-        pl.exceptions.InvalidOperationError
-        if polars_version().release >= (1, 0, 0)
-        else pl.exceptions.ComputeError
-    )
-    with pytest.raises(ErrorCls):
+    with pytest.raises(pl.exceptions.InvalidOperationError):
         validated_data.collect()
 
     # when validation explicitly with PANDERA_VALIDATION_DEPTH=SCHEMA_AND_DATA

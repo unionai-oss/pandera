@@ -1,7 +1,7 @@
-# pylint: disable=cyclic-import
 """Geopandas data types for the pandas type engine."""
 
-from typing import Any, Iterable, Optional, Union
+from collections.abc import Iterable
+from typing import Any, Optional, Union
 
 try:
     import geopandas as gpd
@@ -12,6 +12,7 @@ except ImportError:
 
 
 import dataclasses
+
 import numpy as np
 import pandas as pd
 import pyproj
@@ -47,14 +48,14 @@ class Geometry(pandas_engine.DataType):
 
     type = GeometryDtype()
 
-    crs: Optional[str] = dataclasses.field(default=None)
+    crs: str | None = dataclasses.field(default=None)
     """Coordinate Reference System of the geometry objects.
     """
 
     # define __init__ to please mypy
-    def __init__(  # pylint:disable=super-init-not-called
+    def __init__(
         self,
-        crs: Optional[Any] = None,
+        crs: Any | None = None,
     ) -> None:
         if crs is not None:
             try:
@@ -110,7 +111,7 @@ class Geometry(pandas_engine.DataType):
                 # Allow assignment of CRS if currently
                 # null and a non-null value is designated.
                 # This will only work in the context of
-                # geopandas because assinging geometry
+                # geopandas because assigning geometry
                 # CRS to a pandas dataframe isn't supported.
                 value.crs = self.crs
             elif isinstance(value, gpd.GeoSeries) and self.crs != value.crs:
@@ -125,7 +126,7 @@ class Geometry(pandas_engine.DataType):
 
     def coerce(self, data_container: GeoPandasObject) -> GeoPandasObject:
         """Coerce data container to the specified data type."""
-        # pylint: disable=import-outside-toplevel
+
         from pandera.backends.pandas import error_formatters
 
         orig_isna = data_container.isna()
@@ -161,7 +162,7 @@ class Geometry(pandas_engine.DataType):
     def check(  # type: ignore
         self,
         pandera_dtype: pandas_engine.DataType,
-        data_container: Optional[GeoPandasObject] = None,
+        data_container: GeoPandasObject | None = None,
     ) -> Union[bool, Iterable[bool]]:
         """Check data container to the specified data type."""
         # Type check

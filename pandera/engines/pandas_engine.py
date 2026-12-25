@@ -1,29 +1,23 @@
 """Pandas engine and data types."""
 
-# pylint:disable=too-many-ancestors
-
 # docstrings are inherited
-# pylint:disable=missing-class-docstring
 
 # pylint doesn't know about __init__ generated with dataclass
-# pylint:disable=unexpected-keyword-arg,no-value-for-parameter
 import builtins
 import dataclasses
 import datetime
 import decimal
+import enum
 import inspect
+import logging
 import sys
 import warnings
+from collections.abc import Callable, Iterable
 from typing import (
     Any,
-    Callable,
-    Dict,
-    Iterable,
-    List,
+    Literal,
     NamedTuple,
     Optional,
-    Tuple,
-    Type,
     Union,
     cast,
 )
@@ -31,11 +25,13 @@ from typing import (
 import numpy as np
 import pandas as pd
 import typeguard
+from pandas.core.dtypes.dtypes import BaseMaskedDtype
 from pydantic import BaseModel, ValidationError, create_model
 
-from pandera import dtypes, errors
+from pandera import _enum_literal, dtypes, errors
 from pandera.dtypes import immutable
 from pandera.engines import PYDANTIC_V2, engine, numpy_engine, utils
+from pandera.engines.semantic import register_semantic_dtypes
 from pandera.engines.type_aliases import (
     PandasDataType,
     PandasExtensionType,
@@ -44,11 +40,13 @@ from pandera.engines.type_aliases import (
 from pandera.engines.utils import pandas_version
 from pandera.system import FLOAT_128_AVAILABLE
 
+logger = logging.getLogger(__name__)
+
 if PYDANTIC_V2:
     from pydantic import RootModel
 
 try:
-    import pyarrow  # pylint: disable=unused-import
+    import pyarrow
 
     PYARROW_INSTALLED = True
 except ImportError:
@@ -62,21 +60,20 @@ try:
         "collection_check_strategy": CollectionCheckStrategy.ALL_ITEMS,
     }
     TYPEGUARD_COLLECTION_STRATEGY_AVAILABLE = True
-    TYPEGUARD_ERROR = typeguard.TypeCheckError
+    TYPEGUARD_ERROR: type[BaseException] = typeguard.TypeCheckError
 except ImportError:
     warnings.warn(
         "Using typeguard < 3. Generic types like List[TYPE], Dict[TYPE, TYPE] "
         "will only validate the first element in the collection.",
         UserWarning,
+        stacklevel=2,
     )
     type_types_kwargs = {}
     TYPEGUARD_COLLECTION_STRATEGY_AVAILABLE = False
     TYPEGUARD_ERROR = TypeError
 
 
-PANDAS_1_2_0_PLUS = pandas_version().release >= (1, 2, 0)
-PANDAS_1_3_0_PLUS = pandas_version().release >= (1, 3, 0)
-PANDAS_2_0_0_PLUS = pandas_version().release >= (2, 0, 0)
+PANDAS_3_0_0_PLUS = pandas_version().release >= (3, 0, 0)
 
 
 # register different TypedDict type depending on python version
@@ -84,13 +81,6 @@ if sys.version_info >= (3, 12):
     from typing import TypedDict
 else:
     from typing_extensions import TypedDict  # noqa
-
-
-try:
-    # python 3.8+
-    from typing import Literal  # type: ignore[attr-defined]
-except ImportError:  # pragma: no cover
-    from typing_extensions import Literal  # type: ignore[assignment]
 
 
 def is_extension_dtype(
@@ -124,13 +114,12 @@ def is_geopandas_dtype(
 
     if pd_dtype == "geometry":
         return True
-
-    return isinstance(pd_dtype, GeometryDtype)
+    return pd_dtype is GeometryDtype
 
 
 @immutable(init=True)
 class DataType(dtypes.DataType):
-    """Base `DataType` for boxing Pandas data types."""
+    """Base `DataType` for boxing pandas data types."""
 
     type: Any = dataclasses.field(repr=False, init=False)
     """Native pandas dtype boxed by the data type."""
@@ -148,7 +137,8 @@ class DataType(dtypes.DataType):
             f"'{dtype_cls}' support is not guaranteed.\n"
             + "Usage Tip: Consider writing a custom "
             + "pandera.dtypes.DataType or opening an issue at "
-            + "https://github.com/pandera-dev/pandera"
+            + "https://github.com/pandera-dev/pandera",
+            stacklevel=2,
         )
 
     def __post_init__(self):
@@ -159,7 +149,14 @@ class DataType(dtypes.DataType):
 
     def coerce(self, data_container: PandasObject) -> PandasObject:
         """Pure coerce without catching exceptions."""
-        coerced = data_container.astype(self.type)
+        try:
+            coerced = data_container.astype(self.type)
+        except AttributeError:
+            # attempt to use underlying numpy dtype if pandas extension type
+            if is_extension_dtype(self.type):
+                coerced = data_container.astype(self.type.type)
+            else:
+                raise
         if type(data_container).__module__.startswith("modin.pandas"):
             # NOTE: this is a hack to enable catching of errors in modin
             coerced.__str__()
@@ -167,6 +164,12 @@ class DataType(dtypes.DataType):
 
     def coerce_value(self, value: Any) -> Any:
         """Coerce an value to a particular type."""
+        if isinstance(self.type, BaseMaskedDtype) and pd.isna(value):
+            # masked nullable dtypes support NA values directly, so
+            # delegate to pandas: this mirrors Series.astype, coercing
+            # valid NA values to the dtype's NA sentinel and raising on
+            # invalid ones (e.g. NaT)
+            return pd.array([value], dtype=self.type)[0]
         # by default, the pandas Engine delegates to the underlying numpy
         # datatype to coerce a value to the correct type.
         return self.type.type(value)
@@ -177,7 +180,7 @@ class DataType(dtypes.DataType):
             if type(data_container).__module__.startswith("modin.pandas"):
                 # NOTE: this is a hack to enable catching of errors in modin
                 coerced.__str__()
-        except Exception as exc:  # pylint:disable=broad-except
+        except Exception as exc:
             if isinstance(exc, errors.ParserError):
                 raise
             if self.type != np.dtype("object") and self != numpy_engine.Object:
@@ -197,7 +200,7 @@ class DataType(dtypes.DataType):
     def check(
         self,
         pandera_dtype: dtypes.DataType,
-        data_container: Optional[PandasObject] = None,
+        data_container: PandasObject | None = None,
     ) -> Union[bool, Iterable[bool]]:
         try:
             pandera_dtype = Engine.dtype(pandera_dtype)
@@ -221,7 +224,7 @@ class DataType(dtypes.DataType):
         return f"DataType({self})"
 
 
-class Engine(  # pylint:disable=too-few-public-methods
+class Engine(
     metaclass=engine.Engine,
     base_pandera_dtypes=(DataType, numpy_engine.DataType),
 ):
@@ -234,7 +237,30 @@ class Engine(  # pylint:disable=too-few-public-methods
         try:
             return engine.Engine.dtype(cls, data_type)
         except TypeError:
-            if is_extension_dtype(data_type) and isinstance(data_type, type):
+            if _enum_literal.is_enum_type(data_type):
+                # An Enum class is a categorical type over its member
+                # *values*, ordered when the members are comparable.
+                return Category(
+                    categories=_enum_literal.enum_categories(data_type),
+                    ordered=_enum_literal.enum_ordered(data_type),
+                    enum_type=data_type,
+                )
+            if _enum_literal.is_literal_type(data_type):
+                # A Literal is a categorical type over its arguments. Never
+                # fall through to the dtype engine with a literal value: one
+                # that happens to name a dtype ("int64") would silently type
+                # the column and discard the option set.
+                return Category(
+                    categories=_enum_literal.literal_categories(data_type)
+                )
+            if is_geopandas_dtype(data_type):
+                # register geopandas datatypes
+                import pandera.engines.geopandas_engine
+
+                np_or_pd_dtype = data_type
+            elif is_pyarrow_dtype(data_type):
+                np_or_pd_dtype = data_type.pyarrow_dtype
+            elif is_extension_dtype(data_type) and isinstance(data_type, type):
                 try:
                     np_or_pd_dtype = data_type()
                     # Convert to str here because some pandas dtypes allow
@@ -247,26 +273,27 @@ class Engine(  # pylint:disable=too-few-public-methods
                         "Usage Tip: Use an instance or a string "
                         "representation."
                     ) from None
-            elif is_geopandas_dtype(data_type):
-                # pylint: disable=cyclic-import,unused-import
-                # register geopandas datatypes
-                import pandera.engines.geopandas_engine
-
-                np_or_pd_dtype = data_type
-            elif is_pyarrow_dtype(data_type):
-                # pylint: disable=cyclic-import
-                # register pyarrow datatypes
-                import pandera.engines.pyarrow_engine
-
-                np_or_pd_dtype = data_type.pyarrow_dtype
             else:
                 # let pandas transform any acceptable value
                 # into a numpy or pandas dtype.
                 np_or_pd_dtype = pd.api.types.pandas_dtype(data_type)
+                if is_pyarrow_dtype(np_or_pd_dtype):
+                    # A string alias such as "timestamp[us][pyarrow]" parses
+                    # to a pd.ArrowDtype. Resolve it like the dtype object:
+                    # registered equivalents first, then the pyarrow type for
+                    # parametrized dtypes such as timestamps and durations.
+                    return cls.dtype(np_or_pd_dtype)
                 if isinstance(np_or_pd_dtype, np.dtype):
                     # cast alias to platform-agnostic dtype
                     # e.g.: np.intc -> np.int32
-                    common_np_dtype = np.dtype(np_or_pd_dtype.name)
+                    try:
+                        common_np_dtype = np.dtype(np_or_pd_dtype.name)
+                    except TypeError:
+                        # Itemsize-parameterized dtypes encode their width in
+                        # ``name`` in a form ``np.dtype`` cannot parse back,
+                        # e.g. np.dtype("S16").name == "bytes128". Their scalar
+                        # type is already platform-agnostic, so use it as-is.
+                        common_np_dtype = np_or_pd_dtype
                     np_or_pd_dtype = common_np_dtype.type
 
             return engine.Engine.dtype(cls, np_or_pd_dtype)
@@ -315,8 +342,8 @@ class BOOL(DataType, dtypes.Bool):
     _bool_like = frozenset({True, False})
 
     def coerce_value(self, value: Any) -> Any:
-        """Coerce an value to specified datatime type."""
-        if value not in self._bool_like:
+        """Coerce a value to specified boolean type."""
+        if value not in self._bool_like and not pd.isna(value):
             raise TypeError(
                 f"value {value} cannot be coerced to type {self.type}"
             )
@@ -329,7 +356,7 @@ class BOOL(DataType, dtypes.Bool):
 
 
 def _register_numpy_numbers(
-    builtin_name: str, pandera_name: str, sizes: List[int]
+    builtin_name: str, pandera_name: str, sizes: list[int]
 ) -> None:
     """Register pandera.engines.numpy_engine DataTypes
     with the pandas engine."""
@@ -346,24 +373,20 @@ def _register_numpy_numbers(
         # e.g.: numpy.int64
         np_dtype = getattr(np, f"{builtin_name}{bit_width}")
 
-        equivalents = set(
-            (
-                np_dtype,
-                # e.g.: pandera.dtypes.Int64
-                getattr(dtypes, f"{pandera_name}{bit_width}"),
-                getattr(dtypes, f"{pandera_name}{bit_width}")(),
-            )
-        )
+        equivalents = {
+            np_dtype,
+            # e.g.: pandera.dtypes.Int64
+            getattr(dtypes, f"{pandera_name}{bit_width}"),
+            getattr(dtypes, f"{pandera_name}{bit_width}")(),
+        }
 
         if np_dtype == default_pd_dtype:
-            equivalents |= set(
-                (
-                    default_pd_dtype,
-                    builtin_name,
-                    getattr(dtypes, pandera_name),
-                    getattr(dtypes, pandera_name)(),
-                )
-            )
+            equivalents |= {
+                default_pd_dtype,
+                builtin_name,
+                getattr(dtypes, pandera_name),
+                getattr(dtypes, pandera_name)(),
+            }
             if builtin_type:
                 equivalents.add(builtin_type)
 
@@ -482,28 +505,28 @@ _register_numpy_numbers(
     sizes=[128, 64, 32, 16] if FLOAT_128_AVAILABLE else [64, 32, 16],
 )
 
-if PANDAS_1_2_0_PLUS:
 
-    @Engine.register_dtype(equivalents=[pd.Float64Dtype, pd.Float64Dtype()])
-    @immutable
-    class FLOAT64(DataType, dtypes.Float):
-        """Semantic representation of a :class:`pandas.Float64Dtype`."""
+@Engine.register_dtype(equivalents=[pd.Float64Dtype, pd.Float64Dtype()])
+@immutable
+class FLOAT64(DataType, dtypes.Float):
+    """Semantic representation of a :class:`pandas.Float64Dtype`."""
 
-        type = pd.Float64Dtype()
-        bit_width: int = 64
-
-    @Engine.register_dtype(equivalents=[pd.Float32Dtype, pd.Float32Dtype()])
-    @immutable
-    class FLOAT32(FLOAT64):
-        """Semantic representation of a :class:`pandas.Float32Dtype`."""
-
-        type = pd.Float32Dtype()  # type: ignore[assignment]
-        bit_width: int = 32
+    type = pd.Float64Dtype()
+    bit_width: int = 64
 
 
-# ###############################################################################
-# # complex
-# ###############################################################################
+@Engine.register_dtype(equivalents=[pd.Float32Dtype, pd.Float32Dtype()])
+@immutable
+class FLOAT32(FLOAT64):
+    """Semantic representation of a :class:`pandas.Float32Dtype`."""
+
+    type = pd.Float32Dtype()  # type: ignore[assignment]
+    bit_width: int = 32
+
+
+###############################################################################
+# complex
+###############################################################################
 
 _register_numpy_numbers(
     builtin_name="complex",
@@ -517,8 +540,8 @@ _register_numpy_numbers(
 
 def _check_decimal(
     pandas_obj: pd.Series,
-    precision: Optional[int] = None,
-    scale: Optional[int] = None,
+    precision: int | None = None,
+    scale: int | None = None,
 ) -> pd.Series:
     series_cls = type(pandas_obj)  # support non-pandas series (modin, etc.)
     if pandas_obj.isnull().all():
@@ -531,7 +554,7 @@ def _check_decimal(
         return is_decimal
 
     decimals = pandas_obj[is_decimal]
-    # fix for modin unamed series raises KeyError
+    # fix for modin unnamed series raises KeyError
     # https://github.com/modin-project/modin/issues/4317
     decimals.name = "decimals"  # type: ignore
 
@@ -543,7 +566,9 @@ def _check_decimal(
     precisions = len_left + len_right
 
     scales = series_cls(
-        np.full_like(decimals, np.nan), dtype=np.object_, index=decimals.index  # type: ignore
+        np.full_like(decimals, np.nan),
+        dtype=np.object_,
+        index=decimals.index,  # type: ignore
     )
     pos_left = len_left > 0
     scales[pos_left] = len_right[pos_left]
@@ -562,7 +587,6 @@ def _check_decimal(
 )
 @immutable(init=True)
 class Decimal(DataType, dtypes.Decimal):
-    # pylint:disable=line-too-long
     """Semantic representation of a :class:`decimal.Decimal`.
 
 
@@ -581,14 +605,16 @@ class Decimal(DataType, dtypes.Decimal):
     supported by the Python :py:class:`decimal.Decimal` class.
     """
 
-    _exp: decimal.Decimal = dataclasses.field(init=False)
-    _ctx: decimal.Context = dataclasses.field(init=False)
+    # attributes derived from precision, scale, and rounding, so they are
+    # excluded from comparisons: decimal.Context doesn't implement __eq__.
+    _exp: decimal.Decimal = dataclasses.field(init=False, compare=False)
+    _ctx: decimal.Context = dataclasses.field(init=False, compare=False)
 
-    def __init__(  # pylint:disable=super-init-not-called
+    def __init__(
         self,
         precision: int = dtypes.DEFAULT_PYTHON_PREC,
         scale: int = 0,
-        rounding: Optional[str] = None,
+        rounding: str | None = None,
     ) -> None:
         dtypes.Decimal.__init__(self, precision, scale, rounding)
 
@@ -607,7 +633,7 @@ class Decimal(DataType, dtypes.Decimal):
     def check(  # type: ignore
         self,
         pandera_dtype: DataType,
-        data_container: Optional[pd.Series] = None,
+        data_container: pd.Series | None = None,
     ) -> Union[bool, Iterable[bool]]:
         if type(data_container).__module__.startswith("pyspark.pandas"):
             raise NotImplementedError(
@@ -628,9 +654,9 @@ class Decimal(DataType, dtypes.Decimal):
         return dtypes.Decimal.__str__(self)
 
 
-# ###############################################################################
-# # nominal
-# ###############################################################################
+###############################################################################
+# nominal
+###############################################################################
 
 
 @Engine.register_dtype(
@@ -647,8 +673,11 @@ class Category(DataType, dtypes.Category):
 
     type: pd.CategoricalDtype = dataclasses.field(default=None, init=False)  # type: ignore[assignment]  # noqa
 
-    def __init__(  # pylint:disable=super-init-not-called
-        self, categories: Optional[Iterable[Any]] = None, ordered: bool = False
+    def __init__(
+        self,
+        categories: Iterable[Any] | None = None,
+        ordered: bool = False,
+        enum_type: "builtins.type[enum.Enum] | None" = None,
     ) -> None:
         dtypes.Category.__init__(self, categories, ordered)
         object.__setattr__(
@@ -656,11 +685,29 @@ class Category(DataType, dtypes.Category):
             "type",
             pd.CategoricalDtype(self.categories, self.ordered),  # type: ignore
         )
+        # Stored outside the dataclass fields on purpose: two Category dtypes
+        # with the same categories and ordering must stay equal whether or not
+        # one of them remembers the enum it came from, or dtype checks would
+        # fail against data whose own dtype carries no enum.
+        object.__setattr__(self, "enum_type", enum_type)
+
+    def _normalize(self, data_container: PandasObject) -> PandasObject:
+        """Map enum members onto their values before coercing."""
+        enum_type = getattr(self, "enum_type", None)
+        if enum_type is None:
+            return data_container
+        return data_container.map(  # type: ignore[union-attr]
+            lambda value: (
+                value.value if isinstance(value, enum_type) else value
+            ),
+            na_action="ignore",
+        )
 
     def coerce(self, data_container: PandasObject) -> PandasObject:
         """Pure coerce without catching exceptions."""
-        coerced = data_container.astype(self.type)
-        if (coerced.isna() & data_container.notna()).any(axis=None):  # type: ignore[arg-type]
+        normalized = self._normalize(data_container)
+        coerced = normalized.astype(self.type)
+        if (coerced.isna() & normalized.notna()).any(axis=None):  # type: ignore[arg-type]
             raise TypeError(
                 f"Data container cannot be coerced to type {self.type}"
             )
@@ -668,6 +715,9 @@ class Category(DataType, dtypes.Category):
 
     def coerce_value(self, value: Any) -> Any:
         """Coerce an value to a particular type."""
+        enum_type = getattr(self, "enum_type", None)
+        if enum_type is not None:
+            value = _enum_literal.normalize_enum_value(enum_type, value)
         if value not in self.categories:  # type: ignore
             raise TypeError(
                 f"value {value} cannot be coerced to type {self.type}"
@@ -683,51 +733,119 @@ class Category(DataType, dtypes.Category):
         return cls(categories=cat.categories, ordered=cat.ordered)  # type: ignore
 
 
-if PANDAS_1_3_0_PLUS:
-
-    @Engine.register_dtype(equivalents=["string", pd.StringDtype])
-    @immutable(init=True)
-    class STRING(DataType, dtypes.String):
-        """Semantic representation of a :class:`pandas.StringDtype`."""
-
-        type: pd.StringDtype = dataclasses.field(default=None, init=False)  # type: ignore[assignment]
-        storage: Optional[Literal["python", "pyarrow"]] = "python"
-
-        def __post_init__(self):
-            if self.storage == "pyarrow" and not PYARROW_INSTALLED:
-                raise ModuleNotFoundError(
-                    "pyarrow needs to be installed when using the "
-                    "string[pyarrow] pandas data type. Please "
-                    "`pip install pyarrow` or "
-                    "`conda install -c conda-forge pyarrow` before proceeding."
-                )
-            type_ = pd.StringDtype(self.storage)
-            object.__setattr__(self, "type", type_)
-
-        @classmethod
-        def from_parametrized_dtype(cls, pd_dtype: pd.StringDtype):
-            """Convert a :class:`pandas.StringDtype` to
-            a Pandera :class:`pandera.engines.pandas_engine.STRING`."""
-            return cls(pd_dtype.storage)  # type: ignore[attr-defined]
-
-        def __str__(self) -> str:
-            return repr(self.type)
-
+if PANDAS_3_0_0_PLUS:
+    # pandas >= 3: str and dtypes.String resolve to STRING (pd.StringDtype)
+    _STRING_EQUIVALENTS: list = [
+        "string",
+        pd.StringDtype,
+        "str",
+        str,
+        dtypes.String,
+        dtypes.String(),
+    ]
+    _NPSTRING_EQUIVALENTS: list = [np.str_]
 else:
+    # pandas < 3: str and dtypes.String resolve to NpString; only explicit
+    # "string" / pd.StringDtype resolve to STRING (pd.StringDtype)
+    _STRING_EQUIVALENTS = [
+        "string",
+        pd.StringDtype,
+    ]
+    _NPSTRING_EQUIVALENTS = [
+        np.str_,
+        "str",
+        str,
+        dtypes.String,
+        dtypes.String(),
+    ]
 
-    @Engine.register_dtype(
-        equivalents=["string", pd.StringDtype, pd.StringDtype()]  # type: ignore
-    )  # type: ignore[no-redef] # python 3.7
-    @immutable
-    class STRING(DataType, dtypes.String):  # type: ignore[no-redef] # python 3.8+
-        """Semantic representation of a :class:`pandas.StringDtype`."""
 
-        type = pd.StringDtype()  # type: ignore
+@Engine.register_dtype(equivalents=_STRING_EQUIVALENTS)
+@immutable(init=True)
+class STRING(DataType, dtypes.String):
+    """Semantic representation of a :class:`pandas.StringDtype`."""
+
+    type: pd.StringDtype = dataclasses.field(default=None, init=False)  # type: ignore[assignment]
+    # Use None to let pandas use its default storage (python for pandas <3, pyarrow for pandas 3+)
+    storage: Literal["python", "pyarrow"] | None = None
+
+    def __post_init__(self):
+        if self.storage == "pyarrow" and not PYARROW_INSTALLED:
+            raise ModuleNotFoundError(
+                "pyarrow needs to be installed when using the "
+                "string[pyarrow] pandas data type. Please "
+                "`pip install pyarrow` or "
+                "`conda install -c conda-forge pyarrow` before proceeding."
+            )
+        if PANDAS_3_0_0_PLUS:
+            type_ = pd.StringDtype(self.storage, na_value=np.nan)
+        else:
+            type_ = pd.StringDtype(self.storage)
+        object.__setattr__(self, "type", type_)
+        # Sync storage with the actual type's storage (pandas may override None)
+        object.__setattr__(self, "storage", type_.storage)
+
+    @classmethod
+    def from_parametrized_dtype(cls, pd_dtype: pd.StringDtype):
+        """Convert a :class:`pandas.StringDtype` to
+        a Pandera :class:`pandera.engines.pandas_engine.STRING`."""
+        return cls(pd_dtype.storage)  # type: ignore[attr-defined]
+
+    def __str__(self) -> str:
+        if self.storage == "pyarrow":
+            return "string[pyarrow]"
+        elif self.storage == "python":
+            return "string[python]"
+        return "string"
+
+    def check(
+        self,
+        pandera_dtype: dtypes.DataType,
+        data_container: PandasObject | None = None,
+    ) -> Union[bool, Iterable[bool]]:
+        # Resolve to compare types
+        try:
+            resolved = Engine.dtype(pandera_dtype)
+        except TypeError:
+            return False
+        # Accept pd.StringDtype (exact match)
+        if resolved.type == self.type:
+            if data_container is None:
+                return True
+            return np.full(len(data_container), True, dtype=bool)
+        # On pandas < 3, object dtype often holds strings; accept Object when
+        # data_container is None (e.g. schema inference) or when we have the series.
+        # On pandas 3+, object dtype should not be accepted as StringDtype since
+        # pandas 3 properly converts to string[pyarrow] by default.
+        if not PANDAS_3_0_0_PLUS and isinstance(resolved, numpy_engine.Object):
+            if data_container is None:
+                return True
+            if len(data_container) == 0:
+                return False
+            if type(data_container).__module__.startswith("pyspark.pandas"):
+                is_python_string = data_container.map(
+                    lambda x: str(type(x))
+                ).isin(  # type: ignore[operator]
+                    ["<class 'str'>", "<class 'numpy.str_'>"]
+                )
+            else:
+                is_python_string = data_container.map(
+                    lambda x: isinstance(x, str)
+                )  # type: ignore[operator]
+            return is_python_string.astype(bool) | data_container.isna()  # type: ignore[return-value]
+        # For pandas 3+, also handle the case where data has object dtype but
+        # schema expects StringDtype - this can happen with None/mixed values
+        if PANDAS_3_0_0_PLUS and isinstance(resolved, numpy_engine.Object):
+            if data_container is None:
+                return True
+            if len(data_container) == 0:
+                return False
+            is_python_string = data_container.map(lambda x: isinstance(x, str))  # type: ignore[operator]
+            return is_python_string.astype(bool) | data_container.isna()  # type: ignore[return-value]
+        return super().check(pandera_dtype, data_container)
 
 
-@Engine.register_dtype(
-    equivalents=["str", str, dtypes.String, dtypes.String(), np.str_]
-)
+@Engine.register_dtype(equivalents=_NPSTRING_EQUIVALENTS)
 @immutable
 class NpString(numpy_engine.String):
     """Specializes numpy_engine.String.coerce to handle pd.NA values."""
@@ -740,8 +858,8 @@ class NpString(numpy_engine.String):
             # NOTE: this is a hack to handle the following case:
             # pyspark.pandas.Index doesn't support .where method yet, use numpy
             reverter = None
+
             if type(obj).__module__.startswith("pyspark.pandas"):
-                # pylint: disable=import-outside-toplevel
                 import pyspark.pandas as ps
 
                 if isinstance(obj, ps.Index):
@@ -755,6 +873,7 @@ class NpString(numpy_engine.String):
                 if obj.notna().all(axis=None)
                 else obj.where(obj.isna(), obj.astype(str))
             )
+
             return obj if reverter is None else reverter(obj)
 
         return _to_str(data_container)
@@ -762,9 +881,14 @@ class NpString(numpy_engine.String):
     def check(
         self,
         pandera_dtype: dtypes.DataType,
-        data_container: Optional[PandasObject] = None,
+        data_container: PandasObject | None = None,
     ) -> Union[bool, Iterable[bool]]:
         if data_container is None:
+            # In pandas >= 3.0, str dtype is backed by StringDtype
+            if PANDAS_3_0_0_PLUS:
+                return isinstance(
+                    pandera_dtype, (numpy_engine.Object, type(self), STRING)
+                )
             return isinstance(pandera_dtype, (numpy_engine.Object, type(self)))
 
         # NOTE: this is a hack to handle the following case:
@@ -775,7 +899,7 @@ class NpString(numpy_engine.String):
             )
         else:
             is_python_string = data_container.map(lambda x: isinstance(x, str))  # type: ignore[operator]
-        return is_python_string.astype(bool) | data_container.isna()
+        return is_python_string.astype(bool) | data_container.isna()  # type: ignore[return-value]
 
 
 Engine.register_dtype(
@@ -796,9 +920,19 @@ Engine.register_dtype(
     ],
 )
 
-# ###############################################################################
-# # time
-# ###############################################################################
+# Semantic string types (``pandera.dtypes.Name``, ``ZipCode``, ...) build on
+# the dtype that ``str`` resolves to for the installed pandas version.
+globals().update(
+    register_semantic_dtypes(
+        Engine,
+        STRING if PANDAS_3_0_0_PLUS else NpString,
+        __name__,
+    )
+)
+
+###############################################################################
+# temporal
+###############################################################################
 
 
 _PandasDatetime = Union[np.datetime64, pd.DatetimeTZDtype]
@@ -806,7 +940,7 @@ _PandasDatetime = Union[np.datetime64, pd.DatetimeTZDtype]
 
 @immutable(init=True)
 class _BaseDateTime(DataType):
-    to_datetime_kwargs: Dict[str, Any] = dataclasses.field(
+    to_datetime_kwargs: dict[str, Any] = dataclasses.field(
         default_factory=dict, compare=False, repr=False
     )
 
@@ -819,12 +953,10 @@ class _BaseDateTime(DataType):
         if type(obj).__module__.startswith(
             "pyspark.pandas"
         ):  # pragma: no cover
-            # pylint: disable=import-outside-toplevel
             import pyspark.pandas as ps
 
             to_datetime_fn = ps.to_datetime
         if type(obj).__module__.startswith("modin.pandas"):
-            # pylint: disable=import-outside-toplevel
             import modin.pandas as mpd
 
             to_datetime_fn = mpd.to_datetime
@@ -852,21 +984,32 @@ class DateTime(_BaseDateTime, dtypes.Timestamp):
     :class:`pandas.DatetimeTZDtype` for timezone-aware datetimes.
     """
 
-    type: Optional[_PandasDatetime] = dataclasses.field(
-        default=None, init=False
-    )
+    type: _PandasDatetime | None = dataclasses.field(default=None, init=False)
     unit: str = "ns"
     """The precision of the datetime data. Currently limited to "ns"."""
 
-    tz: Optional[datetime.tzinfo] = None
+    tz: datetime.tzinfo | None = None
     """The timezone."""
 
-    to_datetime_kwargs: Dict[str, Any] = dataclasses.field(
+    time_zone_agnostic: bool = False
+    """
+    A flag indicating whether the datetime data should be handled flexibly with respect to timezones.
+
+    - If set to `True` and `coerce` is `False`, the function will accept datetimes with any timezone(s)
+        but not timezone-naive datetimes. If passed, the `tz` argument will be ignored, as this use
+        case is handled by setting `time_zone_agnostic=False`.
+
+    - If set to `True` and `coerce` is `True`, a `tz` must also be specified. The function will then
+        accept datetimes with any timezone(s) and convert them to the specified tz, as well as
+        timezone-naive datetimes, and localize them to the specified tz.
+    """
+
+    to_datetime_kwargs: dict[str, Any] = dataclasses.field(
         default_factory=dict, compare=False, repr=False
     )
     "Any additional kwargs passed to :func:`pandas.to_datetime` for coercion."
 
-    tz_localize_kwargs: Dict[str, Any] = dataclasses.field(
+    tz_localize_kwargs: dict[str, Any] = dataclasses.field(
         default_factory=dict, compare=False, repr=False
     )
     "Keyword arguments passed to :func:`pandas.Series.dt.tz_localize` for coercion."
@@ -895,7 +1038,9 @@ class DateTime(_BaseDateTime, dtypes.Timestamp):
         }
 
         def _to_datetime(col: PandasObject) -> PandasObject:
-            col = to_datetime_fn(col, **self.to_datetime_kwargs)
+            col = self._coerce_mixed_timezones(
+                to_datetime_fn=to_datetime_fn, data_container=col
+            )
             pdtype_tz = getattr(pandas_dtype, "tz", None)
             coltype_tz = getattr(col.dtype, "tz", None)
             if pdtype_tz is not None or coltype_tz is not None:
@@ -930,6 +1075,89 @@ class DateTime(_BaseDateTime, dtypes.Timestamp):
 
         return _to_datetime(data_container)
 
+    def _coerce_mixed_timezones(
+        self,
+        to_datetime_fn: Callable[..., PandasObject],
+        data_container: PandasObject,
+    ) -> PandasObject:
+        try:
+            col, should_try_utc = self._call_to_datetime(
+                to_datetime_fn=to_datetime_fn, data_container=data_container
+            )
+        except ValueError as exc:
+            if not self._should_try_utc_conversion(exc):
+                raise
+            col = to_datetime_fn(
+                data_container, **self.to_datetime_kwargs, utc=True
+            )
+        else:
+            if should_try_utc:
+                col = to_datetime_fn(
+                    data_container, **self.to_datetime_kwargs, utc=True
+                )
+
+        if self._should_convert_object_dtype_with_utc(col):
+            col = to_datetime_fn(
+                data_container, **self.to_datetime_kwargs, utc=True
+            )
+
+        return col
+
+    def _call_to_datetime(
+        self,
+        to_datetime_fn: Callable[..., PandasObject],
+        data_container: PandasObject,
+    ) -> tuple[PandasObject, bool]:
+        if "utc" in self.to_datetime_kwargs:
+            return to_datetime_fn(
+                data_container, **self.to_datetime_kwargs
+            ), False
+
+        with warnings.catch_warnings(record=True) as captured_warnings:
+            warnings.simplefilter("always", FutureWarning)
+            col = to_datetime_fn(data_container, **self.to_datetime_kwargs)
+
+        should_try_utc = False
+        for warning in captured_warnings:
+            if self._should_try_utc_conversion_warning(warning.message):
+                should_try_utc = True
+            else:
+                warnings.warn(warning.message, warning.category, stacklevel=2)
+
+        return col, should_try_utc
+
+    def _should_try_utc_conversion(self, exc: ValueError) -> bool:
+        return "utc=True" in str(exc) and "utc" not in self.to_datetime_kwargs
+
+    @staticmethod
+    def _should_try_utc_conversion_warning(warning: Any) -> bool:
+        return "unless `utc=True`" in str(warning)
+
+    def _should_convert_object_dtype_with_utc(
+        self, data_container: PandasObject
+    ) -> bool:
+        if (
+            getattr(data_container, "dtype", None) != object
+            or "utc" in self.to_datetime_kwargs
+        ):
+            return False
+
+        return all(
+            pd.isna(value)
+            or (
+                self._to_datetime_scalar(value) is not pd.NaT
+                and self._to_datetime_scalar(value).tzinfo is not None
+            )
+            for value in data_container
+        )
+
+    def _to_datetime_scalar(self, value: Any) -> Any:
+        if pd.isna(value):
+            return pd.NaT
+        return self._get_to_datetime_fn(value)(
+            value, **self.to_datetime_kwargs
+        )
+
     @classmethod
     def from_parametrized_dtype(cls, pd_dtype: pd.DatetimeTZDtype):
         """Convert a :class:`pandas.DatetimeTZDtype` to
@@ -937,13 +1165,157 @@ class DateTime(_BaseDateTime, dtypes.Timestamp):
         return cls(unit=pd_dtype.unit, tz=pd_dtype.tz)  # type: ignore
 
     def coerce(self, data_container: PandasObject) -> PandasObject:
+        if self.time_zone_agnostic:
+            data_container = self._prepare_coerce_time_zone_agnostic(
+                data_container=data_container
+            )
         return self._coerce(data_container, pandas_dtype=self.type)
+
+    def _prepare_coerce_time_zone_agnostic(
+        self, data_container: PandasObject
+    ) -> PandasObject:
+        if not self.tz:
+            raise errors.ParserError(
+                "Cannot coerce datetimes when 'time_zone_agnostic=True' and 'tz' is not specified. "
+                "When using 'time_zone_agnostic' and 'coerce', you must specify a timezone using 'tz' parameter.",
+                failure_cases=utils.numpy_pandas_coerce_failure_cases(
+                    data_container, self
+                ),
+            )
+        # If there is a single timezone, define the type as a timezone-aware DatetimeTZDtype
+        if isinstance(data_container.dtype, pd.DatetimeTZDtype):
+            tz = self.tz
+            unit = (
+                self.unit
+                if self.unit
+                else getattr(data_container.dtype, "unit", "ns")
+            )
+            type_ = pd.DatetimeTZDtype(unit, tz)  # type: ignore[arg-type]
+            object.__setattr__(self, "tz", tz)
+            object.__setattr__(self, "type", type_)
+        # If there are multiple timezones, convert them to the specified tz and set the type accordingly
+        elif all(self._is_datetime_like_value(x) for x in data_container):
+            tz = self.tz
+            unit = (
+                self.unit
+                if self.unit
+                else getattr(data_container.dtype, "unit", "ns")
+            )
+            data_container = self._rebuild_data_container(
+                data_container,
+                [
+                    self._coerce_scalar_to_timezone(ts, tz)
+                    for ts in data_container
+                ],
+            )
+            type_ = pd.DatetimeTZDtype(unit, tz)  # type: ignore[arg-type]
+            object.__setattr__(self, "tz", tz)
+            object.__setattr__(self, "type", type_)
+        else:
+            raise errors.ParserError(
+                "When time_zone_agnostic=True, data must either be:\n"
+                "1. A Series with DatetimeTZDtype (timezone-aware datetime series), or\n"
+                "2. A Series of datetime objects\n"
+                f"Got data with dtype: {data_container.dtype}",
+                failure_cases=utils.numpy_pandas_coerce_failure_cases(
+                    data_container, self
+                ),
+            )
+        return data_container
+
+    @staticmethod
+    def _rebuild_data_container(
+        data_container: PandasObject, values: list[Any]
+    ) -> PandasObject:
+        if isinstance(data_container, pd.Series):
+            return pd.Series(
+                values, index=data_container.index, name=data_container.name
+            )
+        if isinstance(data_container, pd.Index):
+            return pd.Index(values, name=data_container.name)
+        return type(data_container)(values)
+
+    def _coerce_scalar_to_timezone(
+        self, value: Any, tz: datetime.tzinfo
+    ) -> Any:
+        value = self._to_datetime_scalar(value)
+        if value is pd.NaT:
+            return value
+        if value.tzinfo is not None:
+            return value.tz_convert(tz)
+        return value.tz_localize(tz)  # type: ignore[call-overload]
+
+    def _is_datetime_like_value(self, value: Any) -> bool:
+        try:
+            self._to_datetime_scalar(value)
+        except (TypeError, ValueError):
+            return False
+        return True
 
     def coerce_value(self, value: Any) -> Any:
         """Coerce an value to specified datatime type."""
         return self._get_to_datetime_fn(value)(
             value, **self.to_datetime_kwargs
         )
+
+    def check(
+        self,
+        pandera_dtype: dtypes.DataType,
+        data_container: PandasObject | None = None,
+    ) -> Union[bool, Iterable[bool]]:
+        if self.time_zone_agnostic:
+            self._prepare_check_time_zone_agnostic(
+                pandera_dtype=pandera_dtype, data_container=data_container
+            )
+        if super().check(pandera_dtype, data_container):
+            return True
+        # Timezone-aware datetime dtypes produced by different libraries
+        # (e.g. pendulum vs zoneinfo/pytz) can represent the same timezone
+        # yet compare unequal (notably pendulum's UTC). Fall back to comparing
+        # their string representations, which normalize the timezone.
+        try:
+            other = Engine.dtype(pandera_dtype)
+        except TypeError:
+            return False
+        if isinstance(self.type, pd.DatetimeTZDtype) and isinstance(
+            getattr(other, "type", None), pd.DatetimeTZDtype
+        ):
+            return str(self.type) == str(other.type)
+        return False
+
+    def _prepare_check_time_zone_agnostic(
+        self,
+        pandera_dtype: dtypes.DataType,
+        data_container: PandasObject | None,
+    ) -> None:
+        # If there is a single timezone, define the type as a timezone-aware DatetimeTZDtype
+        if (
+            isinstance(pandera_dtype, DateTime)
+            and pandera_dtype.tz is not None
+        ):
+            type_ = pd.DatetimeTZDtype(self.unit, pandera_dtype.tz)  # type: ignore[arg-type]
+            object.__setattr__(self, "tz", pandera_dtype.tz)
+            object.__setattr__(self, "type", type_)
+        # If the data has a mix of timezones, pandas defines the dtype as 'object`
+        elif all(
+            isinstance(x, datetime.datetime) and x.tzinfo is not None
+            for x in data_container  # type: ignore
+        ):
+            object.__setattr__(self, "type", np.dtype("O"))
+        else:
+            raise errors.ParserError(
+                "When time_zone_agnostic=True, data must either be:\n"
+                "1. A Series with DatetimeTZDtype (timezone-aware datetime series), or\n"
+                "2. A Series of timezone-aware datetime objects\n"
+                f"Got data with dtype: {data_container.dtype if data_container is not None else 'None'}",
+                failure_cases=(
+                    utils.numpy_pandas_coerce_failure_cases(
+                        data_container, self
+                    )
+                    if data_container is not None
+                    else None
+                ),
+            )
 
     def __str__(self) -> str:
         if self.type == np.dtype("datetime64[ns]"):
@@ -965,15 +1337,15 @@ class Date(_BaseDateTime, dtypes.Date):
 
     type = np.dtype("object")
 
-    to_datetime_kwargs: Dict[str, Any] = dataclasses.field(
+    to_datetime_kwargs: dict[str, Any] = dataclasses.field(
         default_factory=dict, compare=False, repr=False
     )
     "Any additional kwargs passed to :func:`pandas.to_datetime` for coercion."
 
     # define __init__ to please mypy
-    def __init__(  # pylint:disable=super-init-not-called
+    def __init__(
         self,
-        to_datetime_kwargs: Optional[Dict[str, Any]] = None,
+        to_datetime_kwargs: dict[str, Any] | None = None,
     ) -> None:
         object.__setattr__(
             self, "to_datetime_kwargs", to_datetime_kwargs or {}
@@ -986,7 +1358,8 @@ class Date(_BaseDateTime, dtypes.Date):
 
         def _to_datetime(col: PandasObject) -> PandasObject:
             col = to_datetime_fn(col, **self.to_datetime_kwargs)
-            return col.astype(pandas_dtype).dt.date
+            # Keep date semantics as object dtype even for all-NaT values.
+            return col.astype(pandas_dtype).dt.date.astype(object)
 
         if isinstance(data_container, pd.DataFrame):
             # pd.to_datetime transforms a df input into a series.
@@ -1007,7 +1380,7 @@ class Date(_BaseDateTime, dtypes.Date):
     def check(  # type: ignore
         self,
         pandera_dtype: DataType,
-        data_container: Optional[pd.Series] = None,
+        data_container: pd.Series | None = None,
     ) -> Union[bool, Iterable[bool]]:
         if not DataType.check(self, pandera_dtype, data_container):
             if data_container is None:
@@ -1018,9 +1391,7 @@ class Date(_BaseDateTime, dtypes.Date):
             return True
 
         def _check_date(value: Any) -> bool:
-            return pd.isnull(value) or (
-                type(value) is datetime.date  # pylint:disable=C0123
-            )
+            return pd.isnull(value) or (type(value) is datetime.date)
 
         return data_container.apply(_check_date)
 
@@ -1121,30 +1492,88 @@ class Interval(DataType):
 class PydanticModel(DataType):
     """A pydantic model datatype applying to rows in a dataframe."""
 
-    type: Type[BaseModel] = dataclasses.field(default=None, init=False)  # type: ignore[assignment]
+    type: builtins.type[BaseModel] = dataclasses.field(
+        default=None, init=False
+    )  # type: ignore[assignment]
     auto_coerce = True
 
-    # pylint:disable=super-init-not-called
-    def __init__(self, model: Type[BaseModel]) -> None:
+    def __init__(self, model: builtins.type[BaseModel]) -> None:
         object.__setattr__(self, "type", model)
+
+    @property
+    def column_names(self) -> list[str]:
+        """Return serialized pydantic field names."""
+        if PYDANTIC_V2:
+            return [
+                getattr(field, "serialization_alias", None)
+                or field.alias
+                or name
+                for name, field in self.type.model_fields.items()  # type: ignore[attr-defined]
+            ]
+        return [
+            field.alias or name
+            for name, field in self.type.__fields__.items()  # type: ignore[attr-defined]
+        ]
+
+    def _check_column_names(
+        self,
+        data_container: PandasObject,
+        column_names: list[str],
+    ) -> None:
+        absent_columns = [
+            col for col in column_names if col not in data_container.columns
+        ]
+
+        if absent_columns:
+            raise errors.ParserError(
+                f"Missing columns in {type(data_container)} "
+                f"data_container: {absent_columns}",
+                failure_cases=absent_columns,
+            )
 
     def coerce(self, data_container: PandasObject) -> PandasObject:
         """Coerce pandas dataframe with pydantic record model."""
 
-        # pylint: disable=import-outside-toplevel
         from pandera.backends.pandas import error_formatters
 
+        if data_container.empty:
+            warnings.warn(
+                "PydanticModel cannot validate an empty dataframe because it "
+                "requires at least one row of data to coerce. "
+                "The PydanticModel will perform no type checking on the empty "
+                "dataframe.",
+                UserWarning,
+                stacklevel=2,
+            )
+
+            self._check_column_names(data_container, self.column_names)
+            return data_container
+
+        from pandera.config import (
+            SILENCE_WARNING_PYDANTIC_MODEL,
+            get_config_context,
+        )
+
+        if not get_config_context().is_warning_silenced(
+            SILENCE_WARNING_PYDANTIC_MODEL
+        ):
+            logger.warning(
+                "PydanticModel validates data by iterating over "
+                "each row in Python, which may be slow for large "
+                "datasets. For better performance, define column "
+                "types and checks with native DataFrameModel field "
+                "annotations instead. Silence this warning with "
+                "export SILENCE_WARNING_PYDANTIC_MODEL=true"
+            )
+
         def _coerce_row(row):
-            """
-            Coerce each row using pydantic model, keeping track of failure
-            cases.
-            """
             try:
-                # pylint: disable=no-member
                 if PYDANTIC_V2:
-                    row = self.type.model_validate(row).model_dump()
+                    row = self.type.model_validate(row).model_dump(
+                        by_alias=True
+                    )
                 else:
-                    row = self.type.parse_obj(row).dict()
+                    row = self.type.parse_obj(row).dict(by_alias=True)
                 row["failure_cases"] = np.nan
             except ValidationError as exc:
                 row["failure_cases"] = {
@@ -1186,14 +1615,14 @@ class PythonGenericType(DataType):
     type: Any = dataclasses.field(default=None, init=False)  # type: ignore
     generic_type: Any = dataclasses.field(default=None, init=False)
     special_type: Any = dataclasses.field(default=None, init=False)
-    coercion_model: Type[BaseModel] = dataclasses.field(  # type: ignore
+    coercion_model: builtins.type[BaseModel] = dataclasses.field(  # type: ignore
         default=None, init=False
     )
     _pandas_type = object
 
     def _check_type(self, element: Any) -> bool:
         # if the element is None or pd.NA, this function should return True:
-        # the schema should only fail if nullable=False is specifed at the
+        # the schema should only fail if nullable=False is specified at the
         # schema/schema component level.
         if element is None or element is pd.NA:
             return True
@@ -1211,16 +1640,15 @@ class PythonGenericType(DataType):
                 # since pydantic needs typing_extensions.TypedDict but typeguard
                 # can only type-check typing.TypedDict
 
-                # pylint: disable=import-outside-toplevel,no-member
                 from typing import TypedDict as _TypedDict
 
                 _type = _TypedDict(_type.__name__, _type.__annotations__)  # type: ignore
 
             if TYPEGUARD_COLLECTION_STRATEGY_AVAILABLE:
-                typeguard.check_type(element, _type, **type_types_kwargs)
+                typeguard.check_type(element, _type, **type_types_kwargs)  # type: ignore[call-overload]
             else:
                 # typeguard <= 3 takes `argname` as the first positional argument
-                typeguard.check_type("data_container", element, _type)
+                typeguard.check_type("data_container", element, _type)  # type: ignore[call-overload]
 
             return True
         except TYPEGUARD_ERROR:
@@ -1228,21 +1656,20 @@ class PythonGenericType(DataType):
 
     def _coerce_element(self, element: Any) -> Any:
         try:
-            # pylint: disable=not-callable
             if PYDANTIC_V2:
-                coerced_element = self.coercion_model(element).root
+                coerced_element = self.coercion_model(element).model_dump()  # type: ignore[attr-defined, call-arg]
             else:
                 coerced_element = self.coercion_model(
-                    __root__=element
-                ).__root__
+                    __root__=element  # type: ignore[call-arg]
+                ).__root__  # type: ignore[attr-defined]
         except ValidationError:
-            coerced_element = pd.NA
+            coerced_element = pd.NA  # type: ignore[assignment]
         return coerced_element
 
     def check(
         self,
         pandera_dtype: dtypes.DataType,
-        data_container: Optional[PandasObject] = None,
+        data_container: PandasObject | None = None,
     ) -> Union[bool, Iterable[bool]]:
         """Check that data container has the expected type."""
         try:
@@ -1259,17 +1686,17 @@ class PythonGenericType(DataType):
         elif self.generic_type is None and self.special_type is None:
             return data_container.map(type) == self.type  # type: ignore[operator]
         else:
-            return data_container.map(self._check_type)  # type: ignore[operator]
+            return data_container.map(self._check_type)  # type: ignore[operator, return-value]
 
     def coerce(self, data_container: PandasObject) -> PandasObject:
         """Coerce data container to the specified data type."""
-        # pylint: disable=import-outside-toplevel
+
         from pandera.backends.pandas import error_formatters
 
         orig_isna = data_container.isna()
-        coerced_data = data_container.map(self._coerce_element)  # type: ignore[operator]
+        coerced_data: PandasObject = data_container.map(self._coerce_element)  # type: ignore[operator]
         failed_selector = coerced_data.isna() & ~orig_isna
-        failure_cases = coerced_data[failed_selector]
+        failure_cases = coerced_data[failed_selector]  # type: ignore[index]
 
         if len(failure_cases) > 0:
             raise errors.ParserError(
@@ -1301,11 +1728,9 @@ def _create_coercion_model(generic_type: Any):
 class PythonDict(PythonGenericType):
     """A datatype to support python generics."""
 
-    type: Type[dict] = dict
+    type: type[dict] = dict
 
-    def __init__(  # pylint:disable=super-init-not-called
-        self, generic_type: Optional[Type] = None
-    ) -> None:
+    def __init__(self, generic_type: builtins.type | None = None) -> None:
         if generic_type is not None:
             object.__setattr__(self, "generic_type", generic_type)
 
@@ -1322,11 +1747,9 @@ class PythonDict(PythonGenericType):
 class PythonList(PythonGenericType):
     """A datatype to support python generics."""
 
-    type: Type[list] = list
+    type: type[list] = list
 
-    def __init__(  # pylint:disable=super-init-not-called
-        self, generic_type: Optional[Type] = None
-    ) -> None:
+    def __init__(self, generic_type: builtins.type | None = None) -> None:
         if generic_type is not None:
             object.__setattr__(self, "generic_type", generic_type)
 
@@ -1343,11 +1766,9 @@ class PythonList(PythonGenericType):
 class PythonTuple(PythonGenericType):
     """A datatype to support python generics."""
 
-    type: Type[list] = list
+    type: type[list] = list
 
-    def __init__(  # pylint:disable=super-init-not-called
-        self, generic_type: Optional[Type] = None
-    ) -> None:
+    def __init__(self, generic_type: builtins.type | None = None) -> None:
         if generic_type is not None:
             object.__setattr__(self, "generic_type", generic_type)
 
@@ -1366,9 +1787,9 @@ class PythonTypedDict(PythonGenericType):
 
     type = TypedDict  # type: ignore[assignment]
 
-    def __init__(  # pylint:disable=super-init-not-called
+    def __init__(
         self,
-        special_type: Optional[Type] = None,
+        special_type: builtins.type | None = None,
     ) -> None:
         if special_type is not None:
             object.__setattr__(self, "special_type", special_type)
@@ -1381,7 +1802,7 @@ class PythonTypedDict(PythonGenericType):
             )
 
     def __str__(self) -> str:
-        return str(TypedDict.__name__)  # type: ignore[attr-defined]
+        return "TypedDict"
 
 
 @Engine.register_dtype(equivalents=[NamedTuple, "NamedTuple"])
@@ -1391,9 +1812,9 @@ class PythonNamedTuple(PythonGenericType):
 
     type = NamedTuple
 
-    def __init__(  # pylint:disable=super-init-not-called
+    def __init__(
         self,
-        special_type: Optional[Type] = None,
+        special_type: builtins.type | None = None,
     ) -> None:
         if special_type is not None:
             object.__setattr__(self, "special_type", special_type)
@@ -1413,7 +1834,17 @@ class PythonNamedTuple(PythonGenericType):
 # pyarrow types
 ###############################################################################
 
-if PYARROW_INSTALLED and PANDAS_2_0_0_PLUS:
+if PYARROW_INSTALLED:
+
+    class ArrowDataType(DataType):
+        """Base `DataType` for boxing Pandas Arrow data types."""
+
+        def coerce_value(self, value: Any) -> Any:
+            """Coerce a value to a particular type."""
+            return pyarrow.scalar(
+                value,
+                type=(self.type.pyarrow_dtype if self.type else None),
+            )
 
     @Engine.register_dtype(
         equivalents=[
@@ -1423,10 +1854,10 @@ if PYARROW_INSTALLED and PANDAS_2_0_0_PLUS:
         ]
     )
     @immutable
-    class ArrowBool(BOOL):
+    class ArrowBool(ArrowDataType, BOOL):
         """Semantic representation of a :class:`pyarrow.bool_`."""
 
-        type = pd.ArrowDtype(pyarrow.bool_())
+        type: pd.ArrowDtype = pd.ArrowDtype(pyarrow.bool_())  # type: ignore[assignment]
 
     @Engine.register_dtype(
         equivalents=[
@@ -1436,7 +1867,7 @@ if PYARROW_INSTALLED and PANDAS_2_0_0_PLUS:
         ]
     )
     @immutable
-    class ArrowInt64(DataType, dtypes.Int):
+    class ArrowInt64(ArrowDataType, dtypes.Int):
         """Semantic representation of a :class:`pyarrow.int64`."""
 
         type = pd.ArrowDtype(pyarrow.int64())
@@ -1486,17 +1917,28 @@ if PYARROW_INSTALLED and PANDAS_2_0_0_PLUS:
 
     @Engine.register_dtype(
         equivalents=[
+            "arrow_string",
             pyarrow.string,
             pyarrow.utf8,
-            pd.ArrowDtype(pyarrow.string()),
-            pd.ArrowDtype(pyarrow.utf8()),
+            # the `string[pyarrow]` string alias is overloaded: it can be either
+            # pd.StringDtype or pd.ArrowDtype(pyarrow.string()). Pandera handles
+            # like this pandas, where `string[pyarrow]` is interpreted as
+            # pd.StringDtype. The StrictEquivalent object ensures that the
+            # engine registers the following two types in terms of the type's
+            # string __repr__ method ("string[pyarrow]") and its type
+            # (pd.ArrowDtype).
+            engine.StrictEquivalent(pd.ArrowDtype(pyarrow.string())),  # type: ignore[arg-type]
+            engine.StrictEquivalent(pd.ArrowDtype(pyarrow.utf8())),  # type: ignore[arg-type]
         ]
     )
     @immutable
-    class ArrowString(DataType, dtypes.String):
+    class ArrowString(ArrowDataType, dtypes.String):
         """Semantic representation of a :class:`pyarrow.string`."""
 
         type = pd.ArrowDtype(pyarrow.string())
+
+        def __str__(self) -> str:
+            return "arrow_string"
 
     @Engine.register_dtype(
         equivalents=[
@@ -1506,7 +1948,7 @@ if PYARROW_INSTALLED and PANDAS_2_0_0_PLUS:
         ]
     )
     @immutable
-    class ArrowUInt64(DataType, dtypes.UInt):
+    class ArrowUInt64(ArrowDataType, dtypes.UInt):
         """Semantic representation of a :class:`pyarrow.uint64`."""
 
         type = pd.ArrowDtype(pyarrow.uint64())
@@ -1562,7 +2004,7 @@ if PYARROW_INSTALLED and PANDAS_2_0_0_PLUS:
         ]
     )
     @immutable
-    class ArrowFloat64(DataType, dtypes.Float):
+    class ArrowFloat64(ArrowDataType, dtypes.Float):
         """Semantic representation of a :class:`pyarrow.float64`."""
 
         type = pd.ArrowDtype(pyarrow.float64())
@@ -1600,10 +2042,10 @@ if PYARROW_INSTALLED and PANDAS_2_0_0_PLUS:
         equivalents=[pyarrow.decimal128, pyarrow.Decimal128Type]
     )
     @immutable(init=True)
-    class ArrowDecimal128(DataType, dtypes.Decimal):
+    class ArrowDecimal128(ArrowDataType, dtypes.Decimal):
         """Semantic representation of a :class:`pyarrow.decimal128`."""
 
-        type: Optional[pd.ArrowDtype] = dataclasses.field(
+        type: pd.ArrowDtype | None = dataclasses.field(
             default=None, init=False
         )
         precision: int = 28
@@ -1620,20 +2062,22 @@ if PYARROW_INSTALLED and PANDAS_2_0_0_PLUS:
             cls,
             pyarrow_dtype: pyarrow.Decimal128Type,
         ):
-            return cls(precision=pyarrow_dtype.precision, scale=pyarrow_dtype.scale)  # type: ignore
+            return cls(
+                precision=pyarrow_dtype.precision, scale=pyarrow_dtype.scale
+            )  # type: ignore
 
     @Engine.register_dtype(
         equivalents=[pyarrow.timestamp, pyarrow.TimestampType]
     )
     @immutable(init=True)
-    class ArrowTimestamp(DataType, dtypes.Timestamp):
+    class ArrowTimestamp(ArrowDataType, dtypes.Timestamp):
         """Semantic representation of a :class:`pyarrow.timestamp`."""
 
-        type: Optional[pd.ArrowDtype] = dataclasses.field(
+        type: pd.ArrowDtype | None = dataclasses.field(
             default=None, init=False
         )
-        unit: Optional[str] = "ns"
-        tz: Optional[datetime.tzinfo] = None
+        unit: str | None = "ns"
+        tz: datetime.tzinfo | None = None
 
         def __post_init__(self):
             type_ = pd.ArrowDtype(pyarrow.timestamp(self.unit, self.tz))
@@ -1647,14 +2091,14 @@ if PYARROW_INSTALLED and PANDAS_2_0_0_PLUS:
         equivalents=[pyarrow.dictionary, pyarrow.DictionaryType]
     )
     @immutable(init=True)
-    class ArrowDictionary(DataType, dtypes.Category):
+    class ArrowDictionary(ArrowDataType):
         """Semantic representation of a :class:`pyarrow.dictionary`."""
 
-        type: Optional[pd.ArrowDtype] = dataclasses.field(
+        type: pd.ArrowDtype | None = dataclasses.field(
             default=None, init=False
         )
-        index_type: Optional[pyarrow.DataType] = pyarrow.int64()
-        value_type: Optional[pyarrow.DataType] = pyarrow.int64()
+        index_type: pyarrow.DataType | None = pyarrow.int64()
+        value_type: pyarrow.DataType | None = pyarrow.int64()
         ordered: bool = False
 
         def __post_init__(self):
@@ -1685,16 +2129,16 @@ if PYARROW_INSTALLED and PANDAS_2_0_0_PLUS:
         ]
     )
     @immutable(init=True)
-    class ArrowList(DataType):
+    class ArrowList(ArrowDataType):
         """Semantic representation of a :class:`pyarrow.list_`."""
 
-        type: Optional[pd.ArrowDtype] = dataclasses.field(
+        type: pd.ArrowDtype | None = dataclasses.field(
             default=None, init=False
         )
-        value_type: Optional[Union[pyarrow.DataType, pyarrow.Field]] = (
+        value_type: Union[pyarrow.DataType, pyarrow.Field] | None = (
             pyarrow.string()
         )
-        list_size: Optional[int] = -1
+        list_size: int | None = -1
 
         def __post_init__(self):
             type_ = pd.ArrowDtype(
@@ -1718,18 +2162,19 @@ if PYARROW_INSTALLED and PANDAS_2_0_0_PLUS:
 
     @Engine.register_dtype(equivalents=[pyarrow.struct, pyarrow.StructType])
     @immutable(init=True)
-    class ArrowStruct(DataType):
+    class ArrowStruct(ArrowDataType):
         """Semantic representation of a :class:`pyarrow.struct`."""
 
-        type: Optional[pd.ArrowDtype] = dataclasses.field(
+        type: pd.ArrowDtype | None = dataclasses.field(
             default=None, init=False
         )
-        fields: Optional[
+        fields: (
             Union[
-                Iterable[Union[pyarrow.Field, Tuple[str, pyarrow.DataType]]],
-                Dict[str, pyarrow.DataType],
+                Iterable[Union[pyarrow.Field, tuple[str, pyarrow.DataType]]],
+                dict[str, pyarrow.DataType],
             ]
-        ] = tuple()
+            | None
+        ) = tuple()
 
         def __post_init__(self):
             type_ = pd.ArrowDtype(pyarrow.struct(self.fields))
@@ -1738,7 +2183,10 @@ if PYARROW_INSTALLED and PANDAS_2_0_0_PLUS:
         @classmethod
         def from_parametrized_dtype(cls, pyarrow_dtype: pyarrow.StructType):
             return cls(
-                fields=[pyarrow_dtype.field(i) for i in range(pyarrow_dtype.num_fields)]  # type: ignore
+                fields=[
+                    pyarrow_dtype.field(i)
+                    for i in range(pyarrow_dtype.num_fields)
+                ]  # type: ignore
             )
 
     @Engine.register_dtype(
@@ -1749,7 +2197,7 @@ if PYARROW_INSTALLED and PANDAS_2_0_0_PLUS:
         ]
     )
     @immutable
-    class ArrowNull(DataType):
+    class ArrowNull(ArrowDataType):
         """Semantic representation of a :class:`pyarrow.null`."""
 
         type = pd.ArrowDtype(pyarrow.null())
@@ -1762,7 +2210,7 @@ if PYARROW_INSTALLED and PANDAS_2_0_0_PLUS:
         ]
     )
     @immutable
-    class ArrowDate32(DataType, dtypes.Date):
+    class ArrowDate32(ArrowDataType, dtypes.Date):
         """Semantic representation of a :class:`pyarrow.date32`."""
 
         type = pd.ArrowDtype(pyarrow.date32())
@@ -1775,7 +2223,7 @@ if PYARROW_INSTALLED and PANDAS_2_0_0_PLUS:
         ]
     )
     @immutable
-    class ArrowDate64(DataType, dtypes.Date):
+    class ArrowDate64(ArrowDataType, dtypes.Date):
         """Semantic representation of a :class:`pyarrow.date64`."""
 
         type = pd.ArrowDtype(pyarrow.date64())
@@ -1784,13 +2232,13 @@ if PYARROW_INSTALLED and PANDAS_2_0_0_PLUS:
         equivalents=[pyarrow.duration, pyarrow.DurationType]
     )
     @immutable(init=True)
-    class ArrowDuration(DataType):
+    class ArrowDuration(ArrowDataType):
         """Semantic representation of a :class:`pyarrow.duration`."""
 
-        type: Optional[pd.ArrowDtype] = dataclasses.field(
+        type: pd.ArrowDtype | None = dataclasses.field(
             default=None, init=False
         )
-        unit: Optional[str] = "ns"
+        unit: str | None = "ns"
 
         def __post_init__(self):
             type_ = pd.ArrowDtype(pyarrow.duration(self.unit))
@@ -1802,13 +2250,13 @@ if PYARROW_INSTALLED and PANDAS_2_0_0_PLUS:
 
     @Engine.register_dtype(equivalents=[pyarrow.time32, pyarrow.Time32Type])
     @immutable(init=True)
-    class ArrowTime32(DataType):
+    class ArrowTime32(ArrowDataType):
         """Semantic representation of a :class:`pyarrow.time32`."""
 
-        type: Optional[pd.ArrowDtype] = dataclasses.field(
+        type: pd.ArrowDtype | None = dataclasses.field(
             default=None, init=False
         )
-        unit: Optional[str] = "ms"
+        unit: str | None = "ms"
 
         def __post_init__(self):
             type_ = pd.ArrowDtype(pyarrow.time32(self.unit))
@@ -1824,17 +2272,17 @@ if PYARROW_INSTALLED and PANDAS_2_0_0_PLUS:
             else:
                 return data_container.astype(
                     pd.ArrowDtype(pyarrow.int32())
-                ).astype(self.type)
+                ).astype(self.type)  # type: ignore[arg-type]
 
     @Engine.register_dtype(equivalents=[pyarrow.time64, pyarrow.Time64Type])
     @immutable(init=True)
-    class ArrowTime64(DataType):
+    class ArrowTime64(ArrowDataType):
         """Semantic representation of a :class:`pyarrow.time64`."""
 
-        type: Optional[pd.ArrowDtype] = dataclasses.field(
+        type: pd.ArrowDtype | None = dataclasses.field(
             default=None, init=False
         )
-        unit: Optional[str] = "ns"
+        unit: str | None = "ns"
 
         def __post_init__(self):
             type_ = pd.ArrowDtype(pyarrow.time64(self.unit))
@@ -1850,18 +2298,18 @@ if PYARROW_INSTALLED and PANDAS_2_0_0_PLUS:
             else:
                 return data_container.astype(
                     pd.ArrowDtype(pyarrow.int64())
-                ).astype(self.type)
+                ).astype(self.type)  # type: ignore[arg-type]
 
     @Engine.register_dtype(equivalents=[pyarrow.map_, pyarrow.MapType])
     @immutable(init=True)
-    class ArrowMap(DataType):
+    class ArrowMap(ArrowDataType):
         """Semantic representation of a :class:`pyarrow.map_`."""
 
-        type: Optional[pd.ArrowDtype] = dataclasses.field(
+        type: pd.ArrowDtype | None = dataclasses.field(
             default=None, init=False
         )
-        key_type: Optional[pyarrow.DataType] = pyarrow.int64()
-        item_type: Optional[pyarrow.DataType] = pyarrow.int64()
+        key_type: pyarrow.DataType | None = pyarrow.int64()
+        item_type: pyarrow.DataType | None = pyarrow.int64()
         keys_sorted: bool = False
 
         def __post_init__(self):
@@ -1882,17 +2330,6 @@ if PYARROW_INSTALLED and PANDAS_2_0_0_PLUS:
                 keys_sorted=pyarrow_dtype.keys_sorted,  # type: ignore
             )
 
-        def coerce_value(self, value: Any) -> Any:
-            """Coerce a value to a particular type."""
-            return pyarrow.scalar(
-                value,
-                type=(
-                    self.type.pyarrow_dtype  # pylint: disable=E1101
-                    if self.type
-                    else None
-                ),
-            )
-
     @Engine.register_dtype(
         equivalents=[
             "binary[pyarrow]",
@@ -1902,13 +2339,13 @@ if PYARROW_INSTALLED and PANDAS_2_0_0_PLUS:
         ]
     )
     @immutable(init=True)
-    class ArrowBinary(DataType, dtypes.Binary):
+    class ArrowBinary(ArrowDataType, dtypes.Binary):
         """Semantic representation of a :class:`pyarrow.binary`."""
 
-        type: Optional[pd.ArrowDtype] = dataclasses.field(
+        type: pd.ArrowDtype | None = dataclasses.field(
             default=None, init=False
         )
-        length: Optional[int] = -1
+        length: int | None = -1
 
         def __post_init__(self):
             type_ = pd.ArrowDtype(pyarrow.binary(self.length))
@@ -1935,7 +2372,7 @@ if PYARROW_INSTALLED and PANDAS_2_0_0_PLUS:
         ]
     )
     @immutable
-    class ArrowLargeBinary(DataType):
+    class ArrowLargeBinary(ArrowDataType):
         """Semantic representation of a :class:`pyarrow.large_binary`."""
 
         type = pd.ArrowDtype(pyarrow.large_binary())
@@ -1950,7 +2387,7 @@ if PYARROW_INSTALLED and PANDAS_2_0_0_PLUS:
         ]
     )
     @immutable
-    class ArrowLargeString(DataType, dtypes.String):
+    class ArrowLargeString(ArrowDataType, dtypes.String):
         """Semantic representation of a :class:`pyarrow.large_string`."""
 
         type = pd.ArrowDtype(pyarrow.large_string())
