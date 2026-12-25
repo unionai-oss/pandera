@@ -15,11 +15,11 @@ T = TypeVar("T")
 def _str_col(data: PolarsData) -> pl.Expr:
     """Return the column as an expression the string namespace accepts.
 
-    A column whose values are all null has the Polars ``Null`` dtype, and every
-    method in the string namespace rejects that dtype with ``invalid series
-    dtype: expected String, got null``. Every value in such a column is null, so
-    the check should treat it as a nullable column and let the null handling
-    decide, the way the pandas and pyarrow backends do.
+    A column whose values are all null has the Polars ``Null`` dtype, and
+    every method in the string namespace rejects that dtype with ``invalid
+    series dtype: expected String, got null``. Every value in such a column is
+    null, so the check should treat it as a nullable column and let the null
+    handling decide, the way the pandas and pyarrow backends do.
     """
     if data.lazyframe.collect_schema()[data.key] == pl.Null:
         return pl.col(data.key).cast(pl.String)
@@ -249,9 +249,7 @@ def str_matches(
     pattern = pattern.pattern if isinstance(pattern, re.Pattern) else pattern
     if not pattern.startswith("^"):
         pattern = f"^{pattern}"
-    return data.lazyframe.select(
-        _str_col(data).str.contains(pattern=pattern)
-    )
+    return data.lazyframe.select(_str_col(data).str.contains(pattern=pattern))
 
 
 @register_builtin_check(

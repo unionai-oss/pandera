@@ -18,18 +18,6 @@ _CLOSED_MAP = {
 }
 
 
-def _str_expr(col_expr: nw.Expr) -> nw.Expr:
-    """Return the column as an expression the string namespace accepts.
-
-    A column whose values are all null has the Polars ``Null`` dtype, and every
-    method in the string namespace rejects that dtype with ``invalid series
-    dtype: expected String, got null``. Casting to ``String`` first leaves the
-    values null and lets the check's null handling decide, the way the pandas
-    and pyarrow backends do.
-    """
-    return col_expr.cast(nw.String)
-
-
 @register_builtin_check(
     aliases=["eq"],
     error="equal_to({value})",
@@ -198,7 +186,7 @@ def str_matches(
     pattern = pattern.pattern if isinstance(pattern, re.Pattern) else pattern
     if not pattern.startswith("^"):
         pattern = f"^{pattern}"
-    return _str_expr(col_expr).str.contains(pattern)
+    return col_expr.str.contains(pattern)
 
 
 @register_builtin_check(
@@ -214,7 +202,7 @@ def str_contains(
     :param pattern: Regular expression pattern to use for searching.
     """
     pattern = pattern.pattern if isinstance(pattern, re.Pattern) else pattern
-    return _str_expr(col_expr).str.contains(pattern)
+    return col_expr.str.contains(pattern)
 
 
 @register_builtin_check(
@@ -226,7 +214,7 @@ def str_startswith(col_expr: nw.Expr, string: str) -> nw.Expr:
     :param col_expr: Narwhals column expression to check.
     :param string: String all values should start with.
     """
-    return _str_expr(col_expr).str.starts_with(string)
+    return col_expr.str.starts_with(string)
 
 
 @register_builtin_check(error="str_endswith('{string}')")
@@ -236,7 +224,7 @@ def str_endswith(col_expr: nw.Expr, string: str) -> nw.Expr:
     :param col_expr: Narwhals column expression to check.
     :param string: String all values should end with.
     """
-    return _str_expr(col_expr).str.ends_with(string)
+    return col_expr.str.ends_with(string)
 
 
 @register_builtin_check()
@@ -255,7 +243,7 @@ def str_length(
         (default: no maximum)
     :param exact_value: Exact length of strings. (default: no exact value)
     """
-    n_chars = _str_expr(col_expr).str.len_chars()
+    n_chars = col_expr.str.len_chars()
     if exact_value is not None:
         return n_chars == exact_value
 
