@@ -612,6 +612,14 @@ def _aggregate_check_fn(data: pa.PolarsData) -> pl.LazyFrame:
     return data.lazyframe.select(pl.col(data.key).is_not_null().sum() > 0)
 
 
+@pytest.mark.xfail(
+    condition=CONFIG.use_narwhals_backend,
+    reason=(
+        "Custom PolarsData check is not supported on the "
+        "Narwhals backend"
+    ),
+    strict=True,
+)
 def test_polars_aggregate_check_failure_cases_stay_a_dataframe():
     """An aggregate check output must not corrupt failure_cases into a string.
 
