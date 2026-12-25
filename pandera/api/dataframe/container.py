@@ -1139,15 +1139,7 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
         for col in keys_temp:
             ind_list.append(
                 Index(
-                    dtype=new_schema.columns[col].dtype,
-                    name=col,
-                    checks=new_schema.columns[col].checks,
-                    nullable=new_schema.columns[col].nullable,
-                    unique=new_schema.columns[col].unique,
-                    coerce=new_schema.columns[col].coerce,
-                    title=new_schema.columns[col].title,
-                    description=new_schema.columns[col].description,
-                    metadata=new_schema.columns[col].metadata,
+                    **{**_shared_options(new_schema.columns[col]), "name": col}
                 )
             )
 
@@ -1320,21 +1312,18 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
 
         if not drop:
             additional_columns: dict[str, Any] = (
-                {col: new_schema.index.columns.get(col) for col in level_temp}
+                # The levels themselves, since the MultiIndex's columns keep
+                # only some of their options.
+                {
+                    col: new_schema.index.named_indexes[col]
+                    for col in level_temp
+                }
                 if isinstance(new_schema.index, MultiIndex)
                 else {new_schema.index.name: new_schema.index}
             )
             new_schema = new_schema.add_columns(
                 {
-                    k: Column(
-                        dtype=v.dtype,
-                        parsers=v.parsers,
-                        checks=v.checks,
-                        nullable=v.nullable,
-                        unique=v.unique,
-                        coerce=v.coerce,
-                        name=v.name,
-                    )
+                    k: Column(**_shared_options(v))
                     for (k, v) in additional_columns.items()
                 }
             )
@@ -1342,6 +1331,32 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
         new_schema.index = new_index
 
         return new_schema
+
+
+# Options that a Column and an Index both take, so that moving a column into
+# the index, or an index level out of it, keeps its validation and metadata.
+_SHARED_COMPONENT_OPTIONS = (
+    "dtype",
+    "checks",
+    "parsers",
+    "nullable",
+    "unique",
+    "report_duplicates",
+    "coerce",
+    "name",
+    "title",
+    "description",
+    "default",
+    "metadata",
+    "drop_invalid_rows",
+)
+
+
+def _shared_options(component: Any) -> dict[str, Any]:
+    return {
+        option: getattr(component, option)
+        for option in _SHARED_COMPONENT_OPTIONS
+    }
 
 
 def _validate_columns(
