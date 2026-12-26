@@ -194,8 +194,11 @@ def reshape_failure_cases(
             f"{type(failure_cases)}"
         )
 
+    # drop only null failure values; row labels may legitimately be null
     return (
-        reshaped_failure_cases.dropna()  # type: ignore[return-value]
+        reshaped_failure_cases.dropna(  # type: ignore[return-value]
+            subset=["failure_case"]
+        )
         if ignore_na
         else reshaped_failure_cases
     )
