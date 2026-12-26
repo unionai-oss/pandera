@@ -1,5 +1,10 @@
 """A flexible and expressive pandas dataframe validation library."""
 
+from pandera.import_utils import require_optional_dependency
+
+require_optional_dependency("numpy", "pandas")
+require_optional_dependency("pandas", "pandas")
+
 import platform
 
 import numpy as np

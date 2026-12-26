@@ -1,5 +1,9 @@
 """A flexible and expressive polars validation library for Python."""
 
+from pandera.import_utils import require_optional_dependency
+
+require_optional_dependency("polars", "polars")
+
 from pandera import config, errors
 from pandera.api.checks import Check
 from pandera.api.dataframe.model_components import (
