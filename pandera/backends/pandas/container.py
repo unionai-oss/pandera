@@ -838,6 +838,7 @@ class DataFrameSchemaBackend(PandasSchemaBackend):
                         f"Error while coercing '{schema.name}' to type "
                         f"{schema.dtype}: {exc}\n{exc.failure_cases}"
                     ),
+                    check_output=exc.parser_output,
                     failure_cases=exc.failure_cases,
                     check=f"coerce_dtype('{schema.dtype}')",
                 ) from exc
@@ -1000,6 +1001,7 @@ class DataFrameSchemaBackend(PandasSchemaBackend):
         passed = True
         message = None
         failure_cases = None
+        check_output = None
 
         if not schema.unique:
             return CoreCheckResult(
@@ -1033,6 +1035,10 @@ class DataFrameSchemaBackend(PandasSchemaBackend):
                         failure_cases = check_obj.loc[duplicates, subset]
                 else:
                     failure_cases = check_obj.loc[duplicates, subset]
+                    # repeated nulls are not reported as failure cases
+                    check_output = ~duplicates | check_obj[subset].isna().all(
+                        axis="columns"
+                    )
 
                 passed = False
                 message = (
@@ -1046,4 +1052,5 @@ class DataFrameSchemaBackend(PandasSchemaBackend):
             reason_code=SchemaErrorReason.DUPLICATES,
             message=message,
             failure_cases=failure_cases,
+            check_output=check_output,
         )

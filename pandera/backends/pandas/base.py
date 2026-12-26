@@ -5,6 +5,7 @@ from collections import defaultdict
 from contextvars import ContextVar
 from typing import Optional, TypeVar, Union
 
+import numpy as np
 import pandas as pd
 
 # Context var to preserve parsed column values when drop_invalid_rows is used
@@ -206,13 +207,60 @@ class PandasSchemaBackend(BaseSchemaBackend):
             err.failure_cases is None for err in error_handler.schema_errors
         )
 
+    @staticmethod
+    def _valid_positions(check_obj, err: SchemaError):
+        """Whether each row passed the check, by position.
+
+        Returns None if the check output can't be matched to the rows.
+        """
+        check_output = err.check_output
+        if not isinstance(check_output, (pd.Series, pd.DataFrame)):
+            return None
+        if isinstance(check_output, pd.DataFrame):
+            check_output = check_output.all(axis="columns")
+        passed = check_output.to_numpy(dtype=bool)
+        if check_output.index.equals(check_obj.index):
+            return passed
+
+        # Checks skip nulls by default, so the output has no entry for them.
+        name = getattr(err.schema, "name", None)
+        if isinstance(check_obj, pd.Series):
+            field = check_obj
+        elif name in check_obj:
+            field = check_obj[name]
+        else:
+            return None
+        if not isinstance(field, pd.Series):
+            return None
+        not_null = field.notna().to_numpy()
+        if not check_output.index.equals(check_obj.index[not_null]):
+            return None
+        valid = np.ones(len(check_obj), dtype=bool)
+        valid[not_null] = passed
+        return valid
+
     def drop_invalid_rows(self, check_obj, error_handler: ErrorHandler):
         """Remove invalid elements in a check obj according to failures caught by the error handler."""
+        # Index labels don't identify a row if they repeat, so use positions.
+        original = check_obj
+        kept = None
+        if (
+            isinstance(check_obj, (pd.Series, pd.DataFrame))
+            and not check_obj.index.is_unique
+        ):
+            kept = np.arange(len(check_obj))
+
         for err in error_handler.schema_errors:
             if isinstance(err.failure_cases, str):
                 # if the failure cases are a string, it means the error is
                 # a schema-level error.
                 continue
+            if kept is not None:
+                valid = self._valid_positions(original, err)
+                if valid is not None:
+                    kept = kept[valid[kept]]
+                    check_obj = original.iloc[kept]
+                    continue
             # Reporting can truncate or omit failure cases from the full mask.
             if isinstance(
                 err.failure_cases, (pd.Series, pd.DataFrame)
@@ -242,6 +290,8 @@ class PandasSchemaBackend(BaseSchemaBackend):
 
             mask = ~check_obj.index.isin(index_values)
             check_obj = check_obj.loc[mask]
+            if kept is not None:
+                kept = kept[mask]
 
         # Restore parsed column values that may have been overwritten (e.g. custom
         # parser + drop_invalid_rows returning None in parsed column, #2216).
@@ -251,7 +301,11 @@ class PandasSchemaBackend(BaseSchemaBackend):
                 if colname not in check_obj.columns:
                     continue
                 try:
-                    restored = series.reindex(check_obj.index)
+                    restored = (
+                        series.reindex(check_obj.index)
+                        if kept is None
+                        else series.iloc[kept]
+                    )
                     check_obj.loc[:, colname] = restored.values
                 except Exception:
                     pass
