@@ -18,6 +18,44 @@ from pandera.constants import CHECK_OUTPUT_KEY
 _INPUT_NULL_KEY = f"{CHECK_OUTPUT_KEY}_input_null"
 
 
+# The string-namespace checks are the only builtins that reject a column with
+# no known dtype, so they are the only ones that run on a String cast of it.
+# Every other check has to see the column as it is: a string-cast column can no
+# longer be compared with a number.
+_STRING_NAMESPACE_CHECKS = frozenset(
+    {
+        "str_contains",
+        "str_endswith",
+        "str_length",
+        "str_matches",
+        "str_startswith",
+    }
+)
+
+
+def _column_expr(
+    frame: nw.LazyFrame, key: str, check_name: str | None
+) -> nw.Expr:
+    """Return ``nw.col(key)``, cast to ``String`` for the string checks when
+    its dtype is unknown.
+
+    A column whose values are all null has no known dtype (Polars ``Null``,
+    Arrow ``null``), and every method in the string namespace rejects that dtype
+    with ``invalid series dtype: expected String, got null``. Such a column
+    holds no values, so casting it to ``String`` leaves the check to the null
+    handling and cannot change a value, which is how the Polars backend does it
+    for its own frames. A column of any other dtype is passed through, so a
+    string check on, say, an integer column still fails.
+    """
+    col = nw.col(key)
+    if check_name not in _STRING_NAMESPACE_CHECKS:
+        return col
+    schema = frame.collect_schema()
+    if key in schema and schema[key] == nw.Unknown:
+        return col.cast(nw.String)
+    return col
+
+
 def _use_input_nullness(ignore_na: bool, frame: Any, key: Any) -> bool:
     """Whether ``ignore_na`` must also consult the input column's nullness.
 
@@ -378,7 +416,7 @@ class NarwhalsCheckBackend(BaseCheckBackend):
             # native=False: expression protocol.
             # Column check: pass nw.col(key). Frame check (key=="*"): pass frame.
             if key and key != "*":
-                expr = self.check_fn(nw.col(key))
+                expr = self.check_fn(_column_expr(frame, key, self.check.name))
             else:
                 expr = self.check_fn(frame)
             return expr
