@@ -1,5 +1,10 @@
 """A flexible and expressive DataFusion DataFrame validation library."""
 
+from pandera.import_utils import require_optional_dependency
+
+require_optional_dependency("datafusion", "datafusion")
+require_optional_dependency("narwhals", "datafusion")
+
 import pandera.backends.datafusion
 from pandera import errors
 from pandera.api.checks import Check
