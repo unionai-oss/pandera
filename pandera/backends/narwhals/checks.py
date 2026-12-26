@@ -33,7 +33,9 @@ _STRING_NAMESPACE_CHECKS = frozenset(
 )
 
 
-def _column_expr(frame: nw.LazyFrame, key: str, check_name: str) -> nw.Expr:
+def _column_expr(
+    frame: nw.LazyFrame, key: str, check_name: str | None
+) -> nw.Expr:
     """Return ``nw.col(key)``, cast to ``String`` for the string checks when
     its dtype is unknown.
 
