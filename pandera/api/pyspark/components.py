@@ -32,6 +32,7 @@ class Column(ComponentSchema[PySparkDataFrameTypes]):
         title: str | None = None,
         description: str | None = None,
         metadata: dict | None = None,
+        unique: bool = False,
     ) -> None:
         """Create column validator object.
 
@@ -51,6 +52,9 @@ class Column(ComponentSchema[PySparkDataFrameTypes]):
         :param title: A human-readable label for the column.
         :param description: An arbitrary textual description of the column.
         :param metadata: An optional key value data.
+        :param unique: Whether or not column values must be unique. Null
+            values count as duplicates of each other. This triggers a Spark
+            shuffle, which can be expensive on large dataframes.
 
         :raises SchemaInitError: if impossible to build schema from parameters
 
@@ -82,6 +86,7 @@ class Column(ComponentSchema[PySparkDataFrameTypes]):
             dtype=dtype,
             checks=checks,
             nullable=nullable,
+            unique=unique,
             coerce=coerce,
             name=name,
             title=title,
@@ -140,6 +145,7 @@ class Column(ComponentSchema[PySparkDataFrameTypes]):
             "dtype": self.dtype,
             "checks": self.checks,
             "nullable": self.nullable,
+            "unique": self.unique,
             "coerce": self.coerce,
             "required": self.required,
             "name": self.name,
