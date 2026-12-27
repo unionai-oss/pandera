@@ -1408,9 +1408,13 @@ def _legacy_check_constraints(check) -> FieldConstraints | None:
     if name == "str_contains":
         return FieldConstraints(regex_search=(stats["pattern"],))
     if name == "str_startswith":
-        return FieldConstraints(regex_search=(rf"\A(?:{stats['string']})",))
+        return FieldConstraints(
+            regex_search=(rf"\A(?:{re.escape(stats['string'])})",)
+        )
     if name == "str_endswith":
-        return FieldConstraints(regex_search=(rf"(?:{stats['string']})\Z",))
+        return FieldConstraints(
+            regex_search=(rf"(?:{re.escape(stats['string'])})\Z",)
+        )
     return None
 
 
