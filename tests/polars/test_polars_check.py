@@ -462,6 +462,62 @@ def test_polars_lazy_failure_cases_empty_and_null_list():
     assert any("null" in str(v) for v in rendered)
 
 
+@pytest.mark.parametrize("time_unit", ["ms", "us", "ns"])
+def test_polars_lazy_failure_cases_duration_check(time_unit):
+    """Regression: lazy=True must report the failing values of a Duration
+    column instead of raising a Polars cast error."""
+    dtype = pl.Duration(time_unit)
+    df = pl.DataFrame(
+        {
+            "col": pl.Series(
+                [
+                    dt.timedelta(days=1, seconds=2),
+                    None,
+                    dt.timedelta(seconds=-3),
+                    dt.timedelta(days=9),
+                ],
+                dtype=dtype,
+            )
+        }
+    )
+    schema = pa.DataFrameSchema(
+        {
+            "col": pa.Column(
+                dtype, pa.Check.gt(dt.timedelta(days=5)), nullable=True
+            )
+        }
+    )
+
+    with pytest.raises(pa.errors.SchemaErrors) as exc_info:
+        schema.validate(df, lazy=True)
+
+    failure_cases = exc_info.value.failure_cases
+    assert failure_cases["failure_case"].to_list() == ["P1DT2S", "-PT3S"]
+
+
+def test_polars_lazy_failure_cases_duration_unique():
+    """Regression: a failed uniqueness check on a Duration column must be
+    reported alongside the failures of other columns."""
+    schema = pa.DataFrameSchema(
+        {
+            "duration": pa.Column(pl.Duration, unique=True),
+            "number": pa.Column(int, pa.Check.gt(0)),
+        }
+    )
+    df = pl.DataFrame(
+        {"duration": [dt.timedelta(hours=1)] * 2, "number": [1, -1]}
+    )
+
+    with pytest.raises(pa.errors.SchemaErrors) as exc_info:
+        schema.validate(df, lazy=True)
+
+    failure_cases = exc_info.value.failure_cases
+    assert set(failure_cases.select("column", "failure_case").rows()) == {
+        ("duration", "PT1H"),
+        ("number", "-1"),
+    }
+
+
 _NARWHALS_MIXED_DTYPE_XFAIL = pytest.mark.xfail(
     condition=CONFIG.use_narwhals_backend
     and int(pl.__version__.split(".")[0]) >= 2,

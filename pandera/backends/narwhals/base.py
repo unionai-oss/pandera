@@ -798,6 +798,13 @@ class NarwhalsSchemaBackend(BaseSchemaBackend):
         else:
             failure_cases_df = pl_fc.rename({pl_fc.columns[0]: "failure_case"})
 
+        # Duration cannot be cast to Utf8. Render it as an ISO 8601 string, as
+        # json_encode does for nested durations.
+        if isinstance(failure_cases_df.schema["failure_case"], pl.Duration):
+            failure_cases_df = failure_cases_df.with_columns(
+                failure_case=pl.col("failure_case").dt.to_string("iso")
+            )
+
         return failure_cases_df.with_columns(
             schema_context=pl.lit(err.schema.__class__.__name__),
             column=pl.lit(err.schema.name),

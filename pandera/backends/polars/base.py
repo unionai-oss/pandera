@@ -200,6 +200,12 @@ class PolarsSchemaBackend(BaseSchemaBackend):
                             .str.head(-1)
                         )
                     )
+                # Duration cannot be cast to Utf8 either. Render it as an ISO
+                # 8601 string, as json_encode does for nested durations.
+                elif isinstance(failure_case_dtype, pl.Duration):
+                    failure_cases_df = failure_cases_df.with_columns(
+                        failure_case=pl.col("failure_case").dt.to_string("iso")
+                    )
 
                 failure_cases_df = failure_cases_df.with_columns(
                     schema_context=pl.lit(err.schema.__class__.__name__),
