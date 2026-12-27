@@ -5,6 +5,7 @@ import pickle
 import typing
 from contextlib import nullcontext
 from copy import deepcopy
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -1017,6 +1018,155 @@ def test_check_types_union_args() -> None:
 
     with pytest.raises(errors.SchemaErrors):
         validate_union_wrong_outputs(pd.DataFrame({"a": [0, 0]}))  # type: ignore [arg-type]
+
+
+@pytest.mark.parametrize("value", [0, 1, None, 2])
+def test_check_types_optional_union(value: int | None) -> None:
+    frame: typing.Any = None if value is None else pd.DataFrame({"a": [value]})
+
+    @check_types
+    def accept(
+        df: typing.Union[
+            None, DataFrame[OnlyZeroesSchema], DataFrame[OnlyOnesSchema]
+        ],
+    ):
+        return df
+
+    @check_types
+    def produce() -> (
+        DataFrame[OnlyOnesSchema] | DataFrame[OnlyZeroesSchema] | None
+    ):
+        return frame
+
+    if value == 2:
+        for call in (lambda: accept(frame), produce):
+            with pytest.raises(errors.SchemaErrors) as exc:
+                call()
+            assert len(exc.value.schema_errors) == 2
+    elif value is None:
+        assert accept(None) is None
+        assert produce() is None
+    else:
+        pd.testing.assert_frame_equal(accept(frame), frame)
+        pd.testing.assert_frame_equal(produce(), frame)
+
+
+@pytest.mark.parametrize(
+    "member,value",
+    [
+        (Path, Path("x.csv")),
+        (bytes, b"text"),
+        (np.ndarray, np.array([1])),
+        (pd.Series, pd.Series([1])),
+        (Series[int], pd.Series([1])),
+        (Series, pd.Series([1])),
+        (Index[int], pd.Index([1])),
+        (Index, pd.Index([1])),
+        (DataFrame, pd.DataFrame({"a": [1]})),
+        (int, np.int64(1)),
+        (float, np.float32(1)),
+        (bool, np.bool_(True)),
+        (pd.Timestamp, pd.NaT),
+        (pd.DataFrame, pd.DataFrame({"a": [1]})),
+        (str, "text"),
+        (typing.Literal["text"], "text"),
+    ],
+    ids=[
+        "path",
+        "bytes",
+        "array",
+        "series",
+        "typed-series",
+        "bare-series",
+        "typed-index",
+        "bare-index",
+        "bare-frame",
+        "numpy-int",
+        "numpy-float",
+        "numpy-bool",
+        "nat",
+        "dataframe",
+        "str",
+        "literal",
+    ],
+)
+def test_check_types_union_with_plain_member(member, value) -> None:
+    invalid = pd.DataFrame({"a": [1]})
+    model = DataFrame[OnlyZeroesSchema]
+    for members in ((member, model), (model, member)):
+        for alternatives in (members, (*members, type(None))):
+
+            def accept(arg):
+                return arg
+
+            accept.__annotations__["arg"] = typing.Union[alternatives]
+            validate = check_types(accept)
+
+            assert validate(value) is value
+            if type(None) in alternatives:
+                assert validate(None) is None
+            if member not in (pd.DataFrame, DataFrame):
+                with pytest.raises(errors.SchemaError):
+                    validate(invalid)
+
+
+@pytest.mark.parametrize(
+    "member,wrap",
+    [
+        (list[DataFrame[OnlyZeroesSchema]], lambda frame: [frame]),
+        (typing.List[DataFrame[OnlyZeroesSchema]], lambda frame: [frame]),  # noqa: UP006
+        (dict[str, DataFrame[OnlyZeroesSchema]], lambda frame: {"a": frame}),
+        (tuple[DataFrame[OnlyZeroesSchema]], lambda frame: (frame,)),
+    ],
+    ids=["list", "typing-list", "dict", "tuple"],
+)
+def test_check_types_union_with_collection_member(member, wrap) -> None:
+    valid = wrap(pd.DataFrame({"a": [0]}))
+    other = pd.DataFrame({"a": [1]})
+    invalid = wrap(other)
+    model = DataFrame[OnlyOnesSchema]
+    for members in ((member, model), (model, member)):
+        for alternatives in (members, (*members, type(None))):
+
+            def accept(arg):
+                return arg
+
+            accept.__annotations__["arg"] = typing.Union[alternatives]
+            validate = check_types(accept)
+
+            assert validate(valid) is valid
+            pd.testing.assert_frame_equal(validate(other), other)
+            with pytest.raises(errors.SchemaError):
+                validate(invalid)
+
+
+def test_check_types_union_in_dict_return() -> None:
+    @check_types
+    def produce(value) -> dict[str, Series[int] | DataFrame[OnlyZeroesSchema]]:
+        return {"a": value}
+
+    series = pd.Series([1])
+    assert produce(series)["a"] is series
+    with pytest.raises(errors.SchemaError):
+        produce(pd.DataFrame({"a": [1]}))
+
+
+def test_check_types_union_of_collections() -> None:
+    @check_types
+    def accept(
+        frames: (
+            list[DataFrame[OnlyZeroesSchema]]
+            | list[DataFrame[OnlyOnesSchema]]
+            | None
+        ),
+    ):
+        return frames
+
+    valid: typing.Any = [pd.DataFrame({"a": [1]})]
+    invalid: typing.Any = [pd.DataFrame({"a": [2]})]
+    assert accept(valid) is valid
+    with pytest.raises(errors.SchemaErrors):
+        accept(invalid)
 
 
 def test_check_types_union_with_strict_schema() -> None:
