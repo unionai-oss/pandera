@@ -2583,8 +2583,6 @@ def test_parse_regex() -> None:
 
 
 def test_inherit_and_override_field_parsers() -> None:
-    """Test that field parsers are inherited and overridden in subclasses."""
-
     class Base(pa.DataFrameModel):
         a: Series[int]
         abc: Series[int]
@@ -2620,7 +2618,6 @@ def test_inherit_and_override_field_parsers() -> None:
 
 
 def test_override_dataframe_parser() -> None:
-    """Test that dataframe parsers can be overridden in subclasses."""
     parent_calls = 0
 
     class Base(pa.DataFrameModel):
@@ -2653,7 +2650,6 @@ def test_override_dataframe_parser() -> None:
 
 
 def test_override_derivation_parser() -> None:
-    """Test that derivation parsers can be overridden in subclasses."""
     parent_calls = 0
 
     class Base(pa.DataFrameModel):
@@ -2687,8 +2683,6 @@ def test_override_derivation_parser() -> None:
 
 
 def test_override_parser_multilevel_inheritance() -> None:
-    """Test parser override across multi-level inheritance."""
-
     class GrandParent(pa.DataFrameModel):
         a: Series[int]
         b: Series[int]
