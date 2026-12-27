@@ -6,7 +6,11 @@ from typing import cast
 from pyspark.sql import DataFrame
 from pyspark.sql.functions import col
 
-from pandera.api.base.error_handler import ErrorCategory, ErrorHandler
+from pandera.api.base.error_handler import (
+    ErrorCategory,
+    ErrorHandler,
+    get_error_category,
+)
 from pandera.backends.base import CoreCheckResult
 from pandera.backends.pyspark.base import PysparkSchemaBackend
 from pandera.backends.pyspark.error_formatters import scalar_failure_case
@@ -35,6 +39,7 @@ class ColumnSchemaBackend(PysparkSchemaBackend):
             self.check_name,
             self.check_dtype,
             self.check_nullable,
+            self.check_unique,
             self.run_checks,
         ):
             results = check(check_obj, schema)
@@ -57,7 +62,7 @@ class ColumnSchemaBackend(PysparkSchemaBackend):
                         reason_code=result.reason_code,
                     )
                 error_handler.collect_error(
-                    ErrorCategory.SCHEMA,
+                    get_error_category(result.reason_code),
                     result.reason_code,
                     error,
                     result.original_exc,
@@ -147,6 +152,29 @@ class ColumnSchemaBackend(PysparkSchemaBackend):
             reason_code=SchemaErrorReason.SERIES_CONTAINS_NULLS,
             passed=cast(bool, passed),
             message=(f"non-nullable column '{schema.name}' contains null"),
+            failure_cases=scalar_failure_case(schema.name),
+        )
+
+    @validate_scope(scope=ValidationScope.DATA)
+    def check_unique(self, check_obj: DataFrame, schema) -> CoreCheckResult:
+        passed = True
+
+        # ``ColumnSchema`` has no ``unique`` attribute
+        if getattr(schema, "unique", False):
+            passed = (
+                check_obj.groupBy(col(schema.name))
+                .count()
+                .filter(col("count") > 1)
+                .limit(1)
+                .count()
+                == 0
+            )
+
+        return CoreCheckResult(
+            check="field_uniqueness",
+            reason_code=SchemaErrorReason.SERIES_CONTAINS_DUPLICATES,
+            passed=passed,
+            message=f"column '{schema.name}' contains duplicate values",
             failure_cases=scalar_failure_case(schema.name),
         )
 
