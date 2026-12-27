@@ -391,12 +391,6 @@ assert schema.columns["product_name"].description == "Product name"
 assert schema.columns["price"].checks
 ```
 
-:::{note}
-The `unique` argument is currently not supported in `Field(...)` for
-PySpark schemas (see [`unique` support](#unique-support) below). Use
-the model's `Config.unique` instead.
-:::
-
 ## `unique` support
 
 *new in 0.17.3*
@@ -404,10 +398,14 @@ the model's `Config.unique` instead.
 :::{warning}
 The `unique` support for PySpark-based validations to define which columns must be
 tested for unique values may incur in a performance hit, given Spark's distributed
-nature. It only works with `Config`.
+nature.
 
 Use with caution.
 :::
+
+Set `Config.unique` to require a unique combination of columns, or pass
+`unique=True` to `Column(...)` or `Field(...)` to require unique values in a
+single column. Null values count as duplicates of each other.
 
 ## Synthesizing data for testing
 
