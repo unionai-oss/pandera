@@ -27,6 +27,7 @@ from pandera.api.base.model import BaseModel
 from pandera.api.dataframe.components import ComponentSchema
 from pandera.api.dataframe.container import DataFrameSchema
 from pandera.api.dataframe.model import DataFrameModel
+from pandera.config import get_config_context
 from pandera.inspection_utils import (
     is_classmethod_from_meta,
     is_decorated_classmethod,
@@ -38,6 +39,19 @@ Schemas = Any
 InputGetter = Union[str, int]
 OutputGetter = Union[str, int, Callable]
 F = TypeVar("F", bound=Callable)
+
+
+def _merge_attached_errors(
+    error_dicts_list: list[dict[str, Any]],
+) -> dict[str, dict[str, list[dict[str, Any]]]]:
+    """Merge per-schema error dicts attached to ``.pandera.errors``."""
+    merged: dict[str, dict[str, list[dict[str, Any]]]] = {}
+    for error_dict in error_dicts_list:
+        for category, subcategories in error_dict.items():
+            merged_sub = merged.setdefault(category, {})
+            for subcategory, entries in subcategories.items():
+                merged_sub.setdefault(subcategory, []).extend(entries)
+    return merged
 
 
 def _unwrap_fn(fn: Callable) -> Callable:
@@ -759,23 +773,57 @@ def check_types(
     ) -> Any:
         # Check if the arg value matches any of the children
         schema_errors = []
+        attached_errors: list[dict[str, Any]] = []
+        last_schema = None
         for child in union_child_nodes:
             try:
-                return _check_arg_value_against_model(
+                validated_value = _check_arg_value_against_model(
                     arg_value, child.dataframe_model, child.annotation_info
                 )
             except errors.SchemaError as e:
                 schema_errors.append(e)
+                if child.dataframe_model is not None:
+                    last_schema = child.dataframe_model.to_schema()
+                continue
             except errors.SchemaErrors as e:
                 schema_errors.extend(e.schema_errors)
+                if child.dataframe_model is not None:
+                    last_schema = child.dataframe_model.to_schema()
+                continue
+
+            # Backends such as native PySpark with ``lazy=True`` report
+            # validation failures via ``.pandera.errors`` instead of raising
+            # ``SchemaError`` / ``SchemaErrors``. Treat non-empty attached
+            # errors as a failed Union branch so remaining branches are tried.
+            if (
+                child.dataframe_model is not None
+                and not isinstance(child.dataframe_model, TypeVar)
+                and get_config_context().validation_enabled
+            ):
+                pandera_accessor = getattr(validated_value, "pandera", None)
+                branch_errors = (
+                    getattr(pandera_accessor, "errors", None)
+                    if pandera_accessor is not None
+                    else None
+                )
+                if branch_errors:
+                    attached_errors.append(branch_errors)
+                    continue
+
+            return validated_value
+
         if schema_errors:
             raise errors.SchemaErrors(
-                schema=child.dataframe_model.to_schema()
-                if child.dataframe_model
-                else None,
+                schema=last_schema,
                 schema_errors=schema_errors,
                 data=arg_value,
             )
+        if attached_errors:
+            if hasattr(arg_value, "pandera"):
+                arg_value.pandera.errors = _merge_attached_errors(
+                    attached_errors
+                )
+            return arg_value
         return arg_value
 
     def _check_arg_value_against_tuple(
@@ -840,7 +888,10 @@ def check_types(
         arg_value: Any,
         annotation_model_tree: _AnnotationInfoWithModelTree,
     ) -> Any:
-        if annotation_model_tree.annotation_info.origin == Union:
+        if annotation_model_tree.annotation_info.origin in (
+            Union,
+            types.UnionType,
+        ):
             return _check_arg_value_against_union(
                 arg_value, annotation_model_tree.children or []
             )

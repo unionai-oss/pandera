@@ -1,6 +1,7 @@
 """PySpark parsing, validation, and error-reporting backends."""
 
 import warnings
+from collections import defaultdict
 from collections.abc import Iterable
 from typing import (
     Any,
@@ -13,6 +14,7 @@ from typing import (
 from pyspark.sql import DataFrame
 from pyspark.sql.functions import col
 
+from pandera.api.base.error_handler import ErrorHandler, get_error_category
 from pandera.api.checks import CheckResult
 from pandera.api.pyspark.types import PySparkDataFrameTypes
 from pandera.backends.base import BaseSchemaBackend, CoreCheckResult
@@ -121,15 +123,40 @@ class PysparkSchemaBackend(BaseSchemaBackend):
             failure_cases=failure_cases,
         )
 
-    def failure_cases_metadata(  # type: ignore[override]
+    def failure_cases_metadata(
         self,
         schema_name: str,
-        schema_errors: list[dict[str, Any]],
+        schema_errors: list[SchemaError],
     ) -> FailureCaseMetadata:
         """Create failure cases metadata required for SchemaErrors exception."""
+        error_handler = ErrorHandler()
+        for err in schema_errors:
+            reason_code = (
+                err.reason_code or SchemaErrorReason.SCHEMA_COMPONENT_CHECK
+            )
+            error_handler.collect_error(
+                get_error_category(reason_code),
+                reason_code,
+                err,
+            )
+
+        error_dicts: dict[str, Any] = {}
+
+        def defaultdict_to_dict(d):
+            if isinstance(d, defaultdict):
+                d = {k: defaultdict_to_dict(v) for k, v in d.items()}
+            return d
+
+        if error_handler.collected_errors:
+            error_dicts = error_handler.summarize(schema_name=schema_name)
+            error_dicts = defaultdict_to_dict(error_dicts)
+
+        error_counts: dict[str, int] = defaultdict(int)
+        for error in error_handler.collected_errors:
+            error_counts[error["reason_code"].name] += 1
 
         return FailureCaseMetadata(
             failure_cases=None,
-            message=schema_errors,  # type: ignore[arg-type]
-            error_counts={},
+            message=error_dicts,
+            error_counts=error_counts,
         )
