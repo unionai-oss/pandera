@@ -89,6 +89,7 @@ def get_dataframe_schema_statistics(dataframe_schema) -> dict[str, Any]:
             col_name: {
                 "dtype": column.dtype,
                 "nullable": column.nullable,
+                "unique": column.unique,
                 "coerce": column.coerce,
                 "required": column.required,
                 "regex": column.regex,
