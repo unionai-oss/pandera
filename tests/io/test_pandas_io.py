@@ -2186,6 +2186,35 @@ def test_to_script_dataframe_level_checks():
         schema.validate(pd.DataFrame({"a": [-1]}))
 
 
+@pytest.mark.parametrize("minimal", [True, False])
+@pytest.mark.parametrize(
+    "dtype",
+    [
+        pandera_base.dtypes.Decimal,
+        pandas_engine.Decimal(10, 2),
+        pandas_engine.Decimal(10, 2, rounding="ROUND_DOWN"),
+    ],
+)
+def test_to_script_decimal_dtype(dtype, minimal):
+    """Test that Decimal columns and indexes survive a to_script round trip."""
+    schema_to_write = pandera.DataFrameSchema(
+        {"price": pandera.Column(dtype)},
+        index=pandera.Index(dtype, name="rate"),
+    )
+
+    # the script has to bring its own imports, so run it in an empty namespace
+    namespace = {}
+    # pylint: disable=exec-used
+    exec(schema_to_write.to_script(minimal=minimal), namespace)
+    schema = namespace["schema"]
+
+    assert schema == schema_to_write
+    assert schema.columns["price"].dtype == (
+        schema_to_write.columns["price"].dtype
+    )
+    assert schema.index.dtype == schema_to_write.index.dtype
+
+
 def test_to_script_lambda_check():
     """Test writing DataFrameSchema to a script with lambda check."""
     schema1 = pandera.DataFrameSchema(

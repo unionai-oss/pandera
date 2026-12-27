@@ -71,6 +71,9 @@ MULTIINDEX_TEMPLATE = """
 {qual}MultiIndex(indexes=[{indexes}]{options})
 """
 
+#: Added to scripts that build a dtype instead of naming it with a string.
+_PANDAS_ENGINE_IMPORT = "from pandera.engines import pandas_engine\n"
+
 
 def _multiindex_options(index, *, minimal: bool) -> dict | None:
     """Options of a ``MultiIndex`` component to emit in a script.
@@ -105,6 +108,20 @@ def _get_dtype_string_alias(dtype: pandas_engine.DataType) -> str:
             "recognized."
         ) from e
     return f'"{dtype}"'
+
+
+def _pandas_dtype_expr(dtype: pandas_engine.DataType) -> str:
+    """Source expression for a pandas engine dtype.
+
+    ``str(Decimal(10, 2))`` isn't an alias that the engine recognizes, so
+    decimals are emitted as a constructor call instead of a string.
+    """
+    if isinstance(dtype, pandas_engine.Decimal):
+        args = f"{dtype.precision}, {dtype.scale}"
+        if dtype.rounding is not None:
+            args += f", rounding={dtype.rounding!r}"
+        return f"pandas_engine.Decimal({args})"
+    return _get_dtype_string_alias(dtype)
 
 
 #: Matches the capitalized type names in a polars dtype repr (``List(Int64)``,
@@ -176,7 +193,7 @@ def _dtype_expr(dtype, backend: str) -> str:
     backend.
     """
     if backend == "pandas":
-        return _get_dtype_string_alias(dtype)
+        return _pandas_dtype_expr(dtype)
     if backend == "polars":
         return _polars_dtype_expr(dtype)
     if backend == "ibis":
@@ -444,6 +461,8 @@ def to_script(
             script = "from pandas import Timedelta\n" + script
         if "Timestamp" in script:
             script = "from pandas import Timestamp\n" + script
+        if "pandas_engine." in script:
+            script = _PANDAS_ENGINE_IMPORT + script
         formatted_script = _format_script(script)
         if path_or_buf is None:
             return formatted_script
@@ -521,6 +540,8 @@ def to_script(
         script = "from pandas import Timedelta\n" + script
     if "Timestamp" in script:
         script = "from pandas import Timestamp\n" + script
+    if "pandas_engine." in script:
+        script = _PANDAS_ENGINE_IMPORT + script
 
     formatted_script = _format_script(script)
 
