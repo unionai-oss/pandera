@@ -153,3 +153,32 @@ def test_parsed_columns_are_ordered_by_dependency():
     )
     out = schema.validate(pl.DataFrame({"body": ["a b c"]}))
     assert out["n_words_times_two"].to_list() == [6]
+
+
+def test_update_column_and_update_columns_preserve_parsed_column():
+    schema = pa.DataFrameSchema(
+        {
+            "body": pa.Column(str),
+            "n_words": pa.ParsedColumn(
+                pl.Int64,
+                source="body",
+                parser=_split_len(),
+                on_error="null",
+            ),
+        }
+    )
+    updated = schema.update_column("n_words", description="token count")
+    parsed = updated.columns["n_words"]
+    assert isinstance(parsed, pa.ParsedColumn)
+    assert parsed.source == ("body",)
+    assert parsed.on_error == "null"
+    assert parsed.description == "token count"
+
+    retyped = schema.update_columns({"body": {"nullable": True}})
+    parsed = retyped.columns["n_words"]
+    assert isinstance(parsed, pa.ParsedColumn)
+    assert parsed.source == ("body",)
+    assert parsed.on_error == "null"
+
+    out = retyped.validate(pl.DataFrame({"body": ["a b c"]}))
+    assert out["n_words"].to_list() == [3]
