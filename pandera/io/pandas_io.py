@@ -1069,7 +1069,7 @@ def _json_schema_property_to_column(
         if key in prop and json_type is None:
             members = [_resolve_json_schema_node(m, root) for m in prop[key]]
             non_null = [m for m in members if m.get("type") != "null"]
-            nullable = len(non_null) != len(members)
+            nullable = nullable or len(non_null) != len(members)
             if len(non_null) == 1:
                 prop = {
                     **{k: v for k, v in prop.items() if k != key},
@@ -1125,12 +1125,16 @@ def _json_schema_property_to_column(
                 Check.str_length(prop.get("minLength"), prop.get("maxLength"))
             )
         if "pattern" in prop:
-            checks.append(Check.str_matches(prop["pattern"]))
+            # JSON Schema ``pattern`` is an unanchored regex search, unlike
+            # ``Check.str_matches`` which anchors at the start of the string
+            checks.append(Check.str_contains(prop["pattern"]))
     if "enum" in prop and prop["enum"]:
         checks.append(Check.isin([v for v in prop["enum"] if v is not None]))
     elif "const" in prop:
         checks.append(Check.eq(prop["const"]))
 
+    # Optional properties are nullable too: a dataframe built from records
+    # that omit an optional key holds a missing value in that column.
     return Column(
         dtype,
         checks=checks or None,
@@ -1198,7 +1202,7 @@ def from_json_schema(
         for container in (
             root.get("$defs"),
             root.get("definitions"),
-            root.get("components", {}).get("schemas"),
+            (root.get("components") or {}).get("schemas"),
             root.get("schemas"),
         ):
             if container and definition in container:
@@ -1215,7 +1219,7 @@ def from_json_schema(
         raise pandera.errors.SchemaInitError(
             "JSON Schema must describe an object with 'properties'."
         )
-    required = set(node.get("required", []))
+    required = set(node.get("required") or [])
 
     resolved = {
         name: _resolve_json_schema_node(prop, root)
@@ -1224,8 +1228,13 @@ def from_json_schema(
     # ``DataFrameModel.to_json_schema`` emits a columnar schema (every
     # property is an array of values) that also lists the dataframe index
     # as a column named "index".
-    if all(p.get("type") == "array" for p in resolved.values()):
+    columnar = all(p.get("type") == "array" for p in resolved.values())
+    if columnar:
         resolved.pop("index", None)
+    # In JSON Schema, properties that aren't listed in ``required`` are
+    # optional. Columnar schemas from ``DataFrameModel.to_json_schema`` don't
+    # emit ``required`` at all, and their columns are required.
+    require_all = columnar and "required" not in node
 
     columns = {}
     for name, prop in resolved.items():
@@ -1242,7 +1251,7 @@ def from_json_schema(
                 },
             }
         columns[name] = _json_schema_property_to_column(
-            name, prop, name in required or not required, root
+            name, prop, require_all or name in required, root
         )
 
     return DataFrameSchema(

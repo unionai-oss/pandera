@@ -141,6 +141,82 @@ def test_from_json_schema_columnar_roundtrip():
     schema.validate(pd.DataFrame({"a": [1], "b": ["x"]}))
 
 
+@pytest.mark.parametrize("required", [None, []])
+def test_from_json_schema_properties_optional_unless_required(required):
+    """Properties that aren't listed in ``required`` are optional."""
+    json_schema = {
+        "type": "object",
+        "properties": {"a": {"type": "integer"}, "b": {"type": "string"}},
+    }
+    if required is not None:
+        json_schema["required"] = required
+    schema = from_json_schema(json_schema)
+    assert not schema.columns["a"].required
+    assert not schema.columns["b"].required
+    # optional columns can be absent from the dataframe
+    schema.validate(pd.DataFrame({"a": [1]}))
+    schema.validate(pd.DataFrame({"a": [1], "b": ["x"]}))
+
+    json_schema["required"] = ["a"]
+    schema = from_json_schema(json_schema)
+    assert schema.columns["a"].required
+    assert not schema.columns["b"].required
+    with pytest.raises(pa.errors.SchemaError):
+        schema.validate(pd.DataFrame({"b": ["x"]}))
+
+
+def test_from_json_schema_columnar_schema_columns_are_required():
+    class Model(pa.DataFrameModel):
+        a: int
+        b: str
+
+    json_schema = Model.to_json_schema()
+    assert "required" not in json_schema
+    schema = from_json_schema(json_schema)
+    assert all(column.required for column in schema.columns.values())
+    with pytest.raises(pa.errors.SchemaError):
+        schema.validate(pd.DataFrame({"a": [1]}))
+
+
+def test_from_json_schema_any_of_keeps_null_type():
+    """``anyOf``/``oneOf`` don't overwrite a nullable ``type``."""
+    for key in ("anyOf", "oneOf"):
+        schema = from_json_schema(
+            {
+                "type": "object",
+                "properties": {
+                    "x": {"type": ["null"], key: [{"type": "integer"}]}
+                },
+                "required": ["x"],
+            }
+        )
+        assert schema.columns["x"].nullable
+
+
+def test_from_json_schema_pattern_is_unanchored():
+    """JSON Schema ``pattern`` is a search, not a match at the start."""
+    schema = from_json_schema(
+        {
+            "type": "object",
+            "properties": {"s": {"type": "string", "pattern": "[0-9]+"}},
+            "required": ["s"],
+        }
+    )
+    schema.validate(pd.DataFrame({"s": ["abc123", "42"]}))
+    with pytest.raises(pa.errors.SchemaError):
+        schema.validate(pd.DataFrame({"s": ["abc"]}))
+
+
+def test_from_json_schema_null_components():
+    record = {"type": "object", "properties": {"a": {"type": "integer"}}}
+    document = {"components": None, "$defs": {"Item": record}}
+    assert list(from_json_schema(document, definition="Item").columns) == [
+        "a"
+    ]
+    with pytest.raises(pa.errors.SchemaInitError):
+        from_json_schema({"components": None, **record}, definition="Item")
+
+
 def test_from_json_schema_strict():
     schema = from_json_schema(
         {
