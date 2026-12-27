@@ -1328,3 +1328,56 @@ def test_collect_column_info_reads_frame_schema_once():
     assert list(info.sorted_column_names) == [
         f"col_{i}" for i in range(n_columns)
     ]
+
+
+@pytest.mark.skipif(CONFIG.use_narwhals_backend, reason="Native Polars")
+@pytest.mark.parametrize("standalone", [False, True])
+@pytest.mark.parametrize("as_lazy", [False, True])
+@pytest.mark.parametrize(
+    "subset, expected",
+    [
+        ({"head": 1}, [2, 2, -4]),
+        ({"tail": 1}, [-1, 2, 2]),
+        ({"tail": 2}, [-1, 2, 2]),
+        ({"head": 2, "tail": 3}, [2, 2]),
+        ({"head": 10}, [2, 2]),
+    ],
+)
+def test_drop_invalid_rows_subset(standalone, as_lazy, subset, expected):
+    df = pl.DataFrame({"x": [-1, 2, 2, -4]})
+    col = Column(int, C.ge(0), name="x", drop_invalid_rows=standalone)
+    schema = (
+        col
+        if standalone
+        else DataFrameSchema({"x": col}, drop_invalid_rows=True)
+    )
+    result = schema.validate(df.lazy() if as_lazy else df, lazy=True, **subset)
+    if isinstance(result, pl.LazyFrame):
+        result = result.collect()
+    assert_frame_equal(result, pl.DataFrame({"x": expected}))
+
+
+@pytest.mark.skipif(CONFIG.use_narwhals_backend, reason="Native Polars")
+@pytest.mark.parametrize("valid", [False, True])
+def test_drop_invalid_rows_sample(valid):
+    ids = "__pandera_row__"
+    values = [1] * 6 if valid else [-1, 2, -3, -4, 5, -6]
+    df = pl.DataFrame({ids: range(6), "x": values})
+    schema = DataFrameSchema(
+        {"x": Column(int, C.ge(0))}, drop_invalid_rows=True
+    )
+    sample = df.sample(3, seed=42)
+    failed = sample.filter(pl.col("x") < 0)[ids].to_list()
+    result = schema.validate(df, sample=3, random_state=42, lazy=True)
+    assert_frame_equal(result, df.filter(~pl.col(ids).is_in(failed)))
+
+
+@pytest.mark.skipif(CONFIG.use_narwhals_backend, reason="Native Polars")
+def test_drop_invalid_rows_subset_with_coercion():
+    df = pl.DataFrame({"x": ["1", "bad", "3", "4"], "y": [0, 1, 2, -1]})
+    schema = DataFrameSchema(
+        {"x": Column(int, coerce=True), "y": Column(int, C.ge(0))},
+        drop_invalid_rows=True,
+    )
+    result = schema.validate(df, tail=2, lazy=True)
+    assert result["y"].to_list() == [0, 2]

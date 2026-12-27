@@ -9,6 +9,7 @@ import polars as pl
 from pandera.api.base.error_handler import ErrorHandler
 from pandera.api.polars.types import CheckResult, PolarsFrame
 from pandera.backends.base import BaseSchemaBackend, CoreCheckResult
+from pandera.config import ValidationDepth, get_config_context
 from pandera.constants import CHECK_OUTPUT_KEY
 from pandera.errors import (
     FailureCaseMetadata,
@@ -56,6 +57,32 @@ class PolarsSchemaBackend(BaseSchemaBackend):
             if not obj_subsample
             else pl.concat(obj_subsample).unique()
         )
+
+    def _sample_for_drop(
+        self,
+        check_obj: PolarsFrame,
+        head: int | None,
+        tail: int | None,
+        sample: int | None,
+        random_state: int | None,
+    ) -> tuple[PolarsFrame, pl.Series | None]:
+        """Keep row positions from the same sample used for validation."""
+        if head is None and tail is None and sample is None:
+            return check_obj, None
+        args = (head, tail, sample, random_state)
+        depth = get_config_context().validation_depth
+        if depth == ValidationDepth.SCHEMA_ONLY:
+            return self.subsample(check_obj, *args), None
+
+        key = "__pandera_row__"
+        names = check_obj.collect_schema().names()
+        while key in names:
+            key += "_"
+        rows = self.subsample(check_obj.with_row_index(key), *args)
+        if isinstance(rows, pl.LazyFrame):
+            sampled = rows.collect()
+            return sampled.drop(key).lazy(), sampled[key]
+        return rows.drop(key), rows[key]
 
     def run_check(
         self,
@@ -265,17 +292,31 @@ class PolarsSchemaBackend(BaseSchemaBackend):
         self,
         check_obj: PolarsFrame,
         error_handler: ErrorHandler,
+        positions: pl.Series | None = None,
+        parser_errors: int = 0,
     ) -> PolarsFrame:
         """Remove invalid elements in a check obj according to failures caught by the error handler."""
         errors = error_handler.schema_errors
+        if positions is None or len(errors) == parser_errors:
+            return check_obj.filter(self._valid_rows(errors))
+
+        valid = self._valid_rows(errors[parser_errors:])
+        failed = positions.filter(~valid)
+        keep = ~pl.int_range(pl.len()).is_in(failed.to_list())
+        if parser_errors:
+            # Apply both masks before filtering changes the row positions.
+            keep = keep & self._valid_rows(errors[:parser_errors])
+        return check_obj.filter(keep)
+
+    @staticmethod
+    def _valid_rows(errors: list[SchemaError]) -> pl.Series:
         check_outputs = pl.DataFrame(
             {str(i): err.check_output for i, err in enumerate(errors)}
         )
-        valid_rows = check_outputs.select(
+        return check_outputs.select(
             valid_rows=pl.fold(
                 acc=pl.lit(True),
                 function=lambda acc, x: acc & x,
                 exprs=pl.col(pl.Boolean),
             )
         )["valid_rows"]
-        return check_obj.filter(valid_rows)
