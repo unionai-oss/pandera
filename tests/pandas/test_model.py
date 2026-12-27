@@ -2582,6 +2582,148 @@ def test_parse_regex() -> None:
     )
 
 
+def test_inherit_and_override_field_parsers() -> None:
+    """Test that field parsers are inherited and overridden in subclasses."""
+
+    class Base(pa.DataFrameModel):
+        a: Series[int]
+        abc: Series[int]
+
+        @pa.parser("^a", regex=True)
+        @classmethod
+        def transform(cls, series: pd.Series) -> pd.Series:
+            return series + 100
+
+        @pa.parser("a")
+        @classmethod
+        def add_one(cls, series: pd.Series) -> pd.Series:
+            return series + 1
+
+    class Child(Base):
+        @pa.parser("a")
+        @classmethod
+        def transform(cls, series: pd.Series) -> pd.Series:
+            return series * 2
+
+    schema = Child.to_schema()
+    assert len(schema.columns["a"].parsers) == 2
+    assert len(schema.columns["abc"].parsers) == 0
+
+    df = pd.DataFrame({"a": [1, 2], "abc": [10, 20]})
+    result = Child.validate(df)
+    assert result["a"].tolist() == [3, 5]
+    assert result["abc"].tolist() == [10, 20]
+
+    base_result = Base.validate(df)
+    assert base_result["a"].tolist() == [102, 103]
+    assert base_result["abc"].tolist() == [110, 120]
+
+
+def test_override_dataframe_parser() -> None:
+    """Test that dataframe parsers can be overridden in subclasses."""
+    parent_calls = 0
+
+    class Base(pa.DataFrameModel):
+        a: Series[int]
+
+        @pa.dataframe_parser
+        @classmethod
+        def transform_df(cls, df: pd.DataFrame) -> pd.DataFrame:
+            nonlocal parent_calls
+            parent_calls += 1
+            return df.assign(a=df["a"] + 100)
+
+    class Child(Base):
+        @pa.dataframe_parser
+        @classmethod
+        def transform_df(cls, df: pd.DataFrame) -> pd.DataFrame:
+            return df.assign(a=df["a"] * 2)
+
+    schema = Child.to_schema()
+    assert len(schema.parsers) == 1
+
+    df = pd.DataFrame({"a": [1, 2]})
+    result = Child.validate(df)
+    assert result["a"].tolist() == [2, 4]
+    assert parent_calls == 0
+
+    base_result = Base.validate(df)
+    assert base_result["a"].tolist() == [101, 102]
+    assert parent_calls == 1
+
+
+def test_override_derivation_parser() -> None:
+    """Test that derivation parsers can be overridden in subclasses."""
+    parent_calls = 0
+
+    class Base(pa.DataFrameModel):
+        x: Series[int]
+        y: Series[int]
+
+        @pa.parser("y", source="x")
+        @classmethod
+        def derive_y(cls, series: pd.Series) -> pd.Series:
+            nonlocal parent_calls
+            parent_calls += 1
+            return series + 100
+
+    class Child(Base):
+        @pa.parser("y", source="x")
+        @classmethod
+        def derive_y(cls, series: pd.Series) -> pd.Series:
+            return series * 2
+
+    schema = Child.to_schema()
+    assert len(schema.parsers) == 1
+
+    df = pd.DataFrame({"x": [1, 2]})
+    result = Child.validate(df)
+    assert result["y"].tolist() == [2, 4]
+    assert parent_calls == 0
+
+    base_result = Base.validate(df)
+    assert base_result["y"].tolist() == [101, 102]
+    assert parent_calls == 1
+
+
+def test_override_parser_multilevel_inheritance() -> None:
+    """Test parser override across multi-level inheritance."""
+
+    class GrandParent(pa.DataFrameModel):
+        a: Series[int]
+        b: Series[int]
+
+        @pa.parser("a")
+        @classmethod
+        def parse_a(cls, series: pd.Series) -> pd.Series:
+            return series + 100
+
+    class Parent(GrandParent):
+        @pa.parser("b")
+        @classmethod
+        def parse_b(cls, series: pd.Series) -> pd.Series:
+            return series + 10
+
+    class Child(Parent):
+        @pa.parser("a")
+        @classmethod
+        def parse_a(cls, series: pd.Series) -> pd.Series:
+            return series * 2
+
+    schema = Child.to_schema()
+    assert len(schema.columns["a"].parsers) == 1
+    assert len(schema.columns["b"].parsers) == 1
+
+    df = pd.DataFrame({"a": [1, 2], "b": [1, 2]})
+    child_result = Child.validate(df)
+    assert child_result["a"].tolist() == [2, 4]
+    assert child_result["b"].tolist() == [11, 12]
+
+    parent_result = Parent.validate(df)
+    assert parent_result["a"].tolist() == [101, 102]
+    assert parent_result["b"].tolist() == [11, 12]
+
+
 def test_pandera_dtype() -> None:
     class Schema(pa.DataFrameModel):
         a: Series[pa.Float]
