@@ -5,6 +5,7 @@ import inspect
 import sys
 import types
 from collections.abc import Callable, Iterable
+from itertools import repeat
 from typing import (  # noqa
     Any,
     Dict,
@@ -789,9 +790,16 @@ def check_types(
         if not isinstance(arg_value, tuple):
             return arg_value
 
-        # Each of the children should match their respective schema
+        # tuple[T, ...] applies T to every item, including nested collections.
+        schemas: Iterable[_AnnotationInfoWithModelTree] = tuple_child_nodes
+        if (
+            len(tuple_child_nodes) == 2
+            and tuple_child_nodes[1].annotation_info.raw_annotation is Ellipsis
+        ):
+            schemas = repeat(tuple_child_nodes[0])
+
         for child_arg_value, child_annotation_model_tree in zip(
-            arg_value, tuple_child_nodes
+            arg_value, schemas
         ):
             _check_arg_value(child_arg_value, child_annotation_model_tree)
         return arg_value
