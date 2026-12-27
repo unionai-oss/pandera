@@ -70,6 +70,17 @@ if is_true "$polars" || is_true "$ibis" || is_true "$pyspark" || is_true "$narwh
     narwhals_backend=true
 fi
 
+# PR macOS smoke runs a single consolidated job covering all non-PySpark areas
+# (PySpark takes ~45m on macOS and is covered on ubuntu-latest on PRs plus
+# macOS in ci-macos.yml on main/release pushes and nightly).
+macos_smoke=false
+if is_true "$base" || is_true "$pandas" || is_true "$supplemental" \
+    || is_true "$dask" || is_true "$polars" || is_true "$modin" \
+    || is_true "$ibis" || is_true "$xarray" || is_true "$pyarrow" \
+    || is_true "$datafusion"; then
+    macos_smoke=true
+fi
+
 json_array() {
     local out="["
     local first=1
@@ -119,7 +130,7 @@ fi
 {
     echo "common=$common"
     echo "base=$base pandas=$pandas supplemental=$supplemental dataframe=$dataframe"
-    echo "narwhals=$narwhals narwhals_backend=$narwhals_backend"
+    echo "narwhals=$narwhals narwhals_backend=$narwhals_backend macos_smoke=$macos_smoke"
 } >&2
 
 # Machine-readable flags.
@@ -133,3 +144,4 @@ printf 'dataframe_extras=%s\n' "$(json_array "${dataframe_extras[@]+"${dataframe
 printf 'narwhals_backend=%s\n' "${narwhals_backend}"
 printf 'narwhals_backend_extras=%s\n' "$(json_array "${narwhals_backend_extras[@]+"${narwhals_backend_extras[@]}"}")"
 printf 'narwhals=%s\n' "${narwhals}"
+printf 'macos_smoke=%s\n' "${macos_smoke}"
