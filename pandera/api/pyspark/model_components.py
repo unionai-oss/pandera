@@ -9,7 +9,6 @@ from typing import (
 
 from pandera.api.dataframe.components import ComponentSchema
 from pandera.api.dataframe.model_components import Field as _Field
-from pandera.errors import SchemaInitError
 
 AnyCallable = Callable[..., Any]
 SchemaComponent = TypeVar("SchemaComponent", bound=ComponentSchema)
@@ -101,7 +100,7 @@ def Field(
         See :func:`~pandera.api.checks.Check.str_startswith` for more information.
     :param nullable: Whether or not the column/index can contain null values.
     :param required: Whether or not the column is allowed to be missing.
-    :param unique: Whether column values should be unique. Currently Not supported
+    :param unique: Whether column values should be unique.
     :param coerce: coerces the data type if ``True``.
     :param regex: whether or not the field name or alias is a regex pattern.
     :param ignore_na: whether or not to ignore null values in the checks.
@@ -120,11 +119,6 @@ def Field(
     :param kwargs: Specify custom checks that have been registered with the
         :class:`~pandera.extensions.register_check_method` decorator.
     """
-    if unique:
-        raise SchemaInitError(
-            "unique Field argument not yet implemented for pyspark"
-        )
-
     return _Field(
         eq=eq,
         ne=ne,
