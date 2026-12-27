@@ -297,7 +297,7 @@ class DataFrameModel(_DataFrameModel[PySparkFrame, DataFrameSchema]):
                         f"'check_name' is not supported for {field_name}."
                     )
                 # remove unsupported kwargs
-                for key in ["parsers", "unique", "default"]:
+                for key in ["parsers", "default"]:
                     column_kwargs.pop(key, None)
                 columns[field_name] = Column(**column_kwargs)
             else:
