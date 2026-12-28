@@ -27,7 +27,7 @@ import pandera.backends.base.builtin_hypotheses
 import pandera.backends.pandas
 from pandera import config, dtypes, engines, errors, external_config, typing
 from pandera.api import extensions
-from pandera.api.checks import Check
+from pandera.api.checks import Check, CompareColumns
 from pandera.api.dataframe.model_components import (
     Field,
     ParsedField,
@@ -167,6 +167,7 @@ __all__ = [
     "pandas_version",
     # checks
     "Check",
+    "CompareColumns",
     # parsers
     "Parser",
     # decorators

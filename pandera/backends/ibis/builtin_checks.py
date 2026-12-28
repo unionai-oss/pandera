@@ -11,6 +11,7 @@ import ibis.expr.types as ir
 from ibis import _
 from ibis import selectors as s
 
+from pandera.api.checks import COLUMN_COMPARISONS
 from pandera.api.extensions import register_builtin_check
 from pandera.api.ibis.types import IbisData
 from pandera.backends.ibis.utils import select_column
@@ -150,6 +151,30 @@ def less_than_or_equal_to(data: IbisData, max_value: Any) -> ibis.Table:
     if isinstance(value, datetime.time):
         return _across(data.table, data.key, lambda c: _time_col(c) <= value)
     return _across(data.table, data.key, _ <= value)
+
+
+@register_builtin_check(
+    error="compare_columns({left}, {operator}, {right})",
+)
+def compare_columns(
+    data: IbisData,
+    left: str,
+    operator: str,
+    right: str,
+    nulls_pass: bool = True,
+) -> ir.BooleanColumn:
+    """Ensure that a comparison between two columns holds in every row.
+
+    :param data: NamedTuple IbisData that contains the table.
+    :param left: name of the column on the left side of the comparison.
+    :param operator: name of the comparison operator.
+    :param right: name of the column on the right side of the comparison.
+    :param nulls_pass: whether rows where either column is null pass.
+    """
+    lhs, rhs = data.table[left], data.table[right]
+    not_null = lhs.notnull() & rhs.notnull()
+    passed = COLUMN_COMPARISONS[operator](lhs, rhs)
+    return ~not_null | passed if nulls_pass else not_null & passed
 
 
 @register_builtin_check(

@@ -2,7 +2,7 @@
 
 import pandera.backends.ibis
 from pandera import config, errors
-from pandera.api.checks import Check
+from pandera.api.checks import Check, CompareColumns
 from pandera.api.dataframe.model_components import (
     Field,
     check,
@@ -23,6 +23,7 @@ __all__ = [
     "check_types",
     "check",
     "Check",
+    "CompareColumns",
     "Column",
     "dataframe_check",
     "DataFrameModel",
