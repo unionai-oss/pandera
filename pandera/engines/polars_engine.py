@@ -71,9 +71,18 @@ def polars_object_coercible(
     # non-strict cast matches fields by name and drops the rest, while the
     # actual coercion is strict (polars 2.2.0 changed struct casts this way).
     strict = isinstance(type_, (pl.List, pl.Struct))
-    coercible = data_container.lazyframe.cast(
-        {key: type_}, strict=strict
-    ).select(pl.col(key).is_not_null())
+    if _use_string_temporal_parser(type_):
+        # Polars 2.x rejects String -> temporal casts, even with
+        # strict=False. Parse String columns instead so that only the
+        # values that fail to parse are reported as failure cases.
+        parsed = _coerce_temporal_lazyframe(
+            data_container, type_, strict=strict
+        )
+        coercible = parsed.select(pl.col(key).is_not_null())
+    else:
+        coercible = data_container.lazyframe.cast(
+            {key: type_}, strict=strict
+        ).select(pl.col(key).is_not_null())
     # reduce to a single boolean column
     return coercible.select(pl.all_horizontal(key).alias(CHECK_OUTPUT_KEY))
 
@@ -123,6 +132,78 @@ def polars_coerce_failure_cases(
         ).collect()
 
     return is_coercible_df, failure_cases
+
+
+def _is_temporal_polars_dtype(type_: Any) -> bool:
+    """Return whether ``type_`` is a Polars Date, Datetime, or Time dtype."""
+    return (
+        type_ == pl.Date
+        or type_ == pl.Time
+        or type_ == pl.Datetime
+        or isinstance(type_, pl.Datetime)
+    )
+
+
+def _use_string_temporal_parser(type_: Any) -> bool:
+    """Whether String columns must be parsed instead of cast.
+
+    Polars 2.0 removed direct casts from String to Date, Datetime, and
+    Time. Polars 1.x still casts String to Date and Datetime, so keep that
+    behavior there.
+    """
+    return polars_version().major >= 2 and _is_temporal_polars_dtype(type_)
+
+
+def _parse_string_as_temporal(
+    col: pl.Expr,
+    type_: PolarsDataType,
+    strict: bool,
+) -> pl.Expr:
+    """Parse a String expression as a Date, Datetime, or Time."""
+    if type_ == pl.Date:
+        return col.str.to_date(strict=strict)
+    if type_ == pl.Time:
+        return col.str.to_time(strict=strict)
+
+    time_unit: Literal["ns", "us", "ms"] = "us"
+    dtype_time_unit = getattr(type_, "time_unit", None)
+    if dtype_time_unit in ("ns", "us", "ms"):
+        time_unit = dtype_time_unit
+    time_zone = getattr(type_, "time_zone", None)
+    return col.str.to_datetime(
+        time_unit=time_unit,
+        time_zone=time_zone,
+        strict=strict,
+    )
+
+
+def _coerce_temporal_lazyframe(
+    data_container: PolarsDataContainer,
+    type_: PolarsDataType,
+    strict: bool,
+) -> pl.LazyFrame:
+    """Coerce selected columns to a temporal dtype.
+
+    String columns are parsed with ``str.to_date``, ``str.to_datetime``,
+    or ``str.to_time`` on Polars 2.x. Other source dtypes keep ``cast``.
+    ``collect_schema`` reads metadata only, so this stays lazy.
+    """
+    if isinstance(data_container, pl.LazyFrame):
+        data_container = PolarsData(data_container)
+
+    key = data_container.key or "*"
+    lf = data_container.lazyframe
+    schema = lf.select(pl.col(key)).collect_schema()
+    exprs = []
+    for name, dtype in schema.items():
+        col = pl.col(name)
+        if dtype == pl.String:
+            exprs.append(_parse_string_as_temporal(col, type_, strict))
+        else:
+            exprs.append(col.cast(type_, strict=strict))
+    if not exprs:
+        return lf
+    return lf.with_columns(exprs)
 
 
 @immutable(init=True)
@@ -541,6 +622,14 @@ class Date(DataType, dtypes.Date):
 
     type = pl.Date
 
+    def coerce(self, data_container: PolarsDataContainer) -> pl.LazyFrame:
+        """Coerce data container to the data type."""
+        if not _use_string_temporal_parser(self.type):
+            return super().coerce(data_container)
+        return _coerce_temporal_lazyframe(
+            data_container, self.type, strict=True
+        )
+
 
 @Engine.register_dtype(
     equivalents=[
@@ -582,6 +671,14 @@ class DateTime(DataType, dtypes.DateTime):
             time_zone=polars_dtype.time_zone, time_unit=polars_dtype.time_unit
         )
 
+    def coerce(self, data_container: PolarsDataContainer) -> pl.LazyFrame:
+        """Coerce data container to the data type."""
+        if not _use_string_temporal_parser(self.type):
+            return super().coerce(data_container)
+        return _coerce_temporal_lazyframe(
+            data_container, self.type, strict=True
+        )
+
     def check(
         self,
         pandera_dtype: dtypes.DataType,
@@ -615,6 +712,14 @@ class Time(DataType, dtypes.Time):
     """Polars time data type."""
 
     type = pl.Time
+
+    def coerce(self, data_container: PolarsDataContainer) -> pl.LazyFrame:
+        """Coerce data container to the data type."""
+        if not _use_string_temporal_parser(self.type):
+            return super().coerce(data_container)
+        return _coerce_temporal_lazyframe(
+            data_container, self.type, strict=True
+        )
 
 
 @Engine.register_dtype(

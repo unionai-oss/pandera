@@ -907,3 +907,241 @@ def test_polars_import_no_warnings():
         text=True,
     )
     assert result.returncode == 0, f"Import raised a warning:\n{result.stderr}"
+
+
+POLARS_STRING_TEMPORAL_CAST_REMOVED = polars_version().major >= 2
+
+requires_string_temporal_parser = pytest.mark.skipif(
+    not POLARS_STRING_TEMPORAL_CAST_REMOVED,
+    reason=(
+        "String to temporal casts are only removed on Polars 2.x; "
+        "Polars 1.x keeps its existing cast behavior."
+    ),
+)
+
+
+def _string_frame(data, column="c"):
+    return pl.DataFrame({column: data}, schema={column: pl.String})
+
+
+@requires_string_temporal_parser
+@pytest.mark.parametrize(
+    "dtype, values, expected_dtype",
+    [
+        (pl.Date, ["2025-01-15", None], pl.Date),
+        ("date", ["2025-01-15"], pl.Date),
+        (datetime.date, ["2025-01-15"], pl.Date),
+        (pl.Datetime, ["2025-01-15T10:30:00", None], pl.Datetime("us")),
+        (pl.Datetime("ns"), ["2025-01-15T10:30:00"], pl.Datetime("ns")),
+        (
+            pl.Datetime("ms", "UTC"),
+            ["2025-01-15T10:30:00", None],
+            pl.Datetime("ms", "UTC"),
+        ),
+        ("datetime", ["2025-01-15T10:30:00"], pl.Datetime("us")),
+        (datetime.datetime, ["2025-01-15T10:30:00"], pl.Datetime("us")),
+        (pl.Time, ["10:30:00", None], pl.Time),
+        ("time", ["10:30:00"], pl.Time),
+        (datetime.time, ["10:30:00"], pl.Time),
+    ],
+)
+def test_coerce_string_to_temporal(dtype, values, expected_dtype):
+    """coerce=True parses ISO strings into temporal dtypes (#2875)."""
+    schema = pa.DataFrameSchema(
+        {"c": pa.Column(dtype, nullable=True)}, coerce=True
+    )
+    validated = schema.validate(_string_frame(values))
+    assert validated.schema["c"] == expected_dtype
+    assert validated["c"].null_count() == values.count(None)
+
+
+@requires_string_temporal_parser
+def test_coerce_string_to_temporal_dataframe_model():
+    """DataFrameModel annotations coerce ISO strings to temporal dtypes."""
+
+    class TemporalSchema(pa.DataFrameModel):
+        d: datetime.date
+        dt: datetime.datetime
+        t: datetime.time
+
+        class Config:
+            coerce = True
+
+    df = pl.DataFrame(
+        {
+            "d": ["2025-01-15"],
+            "dt": ["2025-01-15T10:30:00"],
+            "t": ["10:30:00"],
+        }
+    )
+    validated = TemporalSchema.validate(df)
+    assert validated.schema["d"] == pl.Date
+    assert validated.schema["dt"] == pl.Datetime("us")
+    assert validated.schema["t"] == pl.Time
+    assert validated["d"].to_list() == [datetime.date(2025, 1, 15)]
+    assert validated["dt"].to_list() == [
+        datetime.datetime(2025, 1, 15, 10, 30)
+    ]
+    assert validated["t"].to_list() == [datetime.time(10, 30)]
+
+
+@requires_string_temporal_parser
+def test_coerce_string_to_date_wildcard_mixed_dtypes():
+    """A dataframe-level Date dtype parses String columns and casts others."""
+    lf = pl.LazyFrame(
+        {
+            "s": ["2025-01-15"],
+            "d": [datetime.date(2025, 1, 2)],
+            "i": [3],
+        }
+    )
+    coerced = pe.Date().coerce(lf)
+    assert isinstance(coerced, pl.LazyFrame)
+    assert dict(coerced.collect_schema()) == {
+        "s": pl.Date,
+        "d": pl.Date,
+        "i": pl.Date,
+    }
+    assert coerced.collect().to_dict(as_series=False) == {
+        "s": [datetime.date(2025, 1, 15)],
+        "d": [datetime.date(2025, 1, 2)],
+        "i": [datetime.date(1970, 1, 4)],
+    }
+
+    validated = pa.DataFrameSchema(dtype=pl.Date, coerce=True).validate(
+        pl.DataFrame({"d": ["2025-01-15"], "n": [1]})
+    )
+    assert validated["d"].to_list() == [datetime.date(2025, 1, 15)]
+    assert validated["n"].to_list() == [datetime.date(1970, 1, 2)]
+
+
+@requires_string_temporal_parser
+def test_coerce_named_column_leaves_other_columns():
+    """Coercing one named String column does not cast the others."""
+    lf = pl.LazyFrame({"s": ["2025-01-15"], "i": [3]})
+    coerced = pe.Date().coerce(PolarsData(lf, "s"))
+    assert isinstance(coerced, pl.LazyFrame)
+    assert dict(coerced.collect_schema()) == {"s": pl.Date, "i": pl.Int64}
+
+
+@requires_string_temporal_parser
+@pytest.mark.parametrize(
+    "time_zone, value, expected",
+    [
+        (
+            "UTC",
+            "2025-01-15T10:30:00",
+            datetime.datetime(
+                2025, 1, 15, 10, 30, tzinfo=datetime.timezone.utc
+            ),
+        ),
+        (
+            "UTC",
+            "2025-01-15T10:30:00Z",
+            datetime.datetime(
+                2025, 1, 15, 10, 30, tzinfo=datetime.timezone.utc
+            ),
+        ),
+        (
+            "UTC",
+            "2025-01-15T10:30:00+02:00",
+            datetime.datetime(
+                2025, 1, 15, 8, 30, tzinfo=datetime.timezone.utc
+            ),
+        ),
+    ],
+)
+def test_coerce_string_to_timezone_aware_datetime(time_zone, value, expected):
+    """Timezone-aware targets accept naive and offset timestamp strings."""
+    schema = pa.DataFrameSchema(
+        {"c": pa.Column(pl.Datetime("us", time_zone))}, coerce=True
+    )
+    validated = schema.validate(_string_frame([value]))
+    assert validated.schema["c"] == pl.Datetime("us", time_zone)
+    result = validated["c"].to_list()[0]
+    assert result == expected
+
+
+@requires_string_temporal_parser
+def test_coerce_string_temporal_nulls_and_nullable_check():
+    """Nulls survive coercion and are rejected only by nullable=False."""
+    df = _string_frame(["2025-01-15", None])
+    nullable = pa.DataFrameSchema(
+        {"c": pa.Column(pl.Date, nullable=True)}, coerce=True
+    )
+    validated = nullable.validate(df)
+    assert validated["c"].to_list() == [datetime.date(2025, 1, 15), None]
+
+    non_nullable = pa.DataFrameSchema(
+        {"c": pa.Column(pl.Date, nullable=False)}, coerce=True
+    )
+    with pytest.raises(pandera.errors.SchemaError, match="non-nullable"):
+        non_nullable.validate(df)
+
+
+@requires_string_temporal_parser
+@pytest.mark.parametrize(
+    "dtype, values",
+    [
+        (pe.Date(), ["2025-01-15", "not-a-date"]),
+        (pe.Date(), ["2025-01-15", "bad", None]),
+        (pe.DateTime(), ["2025-01-15T10:30:00", "not-a-date"]),
+        (pe.Time(), ["10:30:00", "not-a-date"]),
+    ],
+)
+def test_try_coerce_string_temporal_reports_invalid_values(dtype, values):
+    """Invalid strings are the only non-null failure cases (#2875)."""
+    container = PolarsData(_string_frame(values).lazy(), "c")
+    with pytest.raises(pandera.errors.ParserError) as exc_info:
+        dtype.try_coerce(container)
+    failures = exc_info.value.failure_cases["c"].to_list()
+    assert "not-a-date" in failures or "bad" in failures
+    assert "2025-01-15" not in failures
+    assert "2025-01-15T10:30:00" not in failures
+    assert "10:30:00" not in failures
+
+
+@requires_string_temporal_parser
+def test_schema_coerce_string_temporal_failure_cases():
+    """Schema validation reports the invalid temporal string."""
+    schema = pa.DataFrameSchema(
+        {"c": pa.Column(pl.Date, nullable=True)}, coerce=True
+    )
+    with pytest.raises(pandera.errors.SchemaErrors) as exc_info:
+        schema.validate(_string_frame(["2025-01-15", "not-a-date"]), lazy=True)
+    failure_cases = exc_info.value.failure_cases["failure_case"].to_list()
+    assert "not-a-date" in failure_cases
+    assert "2025-01-15" not in failure_cases
+
+
+def test_coerce_non_string_sources_to_date_still_cast():
+    """Non-String sources keep the existing cast behavior."""
+    already = pe.Date().coerce(
+        pl.LazyFrame({"c": [datetime.date(2025, 1, 15)]})
+    )
+    assert already.collect()["c"].to_list() == [datetime.date(2025, 1, 15)]
+
+    from_datetime = pe.Date().coerce(
+        pl.LazyFrame({"c": [datetime.datetime(2025, 1, 15, 10, 30)]})
+    )
+    assert from_datetime.collect()["c"].to_list() == [
+        datetime.date(2025, 1, 15)
+    ]
+
+    from_int = pe.Date().coerce(pl.LazyFrame({"c": [1, 2]}))
+    assert from_int.collect()["c"].to_list() == [
+        datetime.date(1970, 1, 2),
+        datetime.date(1970, 1, 3),
+    ]
+
+
+@requires_string_temporal_parser
+def test_coerce_all_null_string_to_temporal():
+    """An all-null String column coerces to a temporal dtype."""
+    df = pl.DataFrame({"c": [None, None]}, schema={"c": pl.String})
+    for dtype in (pl.Date, pl.Datetime, pl.Time):
+        schema = pa.DataFrameSchema(
+            {"c": pa.Column(dtype, nullable=True)}, coerce=True
+        )
+        validated = schema.validate(df)
+        assert validated["c"].null_count() == 2
