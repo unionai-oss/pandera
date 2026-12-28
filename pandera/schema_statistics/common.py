@@ -107,9 +107,11 @@ def parse_check_statistics(check_stats: Union[dict[str, Any], None]):
         try:
             # Extract options if present
             if isinstance(stats, dict):
-                options = (
-                    stats.pop("options", {}) if "options" in stats else {}
-                )
+                # Copy so popping "options" does not mutate the caller's
+                # dict; parsing the same statistics twice must give the
+                # same checks both times.
+                stats = dict(stats)
+                options = stats.pop("options", {})
                 if stats:  # If there are remaining stats
                     check_instance = check(**stats)
                 else:  # Handle case where all stats were in options
@@ -184,7 +186,11 @@ def parse_checks(checks) -> Union[list[dict[str, Any]], None]:
             continue
 
         # Get base statistics
-        base_stats = {} if check.statistics is None else check.statistics
+        # Copy so adding "options" below does not mutate the
+        # check's own statistics dict.
+        base_stats = (
+            {} if check.statistics is None else dict(check.statistics)
+        )
 
         # Collect check options
         check_options = {
