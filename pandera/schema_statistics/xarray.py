@@ -223,9 +223,11 @@ def parse_check_statistics(
             continue
         try:
             if isinstance(stats, dict):
-                options = (
-                    stats.pop("options", {}) if "options" in stats else {}
-                )
+                # Copy so popping "options" does not mutate the caller's
+                # dict; parsing the same statistics twice must give the
+                # same checks both times.
+                stats = dict(stats)
+                options = stats.pop("options", {})
                 if stats:
                     check_instance = check_fn(**stats)
                 else:
