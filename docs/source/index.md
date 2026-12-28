@@ -479,6 +479,7 @@ cli_guide
 :maxdepth: 2
 
 financial_reconciliation
+trade_fills
 decision_parsing_tutorial
 ```
 
