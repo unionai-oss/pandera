@@ -216,6 +216,36 @@ def test_parse_check_statistics_restores_tuple_group_keys() -> None:
     assert checks[0].groups == [("x", 1), ("y", 2)]
 
 
+def test_parse_check_statistics_does_not_mutate_input() -> None:
+    """Parsing the same statistics twice must keep check options."""
+    check_stats = {
+        "greater_than_or_equal_to": {
+            "min_value": 1,
+            "options": {"title": "at least one"},
+        }
+    }
+    first = schema_statistics.parse_check_statistics(check_stats)
+    second = schema_statistics.parse_check_statistics(check_stats)
+    assert first is not None and second is not None
+    assert first[0].title == "at least one"
+    assert second[0].title == "at least one"
+    assert check_stats == {
+        "greater_than_or_equal_to": {
+            "min_value": 1,
+            "options": {"title": "at least one"},
+        }
+    }
+
+
+def test_parse_checks_does_not_mutate_check_statistics() -> None:
+    """Serializing a check must not add "options" to its statistics."""
+    check = pa.Check.greater_than_or_equal_to(1, title="at least one")
+    first = schema_statistics.parse_checks([check])
+    second = schema_statistics.parse_checks([check])
+    assert first == second
+    assert check.statistics == {"min_value": 1}
+
+
 def _test_statistics(statistics, expectations):
     if not isinstance(statistics, list):
         statistics = [statistics]
