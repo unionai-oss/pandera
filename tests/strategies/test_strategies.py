@@ -1102,6 +1102,29 @@ def test_datetime_tz_example(dtype, check_arg, data) -> None:
         column_schema(synth_data)
 
 
+@pytest.mark.filterwarnings("error:no explicit representation of timezones")
+@pytest.mark.parametrize(
+    "component", ["column", "dataframe_check", "index", "multiindex"]
+)
+@hypothesis.given(st.data())
+def test_datetime_tz_dataframe_strategy(component, data) -> None:
+    """Timezone-aware values aren't shifted by the UTC offset (Issue #1038)."""
+    start = pd.Timestamp("2024-01-01", tz="America/New_York")
+    dtype = pd.DatetimeTZDtype(tz=start.tz)
+    check = pa.Check.in_range(start, start + pd.Timedelta(hours=1))
+    if component == "column":
+        schema = pa.DataFrameSchema({"time": pa.Column(dtype, check)})
+    elif component == "dataframe_check":
+        schema = pa.DataFrameSchema({"time": pa.Column(dtype)}, checks=check)
+    else:
+        index = pa.Index(dtype, check, name="time")
+        schema = pa.DataFrameSchema(
+            index=index if component == "index" else pa.MultiIndex([index])
+        )
+
+    schema(data.draw(schema.strategy(size=3)))
+
+
 @pytest.mark.parametrize(
     "dtype",
     (pd.Timedelta,),
