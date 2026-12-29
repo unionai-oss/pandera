@@ -9,9 +9,9 @@ from __future__ import annotations
 
 import pytest
 
+from pandera import dtypes
 from pandera.api.synthesis import (
     SemanticType,
-    coerce_semantic,
     get_synthesis_backend,
     register_synthesis_backend,
 )
@@ -19,6 +19,7 @@ from pandera.api.synthesis.registry import (
     _registered_backend_names,
     _reset_registry_for_tests,
 )
+from pandera.api.synthesis.semantic import semantic_from_dtype
 from pandera.config import (
     PanderaConfig,
     config_context,
@@ -73,19 +74,24 @@ class TestRegisterBackend:
 
 class TestSemantic:
     @pytest.mark.parametrize(
-        "value,expected",
+        "pandera_dtype,expected",
         [
-            ("name", SemanticType.NAME),
-            (SemanticType.EMAIL, SemanticType.EMAIL),
+            (dtypes.Name, SemanticType.NAME),
+            (dtypes.Email(), SemanticType.EMAIL),
+            (dtypes.ZipCode(), SemanticType.ZIP_CODE),
+            (dtypes.String(), None),
             (None, None),
         ],
     )
-    def test_coerce(self, value, expected):
-        assert coerce_semantic(value) == expected
+    def test_semantic_from_dtype(self, pandera_dtype, expected):
+        assert semantic_from_dtype(pandera_dtype) == expected
 
-    def test_invalid_string_raises(self):
-        with pytest.raises(ValueError):
-            coerce_semantic("not-a-real-semantic")
+    def test_every_semantic_dtype_has_a_category(self):
+        categories = {
+            semantic_from_dtype(semantic_dtype)
+            for semantic_dtype in dtypes.SEMANTIC_STRING_DTYPES
+        }
+        assert categories == set(SemanticType)
 
     def test_is_str_enum(self):
         # SemanticType values are ordinary strings, so they can round-trip

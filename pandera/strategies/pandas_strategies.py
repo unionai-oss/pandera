@@ -11,6 +11,7 @@ See the :ref:`user guide <data-synthesis-strategies>` for more details.
 """
 
 import inspect
+import itertools
 import operator
 import re
 import warnings
@@ -31,7 +32,7 @@ import numpy as np
 import pandas as pd
 
 from pandera.api.synthesis import get_synthesis_backend
-from pandera.api.synthesis.semantic import SemanticType
+from pandera.api.synthesis.semantic import semantic_from_dtype
 from pandera.dtypes import (
     DataType,
     is_category,
@@ -812,7 +813,6 @@ def compile_field_strategy(
     pandera_dtype: DataType,
     constraints: FieldConstraints,
     *,
-    semantic: SemanticType | None = None,
     synthesis_backend: str | None = None,
     seed: int | None = None,
 ) -> SearchStrategy:
@@ -824,7 +824,7 @@ def compile_field_strategy(
     aggregated constraints into the appropriate kwargs and parent
     strategy.
 
-    Optional ``synthesis_backend`` / ``semantic`` / ``seed`` enable realistic
+    Optional ``synthesis_backend`` / ``seed`` enable realistic
     Mode A base-value enrichment (see ``specs/pluggable-data-synthesis.md``
     §5.5): the opted-in backend supplies a better-informed *base* and the
     merged constraints are still enforced downstream, preserving the schema
@@ -833,7 +833,6 @@ def compile_field_strategy(
     :param pandera_dtype: the field's dtype.
     :param constraints: merged ``FieldConstraints`` produced by
         bucketing every check on the field.
-    :param semantic: optional explicit semantic tag for realistic generation.
     :param synthesis_backend: optional backend name; ``None`` is the default
         pure-hypothesis path.
     :param seed: deterministic seed forwarded to the backend.
@@ -859,7 +858,7 @@ def compile_field_strategy(
             base = backend.field_generator().generate(
                 pandera_dtype,
                 constraints,
-                semantic=semantic,
+                semantic=semantic_from_dtype(pandera_dtype),
                 seed=seed,
             )
         except Exception:
@@ -1442,7 +1441,6 @@ def deterministic_column_sampler(
     pandera_dtype: DataType,
     checks: Sequence | None = None,
     *,
-    semantic: SemanticType | None = None,
     synthesis_backend: str | None = None,
     seed: int | None = None,
 ):
@@ -1462,7 +1460,6 @@ def deterministic_column_sampler(
     return compile_constraints_to_sampler(
         pandera_dtype,
         constraint_acc,
-        semantic=semantic,
         synthesis_backend=synthesis_backend,
         seed=seed,
     )
@@ -1473,7 +1470,6 @@ def field_element_strategy(
     strategy: SearchStrategy | None = None,
     *,
     checks: Sequence | None = None,
-    semantic: SemanticType | None = None,
     synthesis_backend: str | None = None,
     seed: int | None = None,
 ) -> SearchStrategy:
@@ -1497,7 +1493,6 @@ def field_element_strategy(
         a non-``None`` value raises :class:`BaseStrategyOnlyError`.
     :param checks: sequence of :class:`~pandera.api.checks.Check` s to
         constrain the values of the data in the column/index.
-    :param semantic: optional explicit semantic tag for realistic generation.
     :param synthesis_backend: optional backend name; ``None`` is the default
         pure-hypothesis path.
     :param seed: deterministic seed forwarded to the backend.
@@ -1519,7 +1514,6 @@ def field_element_strategy(
             elements = compile_field_strategy(
                 pandera_dtype,
                 constraint_acc,
-                semantic=semantic,
                 synthesis_backend=synthesis_backend,
                 seed=seed,
             )
@@ -1620,7 +1614,6 @@ def series_strategy(
     unique: bool = False,
     name: str | None = None,
     size: int | None = None,
-    semantic: SemanticType | None = None,
     synthesis_backend: str | None = None,
     seed: int | None = None,
 ) -> SearchStrategy:
@@ -1635,7 +1628,6 @@ def series_strategy(
     :param unique: whether or not generated Series contains unique values.
     :param name: name of the Series.
     :param size: number of elements in the Series.
-    :param semantic: optional explicit semantic tag for realistic generation.
     :param synthesis_backend: optional backend name.
     :param seed: deterministic seed.
     :returns: ``hypothesis`` strategy.
@@ -1644,7 +1636,6 @@ def series_strategy(
         pandera_dtype,
         strategy,
         checks=checks,
-        semantic=semantic,
         synthesis_backend=synthesis_backend,
         seed=seed,
     )
@@ -1707,7 +1698,6 @@ def column_strategy(
     checks: Sequence | None = None,
     unique: bool = False,
     name: str | None = None,
-    semantic: SemanticType | None = None,
     synthesis_backend: str | None = None,
     seed: int | None = None,
 ):
@@ -1727,7 +1717,6 @@ def column_strategy(
         pandera_dtype,
         strategy,
         checks=checks,
-        semantic=semantic,
         synthesis_backend=synthesis_backend,
         seed=seed,
     )
@@ -1748,7 +1737,6 @@ def index_strategy(
     unique: bool = False,
     name: str | None = None,
     size: int | None = None,
-    semantic: SemanticType | None = None,
     synthesis_backend: str | None = None,
     seed: int | None = None,
 ):
@@ -1770,7 +1758,6 @@ def index_strategy(
         pandera_dtype,
         strategy,
         checks=checks,
-        semantic=semantic,
         synthesis_backend=synthesis_backend,
         seed=seed,
     )
@@ -1795,10 +1782,102 @@ def index_strategy(
     return strategy
 
 
+#: Max draws per requested value when an index level must be unique.
+_UNIQUE_DRAWS_PER_VALUE = 100
+
+
+def _seeded_values(
+    component,
+    n: int,
+    *,
+    synthesis_backend: str | None,
+    seed: int,
+    unique: bool = False,
+) -> pd.Series:
+    """Draw ``n`` values for one column or index level, deterministically.
+
+    :param component: a ``Column`` or ``Index`` schema component.
+    :param n: number of values to draw.
+    :param synthesis_backend: optional realistic backend name.
+    :param seed: the component's own seed.
+    :param unique: draw distinct values only.
+    :returns: a pandas Series with the component's dtype.
+    """
+    sampler = deterministic_column_sampler(
+        component.dtype,
+        component.checks,
+        synthesis_backend=synthesis_backend,
+        seed=seed,
+    )
+    if unique:
+        values: list = []
+        seen: set = set()
+        for value in itertools.islice(sampler, n * _UNIQUE_DRAWS_PER_VALUE):
+            if value not in seen:
+                seen.add(value)
+                values.append(value)
+                if len(values) == n:
+                    break
+        if len(values) < n:
+            label = (
+                "the index"
+                if component.name is None
+                else f"'{component.name}'"
+            )
+            raise SchemaDefinitionError(
+                f"could not generate {n} unique values for {label}: its "
+                "checks allow too few distinct values."
+            )
+    else:
+        values = [next(sampler) for _ in range(n)]
+    dtype_str = str(component.dtype)
+    series = convert_dtype(
+        pd.Series(values, dtype=to_numpy_dtype(component.dtype)), dtype_str
+    )
+    if dtype_str in {"object", "str"} or dtype_str.startswith("string"):
+        series = series.map(_str_no_surrogates)
+    return series
+
+
+def _seeded_index(
+    index: IndexComponent,
+    n: int,
+    *,
+    synthesis_backend: str | None,
+    seed: int,
+) -> pd.Index:
+    """Build a reproducible ``Index`` or ``MultiIndex`` from its schema.
+
+    Each level gets its own seed, derived from the overall seed and the
+    level's name (or position), so that it never collides with a column's.
+    """
+
+    def _level(level, key: str) -> pd.Series:
+        return _seeded_values(
+            level,
+            n,
+            synthesis_backend=synthesis_backend,
+            seed=(seed + zlib.crc32(f"__index__:{key}".encode())) & 0xFFFFFFFF,
+            unique=bool(level.unique),
+        )
+
+    levels = getattr(index, "indexes", None)
+    if levels is None:
+        return pd.Index(_level(index, str(index.name)), name=index.name)
+    return pd.MultiIndex.from_arrays(
+        [
+            _level(level, str(level.name if level.name is not None else i))
+            for i, level in enumerate(levels)
+        ],
+        names=[level.name for level in levels],
+    )
+
+
 def _seeded_dataframe_strategy(
     *,
     columns: dict,
     checks: Sequence,
+    index: IndexComponent | None,
     size: int | None,
     synthesis_backend: str | None,
     seed: int,
@@ -1806,38 +1885,35 @@ def _seeded_dataframe_strategy(
     """Build a reproducible DataFrame from the deterministic sampler.
 
     Used when ``seed`` is provided so ``strategy(seed=...)`` / ``example(seed=...)``
-    returns byte-identical output across calls. Each column is drawn from
-    :func:`deterministic_column_sampler` with a per-column seed derived from the
-    overall seed, then assembled into a native pandas DataFrame wrapped in a
-    single ``st.just``. Supports ordinary columns (non-regex) and the default
-    RangeIndex; dataframe-level ``checks`` reuse the row strategy when they have
-    constraint adapters.
+    returns byte-identical output across calls. Each column, and each index
+    level, is drawn from :func:`deterministic_column_sampler` with its own
+    seed derived from the overall seed, then assembled into a native pandas
+    DataFrame wrapped in a single ``st.just``. Supports ordinary columns
+    (non-regex) and an ``Index`` or ``MultiIndex``, defaulting to a
+    RangeIndex; dataframe-level ``checks`` reuse the row strategy when they
+    have constraint adapters.
     """
     import hypothesis.strategies as st
 
-    col_dtypes: dict[Union[int, str], Any] = {}
+    n = size if size is not None else 5
     series: dict[str, Any] = {}
     for name, col in columns.items():
-        sampler = deterministic_column_sampler(
-            col.dtype,
-            col.checks,
-            semantic=getattr(col, "semantic", None),
+        series[name] = _seeded_values(
+            col,
+            n,
             synthesis_backend=synthesis_backend,
             seed=(seed + zlib.crc32(name.encode("utf-8"))) & 0xFFFFFFFF,
         )
-        n = size if size is not None else 5
-        values = [next(sampler) for _ in range(n)]
-        np_dtype = to_numpy_dtype(col.dtype)
-        series[name] = pd.Series(values, dtype=np_dtype)
-        col_dtypes[name] = str(col.dtype)
 
     df = pd.DataFrame(series)
-    df = convert_dtypes(df, col_dtypes)
-
-    # String columns to native str (like the composite path).
-    for name, col_dtype in col_dtypes.items():
-        if col_dtype in {"object", "str"} or col_dtype.startswith("string"):
-            df[name] = df[name].map(_str_no_surrogates)
+    if index is not None:
+        pandas_index = _seeded_index(
+            index, n, synthesis_backend=synthesis_backend, seed=seed
+        )
+        if columns:
+            df.index = pandas_index
+        else:
+            df = pd.DataFrame(index=pandas_index)
 
     return st.just(df)
 
@@ -1888,6 +1964,7 @@ def dataframe_strategy(
         return _seeded_dataframe_strategy(
             columns=columns or {},
             checks=checks or [],
+            index=index,
             size=size,
             synthesis_backend=synthesis_backend,
             seed=seed,
@@ -1984,7 +2061,6 @@ def dataframe_strategy(
                 strategy = compile_field_strategy(
                     col.dtype,
                     constraint_acc,
-                    semantic=getattr(col, "semantic", None),
                     synthesis_backend=synthesis_backend,
                     seed=seed,
                 )

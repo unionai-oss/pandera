@@ -28,8 +28,9 @@ class FieldGenerator(Protocol):
     """Generates realistic *base values* for a single field.
 
     Given a pandera dtype, the schema ``FieldConstraints`` (so it can decide
-    feasibility without a trial-and-error loop) and an optional explicit
-    ``semantic``, it produces either a hypothesis ``SearchStrategy`` yielding
+    feasibility without a trial-and-error loop) and the field's ``semantic``
+    category (taken from a semantic dtype such as
+    :class:`pandera.dtypes.Name`, else ``None``), it produces either a hypothesis ``SearchStrategy`` yielding
     realistic values, a concrete value or iterable of values, or ``None`` to
     signal "no opinion — use the default hypothesis path".
     """

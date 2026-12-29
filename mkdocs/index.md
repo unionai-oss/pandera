@@ -42,7 +42,9 @@ settings. With `pandera`, you can:
 1. Define dataframe models with the [class-based API](./dataframe_models.html) with
    pydantic-style syntax and validate dataframes using the typing syntax.
 1. [Synthesize data](./data_synthesis_strategies.html) from schema objects for
-   property-based testing with pandas data structures.
+   property-based testing, with native output for pandas, polars, ibis,
+   datafusion and PySpark, and opt-in
+   [realistic backends](./data_synthesis_strategies.html#synthesis-backends).
 1. [Lazily validate](./lazy_validation.html) dataframes so that all validation
    rules are executed before raising an error.
 1. [Integrate](./integrations.html) with a rich ecosystem of python tools like
@@ -297,7 +299,7 @@ are available for the [supported dataframe libraries](./supported_libraries.html
 | [Preprocessing with Parsers](./parsers.html)                                | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
 | [Derived columns (ParsedField/ParsedColumn)](./parsers.html#derived-columns) | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
 | [Decision parsing & semantic checks](./decisions.html)                      | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
-| [Data synthesis strategies](./data_synthesis_strategies.html)               | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| [Data synthesis strategies](./data_synthesis_strategies.html)               | ✅ | ✅ | ✅ | ✅ | ❌ | ✅ |
 | [Validation decorators](./decorators.html)                                  | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | [Lazy validation](./lazy_validation.html)                                   | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | [Dropping invalid rows](./drop_invalid_rows.html)                           | ✅ | ❌ | ✅ | ❌ | ✅ | ✅ |

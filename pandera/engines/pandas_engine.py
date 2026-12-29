@@ -31,6 +31,7 @@ from pydantic import BaseModel, ValidationError, create_model
 from pandera import _enum_literal, dtypes, errors
 from pandera.dtypes import immutable
 from pandera.engines import PYDANTIC_V2, engine, numpy_engine, utils
+from pandera.engines.semantic import register_semantic_dtypes
 from pandera.engines.type_aliases import (
     PandasDataType,
     PandasExtensionType,
@@ -917,6 +918,16 @@ Engine.register_dtype(
         np.object_,
         np.bytes_,
     ],
+)
+
+# Semantic string types (``pandera.dtypes.Name``, ``ZipCode``, ...) build on
+# the dtype that ``str`` resolves to for the installed pandas version.
+globals().update(
+    register_semantic_dtypes(
+        Engine,
+        STRING if PANDAS_3_0_0_PLUS else NpString,
+        __name__,
+    )
 )
 
 ###############################################################################

@@ -39,6 +39,34 @@ Library-agnostic dtypes
    pandera.dtypes.Decimal
    pandera.dtypes.String
 
+Semantic Dtypes
+---------------
+
+String dtypes that also say what their values represent. They validate like
+``str`` and drive realistic data synthesis, see
+:ref:`semantic-reference`.
+
+.. autosummary::
+   :toctree: generated
+   :template: dtype.rst
+   :nosignatures:
+
+   pandera.dtypes.SemanticString
+   pandera.dtypes.Name
+   pandera.dtypes.FirstName
+   pandera.dtypes.LastName
+   pandera.dtypes.Email
+   pandera.dtypes.PhoneNumber
+   pandera.dtypes.Address
+   pandera.dtypes.City
+   pandera.dtypes.State
+   pandera.dtypes.ZipCode
+   pandera.dtypes.Country
+   pandera.dtypes.Company
+   pandera.dtypes.Job
+   pandera.dtypes.Currency
+   pandera.dtypes.UUID
+
 Pandas Dtypes
 -------------
 

@@ -12,3 +12,4 @@ Errors
    pandera.errors.SchemaErrors
    pandera.errors.SchemaInitError
    pandera.errors.SchemaDefinitionError
+   pandera.errors.SynthesisBackendNotFoundError

@@ -34,6 +34,28 @@
 - [`Decimal`](./generated/pandera.dtypes.Decimal.html)
 - [`String`](./generated/pandera.dtypes.String.html)
 
+## Semantic Dtypes
+
+String dtypes that also say what their values represent. They validate like
+`str` and drive realistic data synthesis, see the
+[semantic dtypes reference](../data_synthesis_strategies.html#semantic-reference).
+
+- [`SemanticString`](./generated/pandera.dtypes.SemanticString.html)
+- [`Name`](./generated/pandera.dtypes.Name.html)
+- [`FirstName`](./generated/pandera.dtypes.FirstName.html)
+- [`LastName`](./generated/pandera.dtypes.LastName.html)
+- [`Email`](./generated/pandera.dtypes.Email.html)
+- [`PhoneNumber`](./generated/pandera.dtypes.PhoneNumber.html)
+- [`Address`](./generated/pandera.dtypes.Address.html)
+- [`City`](./generated/pandera.dtypes.City.html)
+- [`State`](./generated/pandera.dtypes.State.html)
+- [`ZipCode`](./generated/pandera.dtypes.ZipCode.html)
+- [`Country`](./generated/pandera.dtypes.Country.html)
+- [`Company`](./generated/pandera.dtypes.Company.html)
+- [`Job`](./generated/pandera.dtypes.Job.html)
+- [`Currency`](./generated/pandera.dtypes.Currency.html)
+- [`UUID`](./generated/pandera.dtypes.UUID.html)
+
 ## Pandas Dtypes
 
 - [`BOOL`](./generated/pandera.engines.pandas_engine.BOOL.html)

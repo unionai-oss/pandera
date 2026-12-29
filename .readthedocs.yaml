@@ -14,6 +14,10 @@ version: 2
 
 build:
   os: ubuntu-22.04
+  apt_packages:
+    # PySpark needs a JVM to start a SparkSession; the docs execute PySpark
+    # code cells at build time. pyspark >= 4.0 requires Java 17+.
+    - openjdk-17-jre-headless
   tools:
     python: "3.12"
 

@@ -10,7 +10,6 @@ from typing import (
 
 from pandera.api.checks import Check
 from pandera.api.parsers import Parser
-from pandera.api.synthesis.semantic import SemanticType, coerce_semantic
 
 CheckArg = Union[Check, list[Check]]
 ParserArg = Union[Parser, list[Parser]]
@@ -53,7 +52,6 @@ class BaseFieldInfo:
         "default",
         "metadata",
         "on_missing",
-        "semantic",
     )
 
     def __init__(
@@ -74,7 +72,6 @@ class BaseFieldInfo:
         default: Any | None = None,
         metadata: dict | None = None,
         on_missing: str | None = None,
-        semantic: "SemanticType | str | None" = None,
     ) -> None:
         self.checks = to_checklist(checks)
         self.parses = to_parserlist(parses)
@@ -94,7 +91,6 @@ class BaseFieldInfo:
         self.default = default
         self.metadata = metadata
         self.on_missing = on_missing
-        self.semantic = coerce_semantic(semantic)
 
     @property
     def name(self) -> str:
