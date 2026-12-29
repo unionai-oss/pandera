@@ -21,9 +21,13 @@ class Dispatcher:
             self._function_registry[data_type] = fn
 
     def __call__(self, *args, **kwargs):
+        # Walk the MRO so that subclasses of a registered type are supported,
+        # e.g. a geopandas.GeoDataFrame uses the pandas.DataFrame function.
         input_data_type = type(args[0])
-        fn = self._function_registry[input_data_type]
-        return fn(*args, **kwargs)
+        for data_type in input_data_type.__mro__:
+            if data_type in self._function_registry:
+                return self._function_registry[data_type](*args, **kwargs)
+        raise KeyError(input_data_type)
 
     @property
     def co_code(self):
