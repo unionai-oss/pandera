@@ -97,6 +97,27 @@ def test_infer_dataframe_schema(multi_index: bool) -> None:
     )
 
 
+def test_infer_schema_empty_object_columns() -> None:
+    """Inferring from a zero-row frame keeps its object columns.
+
+    ``pd.DataFrame(columns=[...])`` gives every column object dtype,
+    and ``infer_dtype`` reports those as "empty", which used to raise
+    ``TypeError: data type 'empty' not understood``.
+    """
+    df = pd.DataFrame(columns=["a", "b"])
+    schema = infer_schema(df)
+    assert isinstance(schema, pa.DataFrameSchema)
+    assert {name: str(col.dtype) for name, col in schema.columns.items()} == {
+        "a": "object",
+        "b": "object",
+    }
+    assert schema.validate(df).equals(df)
+
+    series_schema = infer_schema(pd.Series([], dtype=object, name="a"))
+    assert isinstance(series_schema, pa.SeriesSchema)
+    assert str(series_schema.dtype) == "object"
+
+
 def test_infer_dataframe_schema_with_index_only() -> None:
     """Infer a schema from a DataFrame that has an index and no columns."""
     df = pd.DataFrame(index=pd.Index([7], name="id"))

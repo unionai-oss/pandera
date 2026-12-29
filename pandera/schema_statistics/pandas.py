@@ -184,7 +184,10 @@ def _get_array_type(x):
     # for object arrays, try to infer dtype
     if data_type is pandas_engine.Engine.dtype("object"):
         inferred_alias = pd.api.types.infer_dtype(x, skipna=False)
-        if inferred_alias != "string":
+        # "empty" is what infer_dtype reports for a zero-row object
+        # array (e.g. pd.DataFrame(columns=[...])); it is not a dtype
+        # the engine can resolve, so keep the declared object dtype.
+        if inferred_alias not in ("string", "empty"):
             data_type = pandas_engine.Engine.dtype(inferred_alias)
     return data_type
 
