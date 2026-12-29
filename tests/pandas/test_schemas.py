@@ -3753,3 +3753,78 @@ def test_schema_column_default_handle_nans(
     df = pd.DataFrame({"column1": [input_value]})
     schema.validate(df, inplace=True)
     assert df.iloc[0]["column1"] == default
+
+
+@pytest.mark.parametrize(
+    "dtype,default,values,expected",
+    [
+        (int, 0, [1.0, np.nan], [1, 0]),
+        (int, 0, ["1", None], [1, 0]),
+        (bool, False, [True, np.nan], [True, False]),
+        (bool, True, [False, None], [False, True]),
+        # these are filled after coercion
+        ("Int64", 0, ["1", None], [1, 0]),
+        (float, 0.5, ["1", None], [1.0, 0.5]),
+    ],
+)
+def test_regex_column_default_with_coerce(dtype, default, values, expected):
+    """Test that missing values of coerced regex columns get the default."""
+    schema = DataFrameSchema(
+        {"x_.*": Column(dtype, default=default, regex=True, coerce=True)}
+    )
+    validated = schema.validate(pd.DataFrame({"x_1": values, "x_2": values}))
+    assert validated["x_1"].tolist() == expected
+    assert validated["x_2"].tolist() == expected
+
+
+@pytest.mark.parametrize(
+    "schema_dtype,dtype,default,values,expected",
+    [
+        ("Int64", int, 0, ["1", None], [1, 0]),
+        ("boolean", bool, False, [1.0, np.nan], [True, False]),
+    ],
+)
+def test_regex_column_default_with_schema_dtype(
+    schema_dtype, dtype, default, values, expected
+):
+    """Test that defaults are filled after coercing to the schema's dtype."""
+    schema = DataFrameSchema(
+        {"x_.*": Column(dtype, default=default, regex=True)},
+        dtype=schema_dtype,
+        coerce=True,
+    )
+    validated = schema.validate(pd.DataFrame({"x_1": values}))
+    assert validated["x_1"].tolist() == expected
+
+
+def test_regex_column_default_leaves_column_without_nulls_alone():
+    """Test that filling the default doesn't round values of a full column."""
+    schema = DataFrameSchema(
+        {"x_.*": Column(int, default=0, regex=True, coerce=True)}
+    )
+    df = pd.DataFrame({"x_1": pd.Series([2**53 + 1, 1.0], dtype="object")})
+    assert schema.validate(df)["x_1"].tolist() == [2**53 + 1, 1]
+
+
+def test_regex_column_default_keeps_default_of_named_column():
+    """Test that a named column's default wins over a regex column's."""
+    schema = DataFrameSchema(
+        {
+            "x_.*": Column(int, default=0, regex=True),
+            "x_1": Column(int, default=9),
+        },
+        coerce=True,
+    )
+    df = pd.DataFrame({"x_1": [1, None], "x_2": [1, None]})
+    validated = schema.validate(df)
+    assert validated.to_dict("list") == {"x_1": [1, 9], "x_2": [1, 0]}
+
+
+def test_regex_column_default_that_does_not_fit_before_coercion():
+    """Test that a default which doesn't fit still gives a coercion error."""
+    schema = DataFrameSchema(
+        {"x_.*": Column(int, default=0, regex=True, coerce=True)}
+    )
+    df = pd.DataFrame({"x_1": pd.Categorical(["1", None])})
+    with pytest.raises(errors.SchemaErrors, match="DATATYPE_COERCION"):
+        schema.validate(df)

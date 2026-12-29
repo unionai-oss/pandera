@@ -7,6 +7,7 @@ import warnings
 from collections.abc import Callable
 from typing import Any, TypeVar
 
+import numpy as np
 import pandas as pd
 from pydantic import BaseModel
 
@@ -873,8 +874,21 @@ class DataFrameSchemaBackend(PandasSchemaBackend):
                     ):
                         _col_schema = copy.deepcopy(col_schema)
                         _col_schema.coerce = True
+                        column = obj[matched_colname]
+                        dtype = getattr(col_schema.dtype, "type", None)
+                        if (
+                            isinstance(dtype, np.dtype)
+                            and dtype.kind in "biu"
+                            and pd.notna(col_schema.default)
+                            and column.isna().to_numpy().any()
+                        ):
+                            # these dtypes can't hold missing values
+                            try:
+                                column = column.fillna(col_schema.default)
+                            except (TypeError, ValueError, OverflowError):
+                                pass
                         obj[matched_colname] = _try_coercion(
-                            _col_schema.coerce_dtype, obj[matched_colname]
+                            _col_schema.coerce_dtype, column
                         )
             elif (
                 (col_schema.coerce or schema.coerce)
