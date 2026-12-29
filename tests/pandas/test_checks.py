@@ -99,6 +99,32 @@ def test_check_groupby() -> None:
             schema.validate(df)
 
 
+@pytest.mark.parametrize("groups", [None, ["a", "b"]])
+def test_grouped_column_ignore_na(groups) -> None:
+    """Drop nulls within the selected groups, keeping even empty groups."""
+    df = pd.DataFrame(
+        {"group": ["a", "a", "b", "c"], "value": [1.0, None, None, 2.0]},
+        index=[10, 20, 30, 40],
+    )
+
+    def positive(values):
+        return all(series.gt(0).all() for series in values.values())
+
+    check = Check(positive, groupby="group", groups=groups)
+    result = check(df, "value")
+    assert result.check_passed
+    assert result.checked_object["a"].index.tolist() == [10]
+    assert result.checked_object["b"].empty
+    assert ("c" in result.checked_object) == (groups is None)
+
+    keep_nulls = Check(
+        positive, groupby="group", groups=groups, ignore_na=False
+    )
+    assert not keep_nulls(df, "value").check_passed
+    df.loc[10, "value"] = -1.0
+    assert not check(df, "value").check_passed
+
+
 def test_check_groupby_scalar_keys() -> None:
     """Regression test for issue #1235: groupby with a single string column
     whose values are non-string scalars (e.g. integers) should not raise
