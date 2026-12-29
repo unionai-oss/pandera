@@ -41,7 +41,7 @@ dependencies:
   - xarray >= 2024.10.0
 
   # narwhals extra
-  - narwhals >= 1.26.0
+  - narwhals >= 1.42.0
 
   # torch extra
   - torch

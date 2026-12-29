@@ -576,6 +576,7 @@ jobs:
   unit-tests-narwhals:
     name: >
       Unit Tests Narwhals: python-${{ matrix.python-version }} ${{ matrix.os }}
+      ${{ matrix.minimum && '(minimum)' || '' }}
     runs-on: ${{ matrix.os }}
     needs: changes
     if: needs.changes.outputs.narwhals == 'true'
@@ -589,6 +590,11 @@ jobs:
       matrix:
         os: [ubuntu-latest]
         python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+        minimum: [false]
+        include:
+          - os: ubuntu-latest
+            python-version: "3.13"
+            minimum: true
     steps:
       - uses: actions/checkout@v4
       - name: Set up Python ${{ matrix.python-version }}
@@ -618,6 +624,8 @@ jobs:
           pip list
           printenv | sort
       - name: Unit Tests - narwhals
+        env:
+          PANDERA_TEST_MIN_NARWHALS: ${{ matrix.minimum }}
         run: nox -v -db uv --non-interactive --session "tests-${{ matrix.python-version }}(extra='narwhals', pandas=None, pydantic=None, polars=None)"
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v4

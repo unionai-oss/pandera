@@ -115,10 +115,10 @@ xarray = [
     "xarray >= 2024.10.0",
     "numpy >= 1.24.4",
 ]
-narwhals = ["narwhals >= 1.26.0"]
+narwhals = ["narwhals >= 1.42.0"]
 pyarrow = [
     "pyarrow >= 13",
-    "narwhals >= 1.26.0",
+    "narwhals >= 1.42.0",
 ]
 datafusion = ["narwhals-datafusion >= 0.1.5"]
 torch = [
@@ -151,7 +151,7 @@ all = [
     "polars >= 1.20.0",
     "xarray >= 2024.10.0",
     "numpy >= 1.24.4",
-    "narwhals >= 1.26.0",
+    "narwhals >= 1.42.0",
     "pyarrow >= 13",
     "narwhals-datafusion >= 0.1.5",
     "torch",
