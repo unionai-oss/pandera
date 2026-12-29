@@ -1027,7 +1027,9 @@ class Category(DataType, dtypes.Category):
         pandera_dtype: dtypes.DataType,
         data_container: PolarsDataContainer | None = None,
     ) -> Union[bool, Iterable[bool]]:
-        if data_container is not None:
+        # Without declared categories there is nothing to match against, so
+        # keep the plain dtype comparison used by the narwhals backend.
+        if data_container is not None and self.categories is not None:
             try:
                 actual_dtype = Engine.dtype(pandera_dtype)
             except TypeError:

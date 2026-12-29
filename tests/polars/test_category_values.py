@@ -104,3 +104,21 @@ def test_category_regex_columns() -> None:
     )
     frame = pl.DataFrame({"kind1": ["a"], "kind2": ["b"]})
     assert schema.validate(frame).equals(frame)
+
+
+@pytest.mark.parametrize("coerce", [False, True])
+@pytest.mark.parametrize("values", [["a", "b"], [], [None]])
+def test_category_without_declared_values_keeps_dtype_check(
+    coerce: bool, values: list
+) -> None:
+    """A Category with no declared values still rejects a String column."""
+    from pandera.api.polars.types import PolarsData
+
+    frame = pl.DataFrame({"kind": pl.Series(values, dtype=pl.String)})
+    assert not Category().check(String(), PolarsData(frame.lazy(), "kind"))
+    schema = pa.DataFrameSchema(
+        {"kind": pa.Column(cast(Any, Category()), nullable=True)},
+        coerce=coerce,
+    )
+    with pytest.raises(pa.errors.SchemaError):
+        schema.validate(frame)
