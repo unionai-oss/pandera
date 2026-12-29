@@ -12,7 +12,10 @@ site_description: >-
   A flexible, expressive data validation framework for scientific Python —
   validate dataframes and arrays with pandas, polars, pyspark, ibis, dask,
   modin, geopandas, xarray and tensordict.
-site_url: https://pandera.readthedocs.io/
+# Read the Docs serves this site under a versioned path (`/en/stable/`,
+# `/en/latest/`, ...), so the canonical address differs per build. Use the
+# canonical URL Read the Docs injects; fall back to the stable URL locally.
+site_url: !ENV [READTHEDOCS_CANONICAL_URL, "https://pandera.readthedocs.io/en/stable/"]
 # Emit plain `.html` URLs (e.g. `dataframe_models.html`) instead of directory
 # URLs so the site keeps the historical readthedocs URL structure.
 use_directory_urls: false
