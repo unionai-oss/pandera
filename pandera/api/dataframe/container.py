@@ -444,15 +444,22 @@ class DataFrameSchema(Generic[TDataObject], BaseSchema):
         return self.__dict__ == other.__dict__
 
     def __hash__(self) -> int:
-        """Hash based on the schema's current ``repr``.
+        """Hash based on the schema name and its columns.
 
-        The hash reflects the schema's state at the time it is computed.
-        ``DataFrameSchema`` is mutable (``strict``, ``coerce``, ``columns``,
-        etc. all have setters), so mutating a schema after using it as a
-        dict key or a ``functools.cache`` argument is unsupported: the
-        schema will no longer be found under its original hash.
+        The columns are hashed as a set, so that equal schemas hash equally
+        regardless of column insertion order. The hash reflects the schema's
+        state at the time it is computed. ``DataFrameSchema`` is mutable
+        (``columns``, ``name``, etc. have setters), so mutating a schema after
+        using it as a dict key or a ``functools.cache`` argument is
+        unsupported: the schema will no longer be found under its original
+        hash.
         """
-        return hash(repr(self))
+        return hash(
+            (
+                self.name,
+                frozenset((k, repr(v)) for k, v in self.columns.items()),
+            )
+        )
 
     if PYDANTIC_V2:
 

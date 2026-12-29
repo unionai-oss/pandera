@@ -176,6 +176,17 @@ def test_dataframe_schema_hashable() -> None:
     assert {schema, copy.copy(schema)} == {schema}
 
 
+def test_dataframe_schema_hash_ignores_column_order() -> None:
+    """Schemas that compare equal must hash equally."""
+    columns = {"a": Column(int), "b": Column(str)}
+    schema = DataFrameSchema(columns, metadata={"x": 1, "y": 2})
+    reordered = DataFrameSchema(
+        dict(reversed(list(columns.items()))), metadata={"y": 2, "x": 1}
+    )
+    assert schema == reordered
+    assert hash(schema) == hash(reordered)
+
+
 def test_dataframe_schema_strict() -> None:
     """
     Checks if strict=True whether a schema error is raised because 'a' is
