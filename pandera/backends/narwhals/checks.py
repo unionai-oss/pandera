@@ -310,6 +310,11 @@ class NarwhalsCheckBackend(BaseCheckBackend):
         """Preprocesses a check object before applying the check function."""
         return check_obj
 
+    def _is_frame_level_builtin(self) -> bool:
+        """Whether the built-in check is registered for ``NarwhalsData``."""
+        registry = getattr(self.check._check_fn, "_function_registry", {})
+        return NarwhalsData in registry
+
     def apply(self, check_obj: NarwhalsData):
         """Apply check function — dispatch on self.check.native flag."""
         frame = check_obj.frame
@@ -373,6 +378,12 @@ class NarwhalsCheckBackend(BaseCheckBackend):
             else:
                 out = self.check_fn(native_frame, key)
             return self._normalize_native_output(out, check_obj)
+
+        elif self._is_frame_level_builtin():
+            # A built-in check that reduces the whole column to one result
+            # (e.g. unique_values_eq) has no row-wise expression, so it gets
+            # the frame and the key and returns a bool.
+            return self.check_fn(check_obj)
 
         else:
             # native=False: expression protocol.

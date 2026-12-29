@@ -231,6 +231,49 @@ def test_builtin_checks(df):
     assert isinstance(schema.validate(df), pd.DataFrame)
 
 
+@pytest.mark.parametrize(
+    "data",
+    [
+        [1, 2],
+        [1, 2, 2],
+        [1.0, 2.0, None],
+    ],
+)
+def test_unique_values_eq_passes(data):
+    schema = pa.DataFrameSchema(
+        {
+            "a": pa.Column(
+                checks=pa.Check.unique_values_eq([1, 2]), nullable=True
+            )
+        }
+    )
+    assert isinstance(schema.validate(pd.DataFrame({"a": data})), pd.DataFrame)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        [1, 1],
+        [1, 2, 3],
+        [None, None],
+    ],
+)
+def test_unique_values_eq_fails(data):
+    schema = pa.DataFrameSchema(
+        {
+            "a": pa.Column(
+                checks=pa.Check.unique_values_eq([1, 2]), nullable=True
+            )
+        }
+    )
+    with pytest.raises(SchemaErrors) as exc_info:
+        schema.validate(pd.DataFrame({"a": data}), lazy=True)
+
+    failure_cases = exc_info.value.failure_cases
+    assert failure_cases["check"].tolist() == ["unique_values_eq([1, 2])"]
+    assert failure_cases["failure_case"].tolist() == [False]
+
+
 # ---------------------------------------------------------------------------
 # ignore_na semantics with NaN-based missing values
 # ---------------------------------------------------------------------------

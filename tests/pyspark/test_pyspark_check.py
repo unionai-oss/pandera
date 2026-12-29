@@ -2051,7 +2051,10 @@ class TestUniqueValuesEqCheck(BaseClass):
         data types would be tested"""
         _xfail_unique_values_eq = pytest.mark.xfail(
             condition=CONFIG.use_narwhals_backend,
-            reason="unique_values_eq not registered for Narwhals backend",
+            reason=(
+                "unique_values_eq does not restrict its input datatypes "
+                "in the Narwhals backend"
+            ),
             strict=True,
         )
         return {
@@ -2090,8 +2093,9 @@ class TestUniqueValuesEqCheck(BaseClass):
                 # (check type validation happens before narwhals dispatch),
                 # so no xfail needed.
                 {"datatype": BooleanType(), "data": self.sample_bolean_data},
-                # ArrayType and MapType: unique_values_eq is not registered in
-                # narwhals backend, so TypeError is not raised; the test xfails.
+                # ArrayType and MapType: the narwhals backend does not restrict
+                # the input datatypes of unique_values_eq, so TypeError is not
+                # raised; the test xfails.
                 {
                     "datatype": ArrayType(StringType()),
                     "data": self.sample_array_data,
@@ -2105,11 +2109,6 @@ class TestUniqueValuesEqCheck(BaseClass):
             ],
         }
 
-    @pytest.mark.xfail(
-        condition=CONFIG.use_narwhals_backend,
-        reason="unique_values_eq not registered for Narwhals backend",
-        strict=True,
-    )
     @validate_scope(scope=ValidationScope.DATA)
     def test_unique_values_eq_check(
         self, spark_session, datatype, data, request

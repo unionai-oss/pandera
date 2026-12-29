@@ -1427,10 +1427,6 @@ class TestUniqueValuesEqCheck(BaseClass):
             ]
         }
 
-    @pytest.mark.xfail(
-        condition=CONFIG.use_narwhals_backend,
-        reason="unique_values_eq check not registered for Narwhals backend (KeyError: narwhals.stable.v1.Expr)",
-    )
     def test_unique_values_eq_check(self, backend, dtype, data):
         self.check_function(
             backend,
@@ -1441,10 +1437,6 @@ class TestUniqueValuesEqCheck(BaseClass):
             data["test_expression"],
         )
 
-    @pytest.mark.xfail(
-        condition=CONFIG.use_narwhals_backend,
-        reason="unique_values_eq check not registered for Narwhals backend (KeyError: narwhals.stable.v1.Expr)",
-    )
     def test_unique_values_eq_check_ignores_nulls(self, backend):
         """Nulls in a nullable column don't count as unique values."""
         schema = backend.DataFrameSchema(
