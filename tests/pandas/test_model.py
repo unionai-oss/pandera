@@ -2395,6 +2395,19 @@ def test_pandas_fields_metadata():
     assert PanderaSchema.get_metadata() == expected
 
 
+def test_config_metadata_in_schema():
+    """Test that to_schema keeps the metadata of the model config."""
+
+    class Schema(pa.DataFrameModel):
+        a: Series[int]
+
+        class Config:
+            metadata = {"category": "product-details"}
+
+    assert Schema.to_schema().metadata == {"category": "product-details"}
+    assert Schema.to_schema().get_metadata() == Schema.get_metadata()
+
+
 def test_field_type_metadata_propagation():
     """``FieldType[T, pa.Field(...)]`` should propagate field metadata
     (description, title, unique, checks, etc.) to
