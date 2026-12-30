@@ -113,10 +113,14 @@ def test_numpy_pandas_coerce_failure_cases_exceptions(
 @pytest.mark.parametrize(
     "data_type",
     [
-        pandas_engine.DateTime(),
-        pandas_engine.DateTime(tz="UTC"),
-        pandas_engine.DateTime(to_datetime_kwargs={"dayfirst": True}),
-        pandas_engine.DateTime(to_datetime_kwargs={"format": "%Y-%m-%d"}),
+        pandas_engine.DateTime(),  # type: ignore[call-arg]
+        pandas_engine.DateTime(tz="UTC"),  # type: ignore[call-arg]
+        pandas_engine.DateTime(  # type: ignore[call-arg]
+            to_datetime_kwargs={"dayfirst": True}
+        ),
+        pandas_engine.DateTime(  # type: ignore[call-arg]
+            to_datetime_kwargs={"format": "%Y-%m-%d"}
+        ),
         pandas_engine.Date(),
     ],
     ids=repr,
