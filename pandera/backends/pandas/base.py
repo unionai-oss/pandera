@@ -199,11 +199,14 @@ class PandasSchemaBackend(BaseSchemaBackend):
         """Whether any collected error has no failure cases.
 
         This happens when a column can't be coerced as a whole but each of
-        its values can on its own. No row is named as failing, so there is
-        nothing for ``drop_invalid_rows`` to drop.
+        its values can on its own, or when a check returns a single boolean.
+        No row is named as failing, so there is nothing for
+        ``drop_invalid_rows`` to drop.
         """
         return any(
-            err.failure_cases is None for err in error_handler.schema_errors
+            err.failure_cases is None
+            or pd.api.types.is_bool(err.failure_cases)
+            for err in error_handler.schema_errors
         )
 
     def drop_invalid_rows(self, check_obj, error_handler: ErrorHandler):
