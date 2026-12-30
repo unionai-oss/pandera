@@ -28,9 +28,31 @@ export PANDERA_VALIDATION_DEPTH=DATA_ONLY  # SCHEMA_AND_DATA, SCHEMA_ONLY, DATA_
 Runtime data validation incurs a performance overhead. To mitigate this in the
 appropriate contexts, you have the option to disable validation globally.
 
-This can be achieved by setting the environment variable
-`PANDERA_VALIDATION_ENABLED=False`. When validation is disabled, any
-`validate` call not actually run any validation checks.
+Set `PANDERA_VALIDATION_ENABLED=False` to disable validation globally.
+For pandas, `DataFrameSchema.validate()` then returns the input unchanged,
+skipping both dataframe and column parsers. This also applies inside
+`config_context(validation_enabled=False)`.
+
+If your pipeline relies on parsers, keep validation enabled and use
+`ValidationDepth.SCHEMA_ONLY` to skip data checks. Schema checks such as
+column dtype validation still run.
+
+```python
+import pandas as pd
+import pandera.pandas as pa
+from pandera.config import ValidationDepth, config_context
+
+schema = pa.DataFrameSchema(
+    {"amount": pa.Column(float, pa.Check.gt(0), parsers=pa.Parser(lambda s: s / 100))}
+)
+data = pd.DataFrame({"amount": [-250.0]})
+
+with config_context(validation_enabled=False):
+    assert schema.validate(data)["amount"].item() == -250.0
+
+with config_context(validation_enabled=True, validation_depth=ValidationDepth.SCHEMA_ONLY):
+    assert schema.validate(data)["amount"].item() == -2.5
+```
 
 ## Narwhals-powered backend
 
