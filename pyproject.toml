@@ -41,6 +41,9 @@ dependencies = [
 [project.scripts]
 pandera = "pandera.cli:main"
 
+[project.entry-points."pandera.synthesis_backends"]
+faker = "pandera.strategies.faker_strategies:faker_backend"
+
 [project.urls]
 Documentation = "https://pandera.readthedocs.io"
 "Issue Tracker" = "https://github.com/pandera-dev/pandera/issues"
@@ -59,6 +62,9 @@ pandas = [
 strategies = [
     "hypothesis >= 6.92.7",
 ]
+strategy-faker = [
+    "faker >= 25",
+]
 hypotheses = [
     "scipy",
 ]
@@ -67,6 +73,8 @@ io = [
 ]
 frictionless = [
     "frictionless <= 4.40.8",
+    # petl 1.8.2 dropped petl.compat.next, which frictionless 4.x imports.
+    "petl < 1.8.2",
 ]
 mypy = [
     "pandas-stubs",
@@ -123,9 +131,12 @@ all = [
     "hypothesis >= 6.92.7",
     "scipy",
     "scipy-stubs; python_version>='3.10'",
+    "faker >= 25",
     "pyyaml >= 5.1",
     "black",
     "frictionless <= 4.40.8",
+    # petl 1.8.2 dropped petl.compat.next, which frictionless 4.x imports.
+    "petl < 1.8.2",
     "pyspark[connect] >= 3.2.0",
     "modin",
     "ray",
@@ -146,12 +157,23 @@ all = [
     "torch",
     "tensordict",
 ]
+docs-mkdocs = [
+    "mkdocs-material",
+    "mkdocstrings[python]",
+    "mkdocs-gen-files",
+    "mkdocs-redirects",
+    "pymdown-extensions",
+    "mdx-truly-sane-lists",
+    "duckdb",
+]
 
 [dependency-groups]
 dev = [
     "black",
     "cf_xarray",
     "frictionless <= 4.40.8",
+    # petl 1.8.2 dropped petl.compat.next, which frictionless 4.x imports.
+    "petl < 1.8.2",
     "duckdb",
     "hypothesis >= 6.92.7",
     "ipdb",
@@ -205,8 +227,11 @@ docs = [
     "xdoctest",
 ]
 
+[project.entry-points."mkdocs.plugins"]
+exec-codes = "pandera._docs.mkdocs_exec:ExecCodePlugin"
+
 [tool.setuptools]
-packages = ["pandera"]
+packages = ["pandera", "pandera._docs"]
 package-data = {"pandera" = ["py.typed"]}
 
 [tool.pyright]

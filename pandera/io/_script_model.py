@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import keyword
-import re
 import warnings
 from typing import Any, Literal
 
@@ -126,18 +125,25 @@ def _field_kwarg_for_check(check: Check) -> tuple[str, str] | None:
         return fname, _str_length_field_value(st)
     if check.name == "between":
         return fname, repr(st)
-    if check.name in ("isin", "notin"):
+    if check.name == "isin":
         vals = st.get("allowed_values")
         if vals is None:
             vals = st.get("values")
         return fname, repr(vals)
-    if check.name in (
-        "str_contains",
-        "str_endswith",
-        "str_matches",
-        "str_startswith",
-    ):
+    if check.name == "notin":
+        vals = st.get("forbidden_values")
+        if vals is None:
+            vals = st.get("allowed_values")
+        if vals is None:
+            vals = st.get("values")
+        return fname, repr(vals)
+    if check.name in ("str_contains", "str_matches"):
         return fname, repr(st.get("pattern"))
+    if check.name in ("str_endswith", "str_startswith"):
+        val = st.get("string")
+        if val is None:
+            val = st.get("pattern")
+        return fname, repr(val)
     if check.name in ("equal_to", "not_equal_to"):
         return fname, repr(st.get("value"))
     if check.name in ("greater_than", "greater_than_or_equal_to"):
@@ -203,16 +209,27 @@ def _attribute_name_and_alias(col_name: Any) -> tuple[str, str | None]:
     """Class-attribute name for a column label, plus an ``alias`` if needed.
 
     Column labels are arbitrary (spaces, punctuation, non-strings), while
-    model attributes must be Python identifiers. When they differ, the
-    original label is preserved through ``Field(alias=...)``.
+    model attributes must be valid Python identifiers accepted as fields by
+    :class:`DataFrameModel` (not starting with ``_`` and not ``Config``).
+    When they differ, the original label is preserved through
+    ``Field(alias=...)``.
     """
     label = str(col_name)
-    if label.isidentifier() and not keyword.iskeyword(label):
+    if (
+        label.isidentifier()
+        and not keyword.iskeyword(label)
+        and not label.startswith("_")
+        and label != "Config"
+    ):
         return label, None
-    sanitized = re.sub(r"\W", "_", label)
-    if not sanitized or sanitized[0].isdigit():
-        sanitized = f"_{sanitized}"
-    if keyword.iskeyword(sanitized):
+    sanitized = "".join(ch if f"_{ch}".isidentifier() else "_" for ch in label)
+    if not sanitized:
+        sanitized = "col"
+    elif sanitized.startswith("_"):
+        sanitized = f"col{sanitized}"
+    elif not sanitized.isidentifier():
+        sanitized = f"col_{sanitized}"
+    if keyword.iskeyword(sanitized) or sanitized == "Config":
         sanitized = f"{sanitized}_"
     return sanitized, label
 

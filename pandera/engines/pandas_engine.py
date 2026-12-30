@@ -31,6 +31,7 @@ from pydantic import BaseModel, ValidationError, create_model
 from pandera import _enum_literal, dtypes, errors
 from pandera.dtypes import immutable
 from pandera.engines import PYDANTIC_V2, engine, numpy_engine, utils
+from pandera.engines.semantic import register_semantic_dtypes
 from pandera.engines.type_aliases import (
     PandasDataType,
     PandasExtensionType,
@@ -276,6 +277,12 @@ class Engine(
                 # let pandas transform any acceptable value
                 # into a numpy or pandas dtype.
                 np_or_pd_dtype = pd.api.types.pandas_dtype(data_type)
+                if is_pyarrow_dtype(np_or_pd_dtype):
+                    # A string alias such as "timestamp[us][pyarrow]" parses
+                    # to a pd.ArrowDtype. Resolve it like the dtype object:
+                    # registered equivalents first, then the pyarrow type for
+                    # parametrized dtypes such as timestamps and durations.
+                    return cls.dtype(np_or_pd_dtype)
                 if isinstance(np_or_pd_dtype, np.dtype):
                     # cast alias to platform-agnostic dtype
                     # e.g.: np.intc -> np.int32
@@ -911,6 +918,16 @@ Engine.register_dtype(
         np.object_,
         np.bytes_,
     ],
+)
+
+# Semantic string types (``pandera.dtypes.Name``, ``ZipCode``, ...) build on
+# the dtype that ``str`` resolves to for the installed pandas version.
+globals().update(
+    register_semantic_dtypes(
+        Engine,
+        STRING if PANDAS_3_0_0_PLUS else NpString,
+        __name__,
+    )
 )
 
 ###############################################################################

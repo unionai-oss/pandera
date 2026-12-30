@@ -231,9 +231,10 @@ def _get_array_check_statistics(
             "less_than_or_equal_to": x.max(),
         }
     elif dtypes.is_numeric(data_type) and not dtypes.is_bool(data_type):
+        cast_bound = int if dtypes.is_int(data_type) else float
         check_stats = {
-            "greater_than_or_equal_to": float(x.min()),
-            "less_than_or_equal_to": float(x.max()),
+            "greater_than_or_equal_to": cast_bound(x.min()),
+            "less_than_or_equal_to": cast_bound(x.max()),
         }
     elif dtypes.is_category(data_type):
         try:

@@ -593,7 +593,10 @@ class A:  # not a DataFrameModel!
 class C(pa.DataFrameModel, A):
     c: Series[int]
 
-C.to_schema()  # raises KeyError: 'a'
+try:
+    C.to_schema()
+except KeyError as exc:
+    print(f"KeyError: {exc}")
 ```
 
 (schema-model-config)=

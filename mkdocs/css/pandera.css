@@ -1,0 +1,335 @@
+/* Pandera branding overrides for the Material for MkDocs theme.
+ *
+ * Material ships a built-in green palette; these tweaks bring the primary
+ * accent in line with pandera's brand green (#78ac1b) and clean up a few
+ * rendering details so the site feels cohesive across light/dark mode.
+ */
+
+:root {
+  --md-primary-fg-color: #78ac1b;
+  --md-primary-fg-color--light: #9ccc3f;
+  --md-primary-fg-color--dark: #5a8510;
+  /* Slightly warm selection color to match the old announcement bar. */
+  --md-accent-fg-color: #78ac1b;
+  --md-accent-fg-color--transparent: rgba(120, 172, 27, 0.18);
+}
+
+[data-md-color-scheme="slate"] {
+  --md-primary-fg-color: #8fc63d;
+  --md-primary-fg-color--light: #a8d968;
+  --md-primary-fg-color--dark: #78ac1b;
+}
+
+/* Inline code should read clearly against both palettes. */
+[data-md-color-scheme="slate"] code {
+  color: #cdd9b8;
+}
+
+/* Slightly rounded tables so they don't look cramped. */
+.md-typeset table:not([class]) th {
+  font-weight: 600;
+}
+
+/* Top navigation. Light mode: a near-white bar (#F8F9FB) that blends with the
+   page background; the plain Pandera logo (green icon) reads clearly on it.
+   Dark mode: dark gray with light text. */
+[data-md-color-scheme="default"] .md-header,
+[data-md-color-scheme="default"] .md-tabs {
+  background-color: #f8f9fb;
+}
+[data-md-color-scheme="default"] .md-header__title,
+[data-md-color-scheme="default"] .md-header__topic,
+[data-md-color-scheme="default"] .md-tabs .md-tabs__link,
+[data-md-color-scheme="default"] .md-header .md-header__button {
+  color: #3b3b3b;
+}
+[data-md-color-scheme="default"] .md-tabs .md-tabs__link--active,
+[data-md-color-scheme="default"] .md-tabs .md-tabs__item--active .md-tabs__link,
+[data-md-color-scheme="default"] .md-tabs .md-tabs__link:hover {
+  color: #5a8510;
+  opacity: 1;
+}
+[data-md-color-scheme="default"] .md-search__form {
+  background-color: #eff1f5;
+}
+[data-md-color-scheme="default"] .md-search__input,
+[data-md-color-scheme="default"] .md-search__icon,
+[data-md-color-scheme="default"] .md-header .md-search__input::placeholder {
+  color: #3b3b3b;
+}
+[data-md-color-scheme="default"] .md-search__input::placeholder {
+  color: #8a8f98;
+}
+
+[data-md-color-scheme="slate"] .md-header,
+[data-md-color-scheme="slate"] .md-tabs {
+  background-color: #30343a;
+}
+[data-md-color-scheme="slate"] .md-header__title,
+[data-md-color-scheme="slate"] .md-header__topic,
+[data-md-color-scheme="slate"] .md-tabs .md-tabs__link,
+[data-md-color-scheme="slate"] .md-header .md-header__button,
+[data-md-color-scheme="slate"] .md-header .md-search__input::placeholder {
+  color: rgba(255, 255, 255, 0.92);
+}
+[data-md-color-scheme="slate"] .md-tabs .md-tabs__link--active,
+[data-md-color-scheme="slate"] .md-tabs .md-tabs__item--active .md-tabs__link {
+  color: #ffffff;
+  opacity: 1;
+}
+
+/* Announcement banner (fed by the `announce` block in overrides/main.html).
+   Pandera brand green with white text/links. */
+.md-banner {
+  background-color: #78ac1b;
+  color: #ffffff;
+  box-shadow: none;
+}
+.md-banner__inner {
+  color: #ffffff;
+}
+.md-banner a {
+  color: #ffffff;
+  font-weight: 650;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.md-banner a:hover {
+  color: #eaffe0;
+}
+.md-banner__button {
+  color: #ffffff;
+}
+
+/* Homepage/hero badges: render as a wrapping flex row of evenly-spaced,
+   vertically-centered chips instead of ragged inline text. */
+.md-typeset p:has(> a > img[src*="img.shields.io"]) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 8px;
+  row-gap: 6px;
+}
+.md-typeset p img[src*="img.shields.io"],
+.md-typeset p img[src*="readthedocs"],
+.md-typeset p:has(> a > img[src*="img.shields.io"]) img {
+  max-height: 24px;
+  vertical-align: middle;
+  margin: 0;
+}
+
+/* --- executable code cells --- */
+/* Outputs are plain <pre> blocks injected after the code fence. */
+.doc-exec-stdout,
+.doc-exec-result,
+.doc-exec-error {
+  margin: 0.4em 0 0.8em 0.5em;
+  padding: 0.4em 0.6em;
+  border-left: 3px solid var(--md-primary-fg-color--light);
+  border-radius: 0 2px 2px 0;
+  background: var(--md-code-bg-color);
+  font-family: var(--md-code-font-family);
+  font-size: 0.8em;
+  line-height: 1.4;
+  overflow-x: auto;
+}
+.doc-exec-error {
+  border-left-color: #e86868;
+  color: var(--md-default-fg-color--light);
+}
+.doc-exec-error b {
+  color: #d81b60;
+}
+
+/* --- API reference (mkdocstrings) --- */
+/* Signatures render inside the object's h3/h4 heading and would otherwise
+   inherit the heading size; pin them close to body inline-code size. */
+.md-typeset .doc-heading code,
+.md-typeset .doc-signature code {
+  font-size: 0.72rem;
+  line-height: 1.6;
+}
+
+/* --- runnable code cells (Pyodide; see js/pyodide_runner.js) --- */
+.md-typeset .pr-runtime {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0.7rem;
+  margin: 1em 0 1.5em;
+  padding: 0.6rem 0.8rem;
+  border: 1px solid var(--md-default-fg-color--lightest);
+  border-radius: 0.3rem;
+  background: var(--md-code-bg-color);
+  font-size: 0.7rem;
+  line-height: 1.5;
+}
+.md-typeset .pr-runtime-text {
+  flex: 1 1 18rem;
+  color: var(--md-default-fg-color--light);
+}
+.md-typeset .pr-runtime-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+.md-typeset .pr-dot {
+  width: 0.55rem;
+  height: 0.55rem;
+  border-radius: 50%;
+  background: var(--md-default-fg-color--lighter);
+  flex: none;
+}
+.md-typeset .pr-runtime[data-state="starting"] .pr-dot {
+  background: #f0b429;
+  animation: pr-pulse 1s ease-in-out infinite alternate;
+}
+.md-typeset .pr-runtime[data-state="ready"] .pr-dot {
+  background: var(--md-primary-fg-color);
+}
+.md-typeset .pr-runtime[data-state="error"] .pr-dot {
+  background: #e05252;
+}
+@keyframes pr-pulse {
+  from { opacity: 0.35; }
+  to { opacity: 1; }
+}
+
+.md-typeset .pr-cell {
+  margin: 1em 0;
+}
+.md-typeset .pr-cell > .highlight,
+.md-typeset .pr-cell > .CodeMirror {
+  margin-bottom: 0;
+}
+.md-typeset .pr-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+  margin-top: 0.3rem;
+}
+.md-typeset .pr-btn {
+  padding: 0.15rem 0.6rem;
+  border: 1px solid var(--md-default-fg-color--lighter);
+  border-radius: 0.2rem;
+  background: transparent;
+  color: var(--md-default-fg-color--light);
+  font: inherit;
+  font-size: 0.65rem;
+  line-height: 1.6;
+  cursor: pointer;
+}
+.md-typeset .pr-btn:hover:not(:disabled) {
+  border-color: var(--md-primary-fg-color);
+  color: var(--md-primary-fg-color);
+}
+.md-typeset .pr-btn:disabled {
+  opacity: 0.5;
+  cursor: progress;
+}
+.md-typeset .pr-btn-primary {
+  border-color: var(--md-primary-fg-color);
+  background: var(--md-primary-fg-color);
+  color: var(--md-primary-bg-color);
+}
+.md-typeset .pr-btn-primary:hover:not(:disabled) {
+  background: var(--md-primary-fg-color--dark);
+  color: var(--md-primary-bg-color);
+}
+.md-typeset .pr-btn[hidden] {
+  display: none;
+}
+.md-typeset .pr-status {
+  margin-left: 0.3rem;
+  font-size: 0.65rem;
+  color: var(--md-default-fg-color--light);
+}
+.md-typeset .pr-status[data-kind="ok"] {
+  color: var(--md-primary-fg-color);
+}
+.md-typeset .pr-status[data-kind="error"] {
+  color: #d84a4a;
+}
+
+/* Live output: same look as the build-time .doc-exec-* blocks. */
+.md-typeset .pr-output pre,
+.md-typeset .pr-output .pr-html {
+  margin: 0.4em 0 0.4em 0.5em;
+  padding: 0.4em 0.6em;
+  border-left: 3px solid var(--md-primary-fg-color--light);
+  border-radius: 0 2px 2px 0;
+  background: var(--md-code-bg-color);
+  font-family: var(--md-code-font-family);
+  font-size: 0.8em;
+  line-height: 1.4;
+  overflow-x: auto;
+  white-space: pre;
+}
+.md-typeset .pr-output .pr-stream-stderr {
+  border-left-color: #f0b429;
+}
+.md-typeset .pr-output .pr-error {
+  border-left-color: #e86868;
+  color: var(--md-default-fg-color--light);
+}
+.md-typeset .pr-output .pr-html {
+  white-space: normal;
+}
+.md-typeset .pr-output .pr-html table.dataframe {
+  display: table;
+  margin: 0;
+  border: none;
+  border-collapse: collapse;
+  font-size: 1em;
+}
+.md-typeset .pr-output .pr-html table.dataframe th,
+.md-typeset .pr-output .pr-html table.dataframe td {
+  padding: 0.2em 0.8em;
+  border: none;
+  border-bottom: 1px solid var(--md-default-fg-color--lightest);
+  text-align: right;
+  vertical-align: top;
+}
+.md-typeset .pr-output .pr-html table.dataframe thead th {
+  font-weight: 600;
+}
+
+/* CodeMirror editor themed with Material's code colors (light + dark). */
+.md-typeset .pr-cell .CodeMirror {
+  height: auto;
+  /* Same padding as Material's `pre > code`, so text doesn't shift on Edit. */
+  padding: 0.7720588235em 1.1764705882em;
+  border-radius: 0.1rem;
+  background: var(--md-code-bg-color);
+  color: var(--md-code-fg-color);
+  font-family: var(--md-code-font-family);
+  font-size: 0.85em;
+  line-height: 1.4;
+  outline: 1px solid var(--md-primary-fg-color--light);
+}
+.md-typeset .pr-cell .CodeMirror-lines,
+.md-typeset .pr-cell .CodeMirror pre.CodeMirror-line,
+.md-typeset .pr-cell .CodeMirror pre.CodeMirror-line-like {
+  padding: 0;
+}
+.md-typeset .pr-cell .CodeMirror-cursor {
+  border-left-color: var(--md-code-fg-color);
+}
+.md-typeset .pr-cell .CodeMirror-selected,
+.md-typeset .pr-cell .CodeMirror-focused .CodeMirror-selected {
+  background: var(--md-accent-fg-color--transparent);
+}
+.md-typeset .pr-cell .cm-keyword { color: var(--md-code-hl-keyword-color); }
+.md-typeset .pr-cell .cm-string,
+.md-typeset .pr-cell .cm-string-2 { color: var(--md-code-hl-string-color); }
+.md-typeset .pr-cell .cm-number { color: var(--md-code-hl-number-color); }
+.md-typeset .pr-cell .cm-comment { color: var(--md-code-hl-comment-color); }
+.md-typeset .pr-cell .cm-def { color: var(--md-code-hl-function-color); }
+.md-typeset .pr-cell .cm-builtin { color: var(--md-code-hl-constant-color); }
+.md-typeset .pr-cell .cm-meta { color: var(--md-code-hl-special-color); }
+.md-typeset .pr-cell .cm-operator,
+.md-typeset .pr-cell .cm-punctuation { color: var(--md-code-hl-operator-color); }
+.md-typeset .pr-cell .cm-variable,
+.md-typeset .pr-cell .cm-variable-2,
+.md-typeset .pr-cell .cm-property { color: var(--md-code-hl-name-color); }
