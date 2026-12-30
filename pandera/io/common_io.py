@@ -116,6 +116,10 @@ _POLARS_TYPE_NAME_RE = re.compile(r"\b([A-Z]\w*)\b")
 #: type names (e.g. ``Datetime(time_unit='us', time_zone=None)``).
 _PYTHON_LITERALS = frozenset({"None", "True", "False"})
 
+#: Matches a quoted string inside a polars dtype repr, so a value that happens
+#: to start with a capital letter (``time_zone='UTC'``) is left alone.
+_QUOTED_LITERAL_RE = re.compile(r"'[^']*'|\"[^\"]*\"")
+
 
 def _polars_dtype_expr(dtype) -> str:
     """Source expression reconstructing a polars dtype (e.g. ``pl.Int64``)."""
@@ -129,7 +133,21 @@ def _polars_dtype_expr(dtype) -> str:
         word = match.group(1)
         return word if word in _PYTHON_LITERALS else f"pl.{word}"
 
-    return _POLARS_TYPE_NAME_RE.sub(_qualify, repr(native))
+    def _qualify_unquoted(text: str) -> str:
+        return _POLARS_TYPE_NAME_RE.sub(_qualify, text)
+
+    # Only type names outside string literals get the module alias: the value
+    # of ``time_zone`` is a zone name, not a polars type, so qualifying it
+    # produced a dtype that no longer matched the data it came from.
+    dtype_repr = repr(native)
+    parts: list[str] = []
+    position = 0
+    for literal in _QUOTED_LITERAL_RE.finditer(dtype_repr):
+        parts.append(_qualify_unquoted(dtype_repr[position : literal.start()]))
+        parts.append(literal.group(0))
+        position = literal.end()
+    parts.append(_qualify_unquoted(dtype_repr[position:]))
+    return "".join(parts)
 
 
 def _ibis_dtype_expr(dtype) -> str:
