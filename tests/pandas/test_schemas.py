@@ -3360,6 +3360,20 @@ def test_drop_invalid_rows_with_custom_parser_dataframe_schema():
     pd.testing.assert_frame_equal(result, expected)
 
 
+def test_drop_invalid_rows_ignores_parsed_values_of_earlier_validation():
+    """Values parsed by one schema must not end up in another schema's data."""
+    parsing_column = Column(int, name="a", parsers=Parser(lambda s: s * 10))
+    parsing_column.validate(pd.DataFrame({"a": [1, 2, 3]}))
+
+    df = pd.DataFrame({"a": [5, -1, 7]})
+    column = Column(int, Check.gt(0), name="a", drop_invalid_rows=True)
+    assert column.validate(df, lazy=True)["a"].tolist() == [5, 7]
+
+    parsing_column.validate(pd.DataFrame({"a": [1, 2, 3]}))
+    series_schema = SeriesSchema(int, Check.gt(0), drop_invalid_rows=True)
+    assert series_schema.validate(df["a"], lazy=True).tolist() == [5, 7]
+
+
 def test_drop_invalid_rows_parser_all_values_valid():
     """Parser + isin, all values valid (with capitals).
 
