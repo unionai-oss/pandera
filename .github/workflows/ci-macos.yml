@@ -1,0 +1,222 @@
+# Slim macOS test coverage for main, release branches, and nightly runs.
+#
+# PRs run a single consolidated macOS smoke job in `ci-tests.yml` so they do
+# not starve GitHub's 5-runner macOS concurrency cap. This workflow runs 5
+# focused macOS jobs covering the full set of Pandera extras (including
+# PySpark and lower/upper Python + pandas + pydantic bounds) on merges to
+# main/release/*, on a daily off-peak schedule, and on manual dispatch.
+name: CI Tests (macOS)
+
+on:
+  push:
+    branches:
+      - main
+      - "release/*"
+    paths-ignore:
+      - "docs/**"
+      - "*.md"
+      - ".readthedocs.yml"
+  schedule:
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CI: "true"
+  PYTHONUTF8: 1
+
+concurrency:
+  group: '${{ github.workflow }} @ ${{ github.ref }}'
+  cancel-in-progress: true
+
+jobs:
+  macos-core:
+    name: >
+      macOS Core: python-${{ matrix.python-version }} (pandas-${{ matrix.pandas-version }}, pydantic-${{ matrix.pydantic-version }})
+    runs-on: macos-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - python-version: "3.11"
+            pandas-version: "2.3.3"
+            pydantic-version: "1.10.11"
+          - python-version: "3.14"
+            pandas-version: "3.0.0"
+            pydantic-version: "2.12.3"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/uv
+          key: ${{ runner.os }}-uv-${{ matrix.python-version }}-${{ hashFiles('pyproject.toml', 'requirements.txt', 'noxfile.py') }}
+          restore-keys: |
+            ${{ runner.os }}-uv-${{ matrix.python-version }}-
+            ${{ runner.os }}-uv-
+      - name: Install dev deps
+        run: |
+          for attempt in 1 2 3; do
+            pip install 'uv<0.7.0' nox && break
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            sleep 10
+          done
+      - name: Run base and pandas tests
+        env:
+          PYTHON_VERSION: ${{ matrix.python-version }}
+          PANDAS_VERSION: ${{ matrix.pandas-version }}
+          PYDANTIC_VERSION: ${{ matrix.pydantic-version }}
+          RUN_BASE: "true"
+          RUN_PANDAS: "true"
+        run: bash scripts/ci/run_macos_smoke.sh
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@v4
+        with:
+          fail_ci_if_error: false
+          flags: unit-tests-macos-core-py${{ matrix.python-version }}-pandas${{ matrix.pandas-version }}-pydantic${{ matrix.pydantic-version }}
+        env:
+          CODECOV_TOKEN: ${{ secrets.PANDERA_CODECOV_TOKEN }}
+
+  macos-supplemental-extras:
+    name: macOS Supplemental Extras (python-3.11, pandas-3.0.0)
+    runs-on: macos-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/uv
+          key: ${{ runner.os }}-uv-3.11-${{ hashFiles('pyproject.toml', 'requirements.txt', 'noxfile.py') }}
+          restore-keys: |
+            ${{ runner.os }}-uv-3.11-
+            ${{ runner.os }}-uv-
+      - name: Install dev deps
+        run: |
+          for attempt in 1 2 3; do
+            pip install 'uv<0.7.0' nox && break
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            sleep 10
+          done
+      - name: Run supplemental extras tests
+        env:
+          PYTHON_VERSION: "3.11"
+          PANDAS_VERSION: "3.0.0"
+          PYDANTIC_VERSION: "2.12.3"
+          SUPPLEMENTAL_EXTRAS: '["hypotheses","io","mypy","strategies","fastapi","geopandas"]'
+        run: bash scripts/ci/run_macos_smoke.sh
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@v4
+        with:
+          fail_ci_if_error: false
+          flags: unit-tests-macos-supplemental-py3.11
+        env:
+          CODECOV_TOKEN: ${{ secrets.PANDERA_CODECOV_TOKEN }}
+
+  macos-dataframe-extras:
+    name: macOS DataFrame Extras (python-3.11, pandas-2.3.3)
+    runs-on: macos-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/uv
+          key: ${{ runner.os }}-uv-3.11-${{ hashFiles('pyproject.toml', 'requirements.txt', 'noxfile.py') }}
+          restore-keys: |
+            ${{ runner.os }}-uv-3.11-
+            ${{ runner.os }}-uv-
+      - name: Install dev deps
+        run: |
+          for attempt in 1 2 3; do
+            pip install 'uv<0.7.0' nox && break
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            sleep 10
+          done
+      - name: Run dataframe extras tests (non-PySpark)
+        env:
+          PYTHON_VERSION: "3.11"
+          DATAFRAME_PANDAS: "2.3.3"
+          PYDANTIC_VERSION: "2.12.3"
+          POLARS_VERSION: "1.42.1"
+          DATAFRAME_EXTRAS: '["dask","polars","modin-dask","modin-ray","ibis","xarray","pyarrow","datafusion"]'
+          SKIP_PYSPARK: "true"
+        run: bash scripts/ci/run_macos_smoke.sh
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@v4
+        with:
+          fail_ci_if_error: false
+          flags: unit-tests-macos-dataframe-py3.11
+        env:
+          CODECOV_TOKEN: ${{ secrets.PANDERA_CODECOV_TOKEN }}
+
+  macos-pyspark:
+    name: macOS PySpark (python-3.11, pandas-2.3.3)
+    runs-on: macos-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: "zulu"
+          java-version: "17"
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/uv
+          key: ${{ runner.os }}-uv-3.11-${{ hashFiles('pyproject.toml', 'requirements.txt', 'noxfile.py') }}
+          restore-keys: |
+            ${{ runner.os }}-uv-3.11-
+            ${{ runner.os }}-uv-
+      - name: Install dev deps
+        run: |
+          for attempt in 1 2 3; do
+            pip install 'uv<0.7.0' nox && break
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            sleep 10
+          done
+      - name: Run PySpark tests
+        run: nox -v -db uv --non-interactive --session "tests-3.11(extra='pyspark', pandas='2.3.3', pydantic=None, polars=None)"
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@v4
+        with:
+          fail_ci_if_error: false
+          flags: unit-tests-macos-pyspark-py3.11
+        env:
+          CODECOV_TOKEN: ${{ secrets.PANDERA_CODECOV_TOKEN }}
