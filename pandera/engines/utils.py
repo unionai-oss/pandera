@@ -34,6 +34,17 @@ def numpy_pandas_coercible(series: pd.Series, type_: Any) -> pd.Series:
         except Exception:
             return False
 
+    if isinstance(data_type, pandas_engine._BaseDateTime) and isinstance(
+        series, pd.Series
+    ):
+        # parsing datetimes one by one is slow, so only do it for the values
+        # that can't be parsed together with the rest of the series
+        coercible = data_type._parsed_in_bulk(series)
+        if coercible.any():
+            rest = ~coercible
+            coercible[rest] = [_coercible(x) for x in series[rest]]
+            return pd.Series(coercible, index=series.index, name=series.name)
+
     return series.map(_coercible)
 
 

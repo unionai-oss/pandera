@@ -963,6 +963,27 @@ class _BaseDateTime(DataType):
 
         return to_datetime_fn
 
+    def _parsed_in_bulk(self, series: pd.Series) -> np.ndarray:
+        """Find the values that a single call to `pd.to_datetime` can parse.
+
+        The other values aren't necessarily invalid: they can be null, or have
+        a different format than the first value of the series, for example.
+        """
+        kwargs = {**self.to_datetime_kwargs, "errors": "coerce"}
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            try:
+                parsed = pd.to_datetime(series, **kwargs)
+            except Exception:
+                parsed = None
+        if parsed is None or not pd.api.types.is_datetime64_any_dtype(parsed):
+            # e.g. the values have different timezones: depending on the
+            # version, pandas raises or returns them as objects
+            return np.zeros(len(series), dtype=bool)
+        # leave out the years at the limits of a nanosecond timestamp, where a
+        # value can be valid as day-month-year but not as month-day-year
+        return parsed.dt.year.between(1678, 2261).to_numpy(copy=True)
+
 
 @Engine.register_dtype(
     equivalents=[
