@@ -701,3 +701,29 @@ def test_pyspark_read(
             )
         else:
             raise
+
+
+@pytest.mark.xfail(
+    condition=CONFIG.use_narwhals_backend,
+    reason="narwhals passes column names to Spark without quoting them",
+    strict=True,
+)
+@pytest.mark.parametrize("column_name", ["a.b", "a`b"])
+def test_pyspark_special_characters_in_column_name(
+    spark_session, column_name, request
+):
+    """Test that column names Spark would otherwise parse are validated."""
+    spark = request.getfixturevalue(spark_session)
+    schema = DataFrameSchema(
+        {column_name: Column(T.LongType(), pa.Check.gt(0), nullable=False)},
+        unique=[column_name],
+    )
+
+    df = spark.createDataFrame([(1,), (2,)], schema=[column_name])
+    _, errors = validate_collecting_errors(schema, df)
+    assert errors == {}
+
+    df = spark.createDataFrame([(0,), (0,), (None,)], schema=[column_name])
+    _, errors = validate_collecting_errors(schema, df)
+    assert set(errors["SCHEMA"]) == {"SERIES_CONTAINS_NULLS"}
+    assert set(errors["DATA"]) == {"DATAFRAME_CHECK", "DUPLICATES"}

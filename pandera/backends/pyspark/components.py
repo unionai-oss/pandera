@@ -10,6 +10,7 @@ from pyspark.sql.functions import col
 from pandera.api.base.error_handler import ErrorCategory, ErrorHandler
 from pandera.backends.pyspark.column import ColumnSchemaBackend
 from pandera.backends.pyspark.error_formatters import scalar_failure_case
+from pandera.backends.pyspark.utils import quote_column_name
 from pandera.errors import SchemaError
 from pandera.validation_depth import ValidationScope, validate_scope
 
@@ -111,7 +112,7 @@ class ColumnBackend(ColumnSchemaBackend):
         """Coerce dtype of a column, handling duplicate column names."""
 
         check_obj = check_obj.withColumn(
-            schema.name, col(schema.name).cast(schema.dtype)
+            schema.name, col(quote_column_name(schema.name)).cast(schema.dtype)
         )
 
         return check_obj

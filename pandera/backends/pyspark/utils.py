@@ -11,3 +11,12 @@ def convert_to_list(*args):
             converted_list.append(arg)
 
     return converted_list
+
+
+def quote_column_name(name: str) -> str:
+    """Quote a column name so that Spark resolves it literally.
+
+    Without the quotes, Spark parses special characters in the name, e.g. it
+    reads ``a.b`` as the field ``b`` of the struct column ``a``.
+    """
+    return "`" + name.replace("`", "``") + "`"
