@@ -32,11 +32,9 @@ def _serialize_check_stats(check_stats, dtype=None):
             return [e.value for e in stat]
 
         if dtype is not None:
-            if pyspark_engine.Engine.dtype(dtypes.DateTime).check(
-                dtype
-            ) and hasattr(stat, "strftime"):
+            if dtypes.is_datetime(dtype) and hasattr(stat, "strftime"):
                 return stat.strftime(DATETIME_FORMAT)
-            if pyspark_engine.Engine.dtype(dtypes.Timedelta).check(dtype):
+            if dtypes.is_timedelta(dtype):
                 return getattr(stat, "value", stat)
 
         return stat
@@ -160,9 +158,9 @@ def _deserialize_check_stats(check, serialized_check_stats, dtype=None):
         try:
             import pandas as pd
 
-            if pyspark_engine.Engine.dtype(dtypes.DateTime).check(dtype):
+            if dtypes.is_datetime(dtype):
                 return pd.to_datetime(stat, format=DATETIME_FORMAT)
-            if pyspark_engine.Engine.dtype(dtypes.Timedelta).check(dtype):
+            if dtypes.is_timedelta(dtype):
                 return pd.to_timedelta(stat, unit="ns")
         except (TypeError, ValueError):
             return stat

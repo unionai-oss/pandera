@@ -1,5 +1,7 @@
 """Tests for :mod:`pandera.io.pyspark_sql_io`."""
 
+from datetime import datetime
+
 import pytest
 
 from pandera.errors import SchemaDefinitionError
@@ -29,6 +31,20 @@ def test_pyspark_yaml_json_roundtrip():
     loaded_j = pyspark_sql_io.from_json(j)
     assert isinstance(loaded_j, pa.DataFrameSchema)
     assert loaded_j == schema
+
+
+def test_pyspark_checks_yaml_json_roundtrip():
+    """Checks on typed columns are kept when (de)serializing a schema."""
+    schema = pa.DataFrameSchema(
+        {
+            "a": pa.Column("long", pa.Check.in_range(1, 10)),
+            "b": pa.Column("string", pa.Check.str_startswith("x")),
+            "c": pa.Column("timestamp", pa.Check.gt(datetime(2020, 1, 2, 3))),
+        },
+    )
+
+    assert pa.DataFrameSchema.from_yaml(schema.to_yaml()) == schema
+    assert pa.DataFrameSchema.from_json(schema.to_json()) == schema
 
 
 def test_pyspark_full_serdes_includes_version():
