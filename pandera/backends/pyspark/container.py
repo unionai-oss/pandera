@@ -431,13 +431,11 @@ class DataFrameSchemaBackend(PysparkSchemaBackend):
         # NOTE: clean up the error handling!
         error_handler = ErrorHandler(lazy=True)
 
-        def _try_coercion(obj, colname, col_schema):
+        def _try_coercion(obj, colname, dtype):
             try:
                 schema = obj.pandera.schema
 
-                obj = obj.withColumn(
-                    colname, col(colname).cast(col_schema.dtype.type)
-                )
+                obj = obj.withColumn(colname, col(colname).cast(dtype.type))
                 obj.pandera.add_schema(schema)
                 return obj
 
@@ -448,31 +446,24 @@ class DataFrameSchemaBackend(PysparkSchemaBackend):
                 return obj
 
         for colname, col_schema in schema.columns.items():
+            # the dataframe-level dtype overrides the column-level dtypes
+            dtype = schema.dtype or col_schema.dtype
+            if dtype is None or not (col_schema.coerce or schema.coerce):
+                continue
+
             if col_schema.regex:
                 try:
                     matched_columns = col_schema.get_backend(
                         obj
-                    ).get_regex_columns(col_schema, obj.columns)
+                    ).get_regex_columns(col_schema, obj)
                 except SchemaError:
                     matched_columns = []
 
                 for matched_colname in matched_columns:
-                    if col_schema.coerce or schema.coerce:
-                        obj = _try_coercion(
-                            obj,
-                            matched_colname,
-                            col_schema,
-                            # col_schema.coerce_dtype, obj[matched_colname]
-                        )
+                    obj = _try_coercion(obj, matched_colname, dtype)
 
-            elif (
-                (col_schema.coerce or schema.coerce)
-                and schema.dtype is None
-                and colname in obj.columns
-            ):
-                _col_schema = copy.deepcopy(col_schema)
-                _col_schema.coerce = True
-                obj = _try_coercion(obj, colname, col_schema)
+            elif colname in obj.columns:
+                obj = _try_coercion(obj, colname, dtype)
 
         if error_handler.collected_errors:
             raise SchemaErrors(
