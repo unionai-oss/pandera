@@ -60,6 +60,23 @@ def convert_py_dtype_to_polars_dtype(dtype):
     return parse_py_type_into_dtype(dtype)
 
 
+def _strip_numeric_strings(
+    lf: pl.LazyFrame, key: str, type_: PolarsDataType
+) -> pl.LazyFrame:
+    """Strip whitespace around strings that are cast to a numeric type.
+
+    Polars rejects padded numbers such as ``" 1"``, while pandas parses them.
+    """
+    if not type_.is_numeric():
+        return lf
+    schema = lf.select(pl.col(key)).collect_schema()
+    return lf.with_columns(
+        pl.col(name).str.strip_chars()
+        for name, dtype in schema.items()
+        if dtype == pl.String
+    )
+
+
 def polars_object_coercible(
     data_container: PolarsData, type_: PolarsDataType
 ) -> pl.LazyFrame:
@@ -71,9 +88,10 @@ def polars_object_coercible(
     # non-strict cast matches fields by name and drops the rest, while the
     # actual coercion is strict (polars 2.2.0 changed struct casts this way).
     strict = isinstance(type_, (pl.List, pl.Struct))
-    coercible = data_container.lazyframe.cast(
-        {key: type_}, strict=strict
-    ).select(pl.col(key).is_not_null())
+    lf = _strip_numeric_strings(data_container.lazyframe, key, type_)
+    coercible = lf.cast({key: type_}, strict=strict).select(
+        pl.col(key).is_not_null()
+    )
     # reduce to a single boolean column
     return coercible.select(pl.all_horizontal(key).alias(CHECK_OUTPUT_KEY))
 
@@ -180,7 +198,10 @@ class DataType(dtypes.DataType):
         else:
             dtypes = {data_container.key: self.type}
 
-        return data_container.lazyframe.cast(dtypes, strict=True)
+        lf = _strip_numeric_strings(
+            data_container.lazyframe, data_container.key, self.type
+        )
+        return lf.cast(dtypes, strict=True)
 
     def try_coerce(self, data_container: PolarsDataContainer) -> pl.LazyFrame:
         """Coerce data container to the data type,
@@ -464,8 +485,8 @@ class Decimal(DataType, dtypes.Decimal):
             data_container = PolarsData(data_container)
 
         key = data_container.key or "*"
-        lf = data_container.lazyframe
         target = pl.Decimal(scale=self.scale, precision=self.precision)
+        lf = _strip_numeric_strings(data_container.lazyframe, key, target)
         schema = lf.select(pl.col(key)).collect_schema()
         return lf.with_columns(
             self._cast_expr(pl.col(name), dtype, target)
