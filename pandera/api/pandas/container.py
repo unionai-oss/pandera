@@ -2,9 +2,19 @@
 
 import os
 import sys
+import types
 import warnings
 from pathlib import Path
-from typing import Literal, Optional, overload
+from typing import (
+    Annotated,
+    Any,
+    Literal,
+    Optional,
+    Union,
+    get_args,
+    get_origin,
+    overload,
+)
 
 import pandas as pd
 
@@ -19,6 +29,47 @@ from pandera.config import get_config_context
 from pandera.engines import pandas_engine
 from pandera.errors import BackendNotFoundError
 from pandera.import_utils import strategy_import_error
+
+
+def _annotation_allows_none(annotation: Any) -> bool:
+    """Return True if a type annotation permits ``None``."""
+    while get_origin(annotation) is Annotated:
+        annotation = get_args(annotation)[0]
+
+    if annotation is type(None):
+        return True
+
+    origin = get_origin(annotation)
+    if origin in (Union, types.UnionType):
+        return any(
+            _annotation_allows_none(arg) for arg in get_args(annotation)
+        )
+    if origin is Literal:
+        return any(arg is None for arg in get_args(annotation))
+    return False
+
+
+def _get_pydantic_field(model_type: Any, column_name: str) -> Any:
+    """Return the Pydantic field matching a serialized column name."""
+    model_fields = getattr(model_type, "model_fields", None)
+    if model_fields is not None:
+        # Pydantic v2: follow PydanticModel.column_names resolution order
+        for field_name, field_info in model_fields.items():
+            serialized_name = (
+                getattr(field_info, "serialization_alias", None)
+                or field_info.alias
+                or field_name
+            )
+            if serialized_name == column_name:
+                return field_info
+        return None
+
+    v1_fields = getattr(model_type, "__fields__", None)
+    if v1_fields is not None:
+        for field_name, field_info in v1_fields.items():
+            if (field_info.alias or field_name) == column_name:
+                return field_info
+    return None
 
 
 class DataFrameSchema(_DataFrameSchema[pd.DataFrame]):
@@ -78,41 +129,39 @@ class DataFrameSchema(_DataFrameSchema[pd.DataFrame]):
     def _build_pydantic_column(self, name: str):
         from pandera.api.pandas.components import Column
 
-        # Determine whether the pydantic field is Optional so the
-        # generated column allows null values.  A field is optional
-        # when its annotation includes None (e.g. ``int | None`` or
-        # ``Optional[int]``) or when it has a default of None.
+        # Determine whether the pydantic field allows None so the generated
+        # column permits null values. A field is nullable when its annotation
+        # includes None (e.g. ``int | None``, ``Optional[int]``,
+        # ``Annotated[int | None, ...]``), when Pydantic v1 sets
+        # ``allow_none``, or when an optional field has a default of None.
         nullable = False
         model_type = self.dtype.type
         try:
-            if hasattr(model_type, "model_fields"):
-                # Pydantic v2
-                field_info = model_type.model_fields.get(name)
-            else:
-                # Pydantic v1
-                field_info = model_type.__fields__.get(name)
-
+            field_info = _get_pydantic_field(model_type, name)
             if field_info is not None:
                 annotation = getattr(field_info, "annotation", None)
-                if annotation is not None:
-                    origin = getattr(annotation, "__origin__", None)
-                    import typing
-
-                    if origin is typing.Union:
-                        args = getattr(annotation, "__args__", ())
-                        if type(None) in args:
-                            nullable = True
-                # Also treat fields with a None default as nullable.  Pydantic
-                # v1 reports required fields as ``default=None``, so only
-                # consider the default when the field itself is optional.
-                is_required = (
-                    field_info.is_required()
-                    if hasattr(field_info, "is_required")
-                    else bool(getattr(field_info, "required", False))
-                )
-                if not nullable and not is_required:
-                    default = getattr(field_info, "default", ...)
-                    if default is None:
+                if annotation is None:
+                    annotation = getattr(field_info, "outer_type_", None)
+                if annotation is not None and _annotation_allows_none(
+                    annotation
+                ):
+                    nullable = True
+                elif getattr(field_info, "allow_none", False):
+                    nullable = True
+                else:
+                    # Also treat fields with a None default as nullable.
+                    # Pydantic v1 reports required fields as ``default=None``,
+                    # so only consider the default when the field itself is
+                    # optional.
+                    is_required = (
+                        field_info.is_required()
+                        if hasattr(field_info, "is_required")
+                        else bool(getattr(field_info, "required", False))
+                    )
+                    if (
+                        not is_required
+                        and getattr(field_info, "default", ...) is None
+                    ):
                         nullable = True
         except Exception:
             pass
