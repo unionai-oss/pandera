@@ -231,6 +231,13 @@ def _get_array_check_statistics(
             "less_than_or_equal_to": x.max(),
         }
     elif dtypes.is_numeric(data_type) and not dtypes.is_bool(data_type):
+        if dtypes.is_complex(data_type):
+            # Real bounds can reject the input if they discard an imaginary
+            # component. Keep them only for purely real observations.
+            values = x.dropna().to_numpy(dtype=data_type.type)
+            if values.imag.any():
+                return None
+            x = values.real
         cast_bound = int if dtypes.is_int(data_type) else float
         check_stats = {
             "greater_than_or_equal_to": cast_bound(x.min()),
