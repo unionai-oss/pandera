@@ -58,6 +58,36 @@ validates the type of a schema object, e.g. if your pydantic
 - {class}`~pandera.api.pandas.components.Column`
 - {class}`~pandera.api.pandas.components.Index`
 
+### PySpark dataframes
+
+`pandera.typing.pyspark_sql.DataFrame` and `pandera.typing.pyspark.DataFrame`
+can be used in the same way:
+
+```python
+import pandera.pyspark as pa
+import pydantic
+import pyspark.sql.types as T
+from pandera.typing.pyspark_sql import DataFrame
+
+
+class ProductSchema(pa.DataFrameModel):
+    price: T.IntegerType() = pa.Field(gt=5)
+
+
+class PydanticModel(pydantic.BaseModel):
+    df: DataFrame[ProductSchema]
+```
+
+:::{note}
+`ProductSchema.validate(df)` collects errors in `df.pandera.errors`, see
+{ref}`native-pyspark`. In a pydantic model, these errors are raised as a pydantic
+`ValidationError`. Creating the model runs the data checks, which
+triggers Spark jobs.
+
+The `from_format` and `to_format` config options are not supported for PySpark
+dataframes.
+:::
+
 ## Using Pydantic Models in Pandera Schemas
 
 *new in 0.10.0*

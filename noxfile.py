@@ -277,8 +277,7 @@ for extra in OPTIONAL_DEPENDENCIES:
         # Only test upper and lower bounds of pandas and pydantic with the
         # pandas extra. The other dataframe library intregations assume either
         # no pandas version, latest supported pandas version, and latest
-        # pydantic version. None of the other dataframe libraries use the
-        # pydantic integration.
+        # pydantic version. PySpark has an extra pydantic v1 session, see below.
         EXTRA_PYTHON_PYDANTIC.extend(
             [
                 (extra, pandas, pydantic, None)
@@ -300,6 +299,11 @@ for extra in OPTIONAL_DEPENDENCIES:
         EXTRA_PYTHON_PYDANTIC.append((extra, None, None, None))
     elif extra in DATAFRAME_EXTRAS:
         EXTRA_PYTHON_PYDANTIC.append((extra, PANDAS_VERSIONS[0], None, None))
+        if extra == "pyspark":
+            # The pyspark typing generics also support pydantic v1.
+            EXTRA_PYTHON_PYDANTIC.append(
+                (extra, PANDAS_VERSIONS[0], PYDANTIC_VERSIONS[0], None)
+            )
     else:
         EXTRA_PYTHON_PYDANTIC.extend(
             [
