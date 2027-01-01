@@ -571,42 +571,31 @@ class DataFrameSchemaBackend(PandasSchemaBackend):
             if col_name in check_obj.columns or col_schema.required:
                 schema_cols_dict[col_name] = None
 
+        # Track unplaced defaults in schema order without scanning the
+        # missing and output lists for every column.
+        missing_cols_schema = {
+            name: schema.columns[name]
+            for name in column_info.absent_column_names
+        }
+        remaining = dict.fromkeys(missing_cols_schema)
         concat_ordered_cols = []
         # Adjacent columns sharing a label are kept together
         for col_name, same_label_cols in itertools.groupby(check_obj.columns):
             pop_cols = []
-            for next_col_name in iter(schema_cols_dict):
-                if (
-                    next_col_name in column_info.absent_column_names
-                    and next_col_name not in concat_ordered_cols
-                ):
-                    # Next schema column is missing from dataframe,
-                    # so mark for insertion here
-                    concat_ordered_cols.append(next_col_name)
-                    pop_cols.append(next_col_name)
-                else:
-                    # Pop marked columns from schema list
-                    for pop_col in pop_cols:
-                        schema_cols_dict.pop(pop_col)
+            for next_col_name in schema_cols_dict:
+                if next_col_name not in remaining:
                     break
+                concat_ordered_cols.append(next_col_name)
+                pop_cols.append(next_col_name)
+                del remaining[next_col_name]
 
-            # Add current column(s)
+            for pop_col in pop_cols:
+                del schema_cols_dict[pop_col]
             concat_ordered_cols.extend(same_label_cols)
-
-            # Pop current column if it exists in schema
             schema_cols_dict.pop(col_name, None)
 
-        # Add any remaining absent columns
-        for col_name in column_info.absent_column_names:
-            if col_name not in concat_ordered_cols:
-                concat_ordered_cols.append(col_name)
+        concat_ordered_cols.extend(remaining)
 
-        # Create companion dataframe of default values for missing columns
-        missing_cols_schema = {
-            k: v
-            for k, v in schema.columns.items()
-            if k in column_info.absent_column_names
-        }
         missing_obj = self._construct_missing_df(
             check_obj, missing_cols_schema
         )

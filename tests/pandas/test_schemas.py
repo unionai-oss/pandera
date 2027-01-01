@@ -3753,3 +3753,23 @@ def test_schema_column_default_handle_nans(
     df = pd.DataFrame({"column1": [input_value]})
     schema.validate(df, inplace=True)
     assert df.iloc[0]["column1"] == default
+
+
+def test_add_missing_columns_preserves_trailing_defaults_and_extra_labels():
+    """Place each default once, even with extras after the last schema label."""
+    schema = DataFrameSchema(
+        {
+            "first": Column(default=1),
+            "present": Column(),
+            "optional": Column(required=False),
+            "last": Column(default=2),
+            "final": Column(default=3),
+        },
+        add_missing_columns=True,
+    )
+    frame = pd.DataFrame([[4, 5, 6, 7]], columns=["present", "x", "x", "y"])
+    expected = pd.DataFrame(
+        [[1, 4, 2, 3, 5, 6, 7]],
+        columns=["first", "present", "last", "final", "x", "x", "y"],
+    )
+    pd.testing.assert_frame_equal(schema.validate(frame), expected)
