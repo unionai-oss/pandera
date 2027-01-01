@@ -999,7 +999,19 @@ class MultiIndexBackend(PandasSchemaBackend):
 
                     # Create DataFrame with duplicate level values
                     failure_cases_df = pd.DataFrame(duplicate_level_values)
-                    failure_cases = reshape_failure_cases(failure_cases_df)
+                    # Reshape by position: row labels can repeat, and level
+                    # names can collide with the failure report's columns.
+                    columns = failure_cases_df.columns
+                    failure_cases = reshape_failure_cases(
+                        failure_cases_df.set_axis(range(len(columns)), axis=1)
+                    )
+                    labels = check_obj[duplicated_mask].map(str)
+                    failure_cases["index"] = labels.take(
+                        failure_cases["index"]
+                    )
+                    failure_cases["column"] = columns.take(
+                        failure_cases["column"]
+                    )
 
                     message = f"levels '{(*valid_level_names,)}' not unique:\n{failure_cases_df}"
 

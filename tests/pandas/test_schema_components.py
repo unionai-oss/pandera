@@ -247,6 +247,46 @@ def test_multi_index_failure_cases_show_full_tuples() -> None:
     )
 
 
+@pytest.mark.parametrize("lazy", [False, True])
+@pytest.mark.parametrize(
+    "keys,batches",
+    [
+        (["group", "item"], (30, 40)),
+        (["group", "item"], (10, 10)),
+        (["column", "failure_case"], (30, 40)),
+    ],
+)
+def test_multi_index_unique_failure_cases_show_full_tuples(
+    lazy: bool, keys: list[str], batches: tuple[int, int]
+) -> None:
+    """Repeated keys in a subset of levels must identify the original rows."""
+    index = pd.MultiIndex.from_tuples(
+        [
+            ("a", 1, 10),
+            ("b", 2, 20),
+            ("a", 1, batches[0]),
+            ("a", 1, batches[1]),
+        ],
+        names=[*keys, "batch"],
+    )
+    df = pd.DataFrame({"value": range(4)}, index=index)
+    schema = DataFrameSchema(
+        index=MultiIndex(
+            [Index(name=name) for name in index.names],
+            unique=keys,
+        )
+    )
+
+    error = errors.SchemaErrors if lazy else errors.SchemaError
+    with pytest.raises(error) as exc:
+        schema.validate(df, lazy=lazy)
+
+    failures = exc.value.failure_cases
+    for column in keys:
+        rows = failures.loc[failures["column"] == column, "index"]
+        assert rows.tolist() == [str(key) for key in index[2:]]
+
+
 def test_multi_index_failure_cases_with_nulls() -> None:
     """Test that MultiIndex failure_cases include full tuples when null values fail checks."""
     # Create a MultiIndex with null values
