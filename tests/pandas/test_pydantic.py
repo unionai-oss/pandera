@@ -120,6 +120,25 @@ def _json_schema_of(dtype) -> dict:
     ]["col"]
 
 
+@pytest.mark.skipif(
+    not PYDANTIC_V2
+    or version.parse(pydantic_core.__version__).release < (2, 30, 0),
+    reason="json_schema_input_schema requires pydantic-core >= 2.30",
+)
+@pytest.mark.parametrize(
+    "dtype,expected",
+    [
+        (pa.STRING, "string"),
+        (pa.UINT8, "integer"),
+        (pa.INT8, "integer"),
+        (pa.BOOL, "boolean"),
+    ],
+)
+def test_extension_dtype_json_schema(dtype, expected):
+    """Preserve extension types in the generated input schema (#1928)."""
+    assert _json_schema_of(dtype)["type"] == expected
+
+
 # pandas' ``build_table_schema`` reports any dtype it cannot express as a
 # json-schema type by its dtype string, and ``to_json_schema`` passes that
 # string through as the column's "items.type". None of these labels is a key of
