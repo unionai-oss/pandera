@@ -106,6 +106,33 @@ dict_output = transform(buffer)
 print(json.dumps(dict_output, indent=2))
 ```
 
+## Reading nested JSON records
+
+Use `from_format = "json_normalize"` to turn a list of nested records into
+rows before validation. Pandera passes `from_format_kwargs` to
+`pandas.json_normalize`. Here, `record_path` selects the list of lessons
+and `meta` copies the parent course identifier onto each lesson.
+
+```{code-cell} python
+class Lesson(pa.DataFrameModel):
+    lesson_id: Series[int]
+    course: Series[str]
+
+    class Config:
+        from_format = "json_normalize"
+        from_format_kwargs = {"record_path": "lessons", "meta": ["course"]}
+
+@pa.check_types
+def read_lessons(df: DataFrame[Lesson]):
+    return df
+
+courses = [{"course": "SQL", "lessons": [{"lesson_id": 1}, {"lesson_id": 2}]}]
+lessons = read_lessons(courses)
+assert lessons["course"].tolist() == ["SQL", "SQL"]
+assert lessons["lesson_id"].tolist() == [1, 2]
+lessons
+```
+
 ## Custom Converters with Callables
 
 In addition to specifying a literal string argument for `from_format` a
