@@ -11,6 +11,7 @@ import pandera.pandas as pa
 from pandera.api.pandas.array import SeriesSchema
 from pandera.api.pandas.container import DataFrameSchema
 from pandera.api.parsers import Parser
+from pandera.config import ValidationDepth, config_context
 from pandera.engines.pandas_engine import PANDAS_3_0_0_PLUS
 from pandera.typing import Index, Series
 
@@ -366,3 +367,23 @@ def test_index_parser_output_needs_coercion():
     df = pd.DataFrame({"col": [1, 2]}, index=pd.Index(["1,5", "2,5"]))
     validated = schema.validate(df)
     assert validated.index.tolist() == [1.5, 2.5]
+
+
+def test_parser_validation_modes() -> None:
+    """Schema-only validation runs both parsers but skips data checks."""
+    schema = pa.DataFrameSchema(
+        {"a": pa.Column(float, pa.Check.gt(5), parsers=Parser(lambda s: s + 1))},
+        parsers=Parser(lambda df: df * 2),
+    )
+    data = pd.DataFrame({"a": [1.0]})
+
+    with config_context(validation_enabled=False):
+        assert_frame_equal(schema.validate(data), pd.DataFrame({"a": [1.0]}))
+
+    with config_context(
+        validation_enabled=True, validation_depth=ValidationDepth.SCHEMA_ONLY
+    ):
+        assert_frame_equal(schema.validate(data), pd.DataFrame({"a": [3.0]}))
+
+    with pytest.raises(pa.errors.SchemaError):
+        schema.validate(data)
