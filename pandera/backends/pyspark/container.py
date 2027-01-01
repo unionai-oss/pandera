@@ -1,8 +1,10 @@
 """PySpark parsing, validation, and error-reporting backends."""
 
 import copy
+import itertools
 import traceback
 import warnings
+from collections import Counter
 from collections.abc import Callable
 from typing import Any, Optional
 
@@ -77,6 +79,14 @@ class DataFrameSchemaBackend(PysparkSchemaBackend):
             (self.coerce_dtype, (schema,)),
         ]
 
+        # Spark can't resolve a column whose name is duplicated. If the schema
+        # refers to one, only report the duplicated names.
+        ambiguous_columns = self.has_ambiguous_columns(
+            check_obj, schema, column_info
+        )
+        if ambiguous_columns:
+            core_parsers = []
+
         for parser, args in core_parsers:
             try:
                 check_obj = parser(check_obj, *args)
@@ -115,6 +125,9 @@ class DataFrameSchemaBackend(PysparkSchemaBackend):
             ),
             (self.run_checks, (check_obj_sample, schema)),
         ]
+        if ambiguous_columns:
+            core_checks = core_checks[:1]
+
         for check, args in core_checks:
             results = check(*args)
             if isinstance(results, CoreCheckResult):
@@ -285,9 +298,11 @@ class DataFrameSchemaBackend(PysparkSchemaBackend):
             elif col_name in check_obj.columns:
                 column_names.append(col_name)
 
-        # drop adjacent duplicated column names
-
-        destuttered_column_names = list(set(check_obj.columns))
+        # drop adjacent duplicated column names, keeping the dataframe order
+        # that the `ordered` check relies on
+        destuttered_column_names = [
+            k for k, _ in itertools.groupby(check_obj.columns)
+        ]
 
         return ColumnInfo(
             sorted_column_names=dict.fromkeys(column_names),
@@ -358,10 +373,9 @@ class DataFrameSchemaBackend(PysparkSchemaBackend):
             if schema.strict == "filter" and not is_schema_col:
                 filter_out_columns.append(column)
             if schema.ordered and is_schema_col:
-                try:
-                    next_ordered_col = next(sorted_column_names)
-                except StopIteration:
-                    pass
+                # None if a schema column appears again after all of the
+                # expected columns
+                next_ordered_col = next(sorted_column_names, None)
                 if next_ordered_col != column:
                     raise SchemaError(
                         schema=schema,
@@ -560,6 +574,26 @@ class DataFrameSchemaBackend(PysparkSchemaBackend):
     # Checks #
     ##########
 
+    def has_ambiguous_columns(
+        self,
+        check_obj: DataFrame,
+        schema,
+        column_info: ColumnInfo,
+    ) -> bool:
+        """Whether the schema refers to a column whose name is duplicated.
+
+        This is always ``False`` if column names aren't required to be unique.
+        """
+        result = self.check_column_names_are_unique(check_obj, schema)
+        if result.passed:
+            return False
+        unique = schema.unique or []
+        schema_columns = {
+            *(column_info.expanded_column_names or ()),
+            *([unique] if isinstance(unique, str) else unique),
+        }
+        return not schema_columns.isdisjoint(result.failure_cases)
+
     @validate_scope(scope=ValidationScope.SCHEMA)
     def check_column_names_are_unique(
         self,
@@ -578,17 +612,11 @@ class DataFrameSchemaBackend(PysparkSchemaBackend):
                 check="dataframe_column_labels_unique",
             )
 
-        column_count_dict: dict[Any, Any] = {}
-        failed = []
-        for column_name in check_obj.columns:
-            if column_count_dict.get(column_name):
-                # Insert to the list only once
-                if column_count_dict[column_name] == 1:
-                    failed.append(column_name)
-                column_count_dict[column_name] += 1
-
-            else:
-                column_count_dict[column_name] = 0
+        failed = [
+            column_name
+            for column_name, n in Counter(check_obj.columns).items()
+            if n > 1
+        ]
 
         if failed:
             passed = False
