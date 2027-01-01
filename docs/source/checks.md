@@ -117,6 +117,27 @@ objects, which simply checks for null values in a column.
 
 (column-check-groups)=
 
+## Limiting reported failure cases
+
+For a large pandas column, set `n_failure_cases` on a check to collect a
+small sample of failures. The check still evaluates the column. This limit
+also affects the failure cases available on the exception, so leave it
+unset if you need a complete report for later analysis.
+
+```{code-cell} python
+score_schema = pa.DataFrameSchema(
+    {"score": pa.Column(int, pa.Check.ge(0, n_failure_cases=2))}
+)
+scores = pd.DataFrame({"score": [-1, -2, -3, -4]})
+try:
+    score_schema.validate(scores)
+except pa.errors.SchemaError as exc:
+    print(exc.failure_cases)
+```
+
+The limit applies to this check. With lazy validation, other checks can
+each contribute additional rows to the combined report.
+
 ## Column Check Groups
 
 {class}`~pandera.api.pandas.components.Column` checks support grouping by a different column so that you
