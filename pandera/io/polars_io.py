@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import datetime
 import enum
 import json
 from collections.abc import Mapping
@@ -25,6 +26,21 @@ from pandera.io._flat_checks import (
 )
 from pandera.io._minimal import apply_minimal_dataframe_container
 from pandera.schema_statistics.polars import get_dataframe_schema_statistics
+
+# Built-in checks that compare column values with their statistics. Only
+# these get date and time statistics converted, so custom checks keep their
+# statistics as they are.
+_COMPARISON_CHECKS = frozenset(
+    {
+        "equal_to",
+        "not_equal_to",
+        "greater_than",
+        "greater_than_or_equal_to",
+        "less_than",
+        "less_than_or_equal_to",
+        "in_range",
+    }
+)
 
 
 def _serialize_check_stats(check_stats, dtype=None):
@@ -49,7 +65,26 @@ def _serialize_check_stats(check_stats, dtype=None):
             ) and hasattr(stat, "strftime"):
                 return stat.strftime(DATETIME_FORMAT)
             if polars_engine.Engine.dtype(dtypes.Timedelta).check(dtype):
+                if isinstance(stat, datetime.timedelta) and not hasattr(
+                    stat, "value"
+                ):
+                    # store python timedeltas in nanoseconds, like
+                    # pd.Timedelta.value
+                    return (
+                        stat.days * 86_400 + stat.seconds
+                    ) * 10**9 + stat.microseconds * 1_000
                 return getattr(stat, "value", stat)
+            # dates and times are not json serializable, and pyyaml cannot
+            # represent times, so store comparison bounds as iso strings.
+            if check_options.get("check_name") in _COMPARISON_CHECKS:
+                if polars_engine.Engine.dtype(dtypes.Date).check(
+                    dtype
+                ) and isinstance(stat, datetime.date):
+                    return stat.isoformat()
+                if polars_engine.Engine.dtype(dtypes.Time).check(
+                    dtype
+                ) and isinstance(stat, datetime.time):
+                    return stat.isoformat()
 
         return stat
 
@@ -184,6 +219,13 @@ def _deserialize_check_stats(check, serialized_check_stats, dtype=None):
                 return pd.to_datetime(stat, format=DATETIME_FORMAT)
             if polars_engine.Engine.dtype(dtypes.Timedelta).check(dtype):
                 return pd.to_timedelta(stat, unit="ns")
+            if options.get("check_name") in _COMPARISON_CHECKS and isinstance(
+                stat, str
+            ):
+                if polars_engine.Engine.dtype(dtypes.Date).check(dtype):
+                    return datetime.date.fromisoformat(stat)
+                if polars_engine.Engine.dtype(dtypes.Time).check(dtype):
+                    return datetime.time.fromisoformat(stat)
         except (TypeError, ValueError):
             return stat
         return stat
