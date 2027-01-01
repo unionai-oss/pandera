@@ -190,3 +190,20 @@ def test_polars_unsortable_set_statistic_survives_serialization(fmt):
 
     (check,) = loaded.columns["a"].checks
     assert check.statistics == {"values": frozenset({1, "x"})}
+
+
+def test_polars_to_script_drop_invalid_rows():
+    """A schema with drop_invalid_rows writes a script that runs."""
+    from pandera.io import polars_io
+
+    schema = pa.DataFrameSchema(
+        {"a": pa.Column(int)},
+        drop_invalid_rows=True,
+    )
+
+    script = polars_io.to_script(schema)
+    assert script.count("drop_invalid_rows=True") == 1
+
+    namespace: dict = {}
+    exec(script, namespace)  # pylint: disable=exec-used
+    assert namespace["schema"].drop_invalid_rows is True

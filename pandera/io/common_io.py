@@ -392,10 +392,6 @@ def _to_script_minimal(dataframe_schema, *, backend: str = "pandas"):
             parts.append(f"{key}={val!r}")
     if getattr(dataframe_schema, "metadata", None):
         parts.append(f"metadata={dataframe_schema.metadata!r}")
-    if getattr(dataframe_schema, "drop_invalid_rows", False):
-        parts.append(
-            f"drop_invalid_rows={dataframe_schema.drop_invalid_rows!r}"
-        )
     inner = ",\n    ".join(parts)
     body = f"schema = {qual}DataFrameSchema(\n    {inner}\n)"
     return f"{_schema_script_imports(backend)}{body}"
