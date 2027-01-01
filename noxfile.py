@@ -229,6 +229,11 @@ def _testing_requirements(
             req = "ibis-framework[duckdb] >= 11.0.0"
         if _is_polars_req(req):
             req = f"polars=={polars}"
+        if (
+            req.startswith("narwhals ")
+            and os.environ.get("PANDERA_TEST_MIN_NARWHALS") == "true"
+        ):
+            req = req.replace(">=", "==", 1)
 
         # for some reason uv will try to install an old version of dask,
         # have to specifically pin dask[dataframe] to a higher version

@@ -19,7 +19,7 @@ scipy-stubs
 pyspark[connect] >= 3.2.0
 polars >= 1.20.0
 xarray >= 2024.10.0
-narwhals >= 1.26.0
+narwhals >= 1.42.0
 torch
 tensordict
 modin

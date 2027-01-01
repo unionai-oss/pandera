@@ -62,6 +62,14 @@ def test_isin_fails(backend, DataFrameSchema, Column):
         schema.validate(backend.make_frame({"x": [1, 2, 99]}))
 
 
+def test_isin_passes_for_empty_frame(backend, DataFrameSchema, Column, frame):
+    empty = frame.limit(0) if backend.name == "ibis" else frame[:0]
+    schema = DataFrameSchema(
+        {"x": Column(int, Check.isin([1, 2]), nullable=True)}
+    )
+    assert backend.collect(schema.validate(empty)).empty
+
+
 def test_nullable_passes(backend, DataFrameSchema, Column):
     schema = DataFrameSchema({"x": Column(str, nullable=True)})
     assert (
