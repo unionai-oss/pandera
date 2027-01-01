@@ -60,6 +60,7 @@ nav:
       - Ecosystem Integrations: integrations.md
   - Tutorials:
       - financial_reconciliation.md
+      - trade_fills.md
       - decision_parsing_tutorial.md
   - Reference:
       - cli.md
