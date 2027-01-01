@@ -1,6 +1,7 @@
 """Unit tests for polars check class."""
 
 import datetime as dt
+import json
 
 import polars as pl
 import pytest
@@ -423,6 +424,39 @@ def test_polars_lazy_failure_cases_nested_column(
     assert "nested" in failure_cases["column"].to_list()
     rendered = failure_cases["failure_case"].to_list()
     assert any(expected_substr in str(v) for v in rendered)
+
+
+@pytest.mark.xfail(
+    condition=CONFIG.use_narwhals_backend,
+    reason="Custom check signature incompatible with Narwhals backend",
+    strict=True,
+)
+@pytest.mark.parametrize("column_level", [True, False])
+def test_polars_lazy_failure_cases_binary(column_level):
+    """Bytes show up in the failure cases, even if they aren't UTF-8."""
+    fail = pa.Check(
+        lambda data: data.lazyframe.select(pl.col("raw").is_null())
+    )
+    schema = pa.DataFrameSchema(
+        {
+            "id": pa.Column(pl.Int64),
+            "raw": pa.Column(pl.Binary, checks=fail if column_level else None),
+        },
+        checks=None if column_level else fail,
+    )
+    df = pl.DataFrame({"id": [1, 2], "raw": [b"\xff", b"ab"]})
+
+    with pytest.raises(pa.errors.SchemaErrors) as exc_info:
+        schema.validate(df, lazy=True)
+
+    failure_cases = exc_info.value.failure_cases["failure_case"].to_list()
+    if column_level:
+        assert failure_cases == ["\\xff", "ab"]
+    else:
+        assert [json.loads(case) for case in failure_cases] == [
+            {"id": 1, "raw": "\\xff"},
+            {"id": 2, "raw": "ab"},
+        ]
 
 
 @pytest.mark.xfail(
