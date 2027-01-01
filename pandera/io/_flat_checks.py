@@ -25,6 +25,7 @@ COMPONENT_RESERVED_KEYS: frozenset[str] = frozenset(
         "unique",
         "coerce",
         "required",
+        "on_missing",
         "regex",
         "default",
         "report_duplicates",

@@ -185,6 +185,7 @@ def _format_field_from_column(
         "unique",
         "coerce",
         "required",
+        "on_missing",
         "regex",
         "title",
         "description",
@@ -195,7 +196,7 @@ def _format_field_from_column(
         default = COLUMN_DEFAULTS.get(attr)
         if minimal and default is not None and val == default:
             continue
-        if val is None and attr in ("title", "description"):
+        if val is None and attr in ("on_missing", "title", "description"):
             continue
         parts.append(f"{attr}={val!r}")
 
