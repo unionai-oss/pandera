@@ -80,6 +80,28 @@ As you can see in the examples above, you can define a schema by sub-classing
 The {func}`~pandera.decorators.check_types` decorator is required to perform validation of the dataframe at
 run-time.
 
+:::{note}
+{func}`~pandera.decorators.check_types` only validates the arguments and
+return values annotated with `pandera.typing` types. To also type-check the
+rest of the signature at run-time, combine it with the
+[beartype](https://beartype.readthedocs.io) decorator, which supports
+`pandera.typing` annotations out of the box. `beartype` only checks that
+these are, for example, `pandas.DataFrame` objects and leaves validating their
+contents to {func}`~pandera.decorators.check_types`:
+
+```python
+from beartype import beartype
+
+@beartype
+@pa.check_types
+def transform(df: DataFrame[InputSchema], revenue: float) -> DataFrame[OutputSchema]:
+    return df.assign(revenue=revenue)
+```
+
+See the [beartype FAQ](https://beartype.readthedocs.io/en/latest/faq/#pandas-data-frames)
+for more details.
+:::
+
 The {func}`~pandera.api.dataframe.model_components.Field` class is used to define the schema
 specification for a column or index.
 
