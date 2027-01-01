@@ -370,6 +370,54 @@ def test_failed_check_reports_row_labels(as_dataframe):
     assert exc.value.failure_cases["index"].tolist() == ["r02", "r04"]
 
 
+@pytest.mark.parametrize("label", [None, np.nan, pd.NaT])
+@pytest.mark.parametrize("lazy", [False, True])
+def test_failed_value_with_missing_row_label(label, lazy):
+    """ignore_na applies to values, not their index labels."""
+    data = pd.Series([-1.0, np.nan, 2.0], index=[label, "skip", "ok"])
+    schema = SeriesSchema(float, Check.ge(0), nullable=True)
+
+    with pytest.raises(SchemaErrors if lazy else SchemaError) as exc:
+        schema.validate(data, lazy=lazy)
+
+    failures = exc.value.failure_cases
+    assert failures["failure_case"].tolist() == [-1.0]
+    assert pd.isna(failures["index"].iloc[0])
+
+
+@pytest.mark.parametrize("cellwise", [False, True])
+def test_dataframe_check_with_missing_row_label(cellwise):
+    data = pd.DataFrame({"qty": [-1, -2, 3]}, index=[np.nan, 1, 2])
+    check = (
+        Check(lambda df: df >= 0)
+        if cellwise
+        else Check(lambda df: df["qty"] >= 0)
+    )
+    schema = DataFrameSchema(checks=check)
+
+    with pytest.raises(SchemaErrors) as exc:
+        schema.validate(data, lazy=True)
+
+    failures = exc.value.failure_cases
+    missing = failures["index"].isna()
+    assert failures.loc[missing, "failure_case"].tolist() == [
+        {"qty": -1} if cellwise else -1
+    ]
+    assert failures.loc[~missing, "failure_case"].tolist() == [
+        {"qty": -2} if cellwise else -2
+    ]
+
+
+def test_reshape_failure_cases_with_missing_row_label():
+    data = pd.DataFrame({"a": [-1, np.nan], "b": [-2, -3]}, index=[np.nan, 7])
+    result = reshape_failure_cases(data)
+    assert result["column"].tolist() == ["a", "b", "b"]
+    assert result["failure_case"].tolist() == [-1, -2, -3]
+    assert result["index"].isna().tolist() == [True, True, False]
+    assert result["index"].iloc[-1] == 7
+    assert len(reshape_failure_cases(data, ignore_na=False)) == 4
+
+
 def test_failure_message_without_row_labels():
     """Preformatted failure tables can report values without row labels."""
     failure_cases = pd.DataFrame(

@@ -1,7 +1,7 @@
 """Make schema error messages human-friendly."""
 
 import re
-from typing import Any, Union
+from typing import Any, Union, cast
 
 import pandas as pd
 
@@ -182,8 +182,21 @@ def reshape_failure_cases(
             .reset_index(drop=True)
         )
     elif is_table(failure_cases):
+        # pandas unstack can fail on missing row labels. Reshape by
+        # position in that case, then restore the original labels.
+        labels = None
+        if (
+            isinstance(failure_cases, pd.DataFrame)
+            and failure_cases.index.hasnans
+        ):
+            labels = failure_cases.index
+            failure_cases = failure_cases.reset_index(drop=True)
         reshaped_failure_cases = failure_cases.unstack().reset_index()
         reshaped_failure_cases.columns = ["column", "index", "failure_case"]  # type: ignore[call-overload,assignment]  # noqa
+        if labels is not None:
+            reshaped_failure_cases["index"] = labels.take(
+                reshaped_failure_cases["index"].to_numpy(dtype=int)
+            )
     elif is_field(failure_cases):
         reshaped_failure_cases = failure_cases.rename("failure_case")  # type: ignore[call-overload]
         reshaped_failure_cases.index.name = "index"
@@ -194,11 +207,8 @@ def reshape_failure_cases(
             f"{type(failure_cases)}"
         )
 
-    return (
-        reshaped_failure_cases.dropna()  # type: ignore[return-value]
-        if ignore_na
-        else reshaped_failure_cases
-    )
+    result = cast(pd.DataFrame, reshaped_failure_cases)
+    return result.dropna(subset=["failure_case"]) if ignore_na else result
 
 
 def _multiindex_to_frame(df):
