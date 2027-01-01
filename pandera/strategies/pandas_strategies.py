@@ -414,6 +414,17 @@ def to_numpy_dtype(pandera_dtype: DataType):
     return np_dtype
 
 
+def _hypothesis_dtype(pandera_dtype: DataType):
+    """Get the dtype to pass to hypothesis' pandas strategies.
+
+    Numpy datetimes can't hold a timezone, so keep timezone-aware elements as
+    objects until they are converted to the pandas dtype.
+    """
+    if _is_datetime_tz(pandera_dtype):
+        return np.dtype(object)
+    return to_numpy_dtype(pandera_dtype)
+
+
 def _is_string_dtype(pandera_dtype: DataType) -> bool:
     """Check if a dtype is a string type that may use pyarrow backend.
 
@@ -1640,18 +1651,10 @@ def series_strategy(
         seed=seed,
     )
 
-    dtype = (
-        None
-        # let hypothesis use the elements strategy to build datatime-aware
-        # series
-        if _is_datetime_tz(pandera_dtype)
-        else to_numpy_dtype(pandera_dtype)
-    )
-
     strategy = (
         pdst.series(
             elements=elements,
-            dtype=dtype,
+            dtype=_hypothesis_dtype(pandera_dtype),
             index=pdst.range_indexes(
                 min_size=0 if size is None else size, max_size=size
             ),
@@ -1723,7 +1726,7 @@ def column_strategy(
     return pdst.column(
         name=name,
         elements=elements,
-        dtype=to_numpy_dtype(pandera_dtype),
+        dtype=_hypothesis_dtype(pandera_dtype),
         unique=unique,
     )
 
@@ -1764,7 +1767,7 @@ def index_strategy(
 
     strategy = pdst.indexes(
         elements=elements,
-        dtype=to_numpy_dtype(pandera_dtype),
+        dtype=_hypothesis_dtype(pandera_dtype),
         min_size=0 if size is None else size,
         max_size=size,
         unique=bool(unique),
