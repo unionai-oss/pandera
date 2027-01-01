@@ -73,6 +73,7 @@ pyspark:
   - pandera/engines/pyspark_engine.py
   - pandera/pyspark.py
   - pandera/io/pyspark_sql_io.py
+  - pandera/typing/_pyspark_pydantic.py
   - pandera/typing/pyspark.py
   - pandera/typing/pyspark_sql.py
   - tests/pyspark/**

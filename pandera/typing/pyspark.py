@@ -2,6 +2,7 @@
 
 from typing import TYPE_CHECKING, Generic, TypeVar
 
+from pandera.typing._pyspark_pydantic import PydanticIntegrationMixin
 from pandera.typing.common import (
     DataFrameBase,
     GenericDtype,
@@ -28,7 +29,9 @@ else:
 
 if PYSPARK_INSTALLED:
 
-    class DataFrame(DataFrameBase, ps.DataFrame, Generic[T]):
+    class DataFrame(
+        PydanticIntegrationMixin, DataFrameBase, ps.DataFrame, Generic[T]
+    ):
         """
         Representation of dask.dataframe.DataFrame, only used for type
         annotation.

@@ -493,6 +493,10 @@ jobs:
         if: matrix.extra != 'polars'
         run: nox -v -db uv --non-interactive --session "tests-${{ matrix.python-version }}(extra='${{ matrix.extra }}', pandas='${{ matrix.pandas-version }}', pydantic=None, polars=None)"
 
+      - name: Unit Tests - pyspark with pydantic v1
+        if: matrix.extra == 'pyspark' && matrix.python-version == '3.11'
+        run: nox -v -db uv --non-interactive --session "tests-${{ matrix.python-version }}(extra='pyspark', pandas='${{ matrix.pandas-version }}', pydantic='1.10.11', polars=None)" -- --cov=pandera --cov-report=xml --cov-append tests/pyspark/test_pyspark_pydantic.py
+
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v4
         with:
