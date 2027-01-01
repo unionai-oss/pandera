@@ -153,7 +153,11 @@ def serialize_schema(
         "columns": columns,
         "checks": checks,
         "index": None,
-        "dtype": dataframe_schema.dtype,
+        "dtype": (
+            str(dataframe_schema.dtype)
+            if dataframe_schema.dtype is not None
+            else None
+        ),
         "coerce": dataframe_schema.coerce,
         "strict": dataframe_schema.strict,
         "name": dataframe_schema.name,
@@ -360,11 +364,15 @@ def deserialize_schema(serialized_schema):
             for check in checks
         ]
 
+    dtype = serialized_schema.get("dtype", None)
+    if dtype is not None:
+        dtype = _deserialize_dtype(dtype)
+
     return DataFrameSchema(
         columns=columns,
         checks=checks,
         index=None,
-        dtype=serialized_schema.get("dtype", None),
+        dtype=dtype,
         coerce=serialized_schema.get("coerce", False),
         strict=serialized_schema.get("strict", False),
         name=serialized_schema.get("name", None),
