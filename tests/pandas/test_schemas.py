@@ -3213,6 +3213,121 @@ def test_drop_invalid_for_column(col, obj, expected_obj):
         col.validate(obj, lazy=False)
 
 
+@pytest.mark.parametrize(
+    "levels, index_schema, expected_positions",
+    [
+        # a level value which occurs in several rows
+        (
+            {"i": [0, 1, 0, 1], "j": ["x", "x", "y", "z"]},
+            [Index(int, Check.lt(1), name="i"), Index(str, name="j")],
+            [0, 2],
+        ),
+        # both levels fail, in different rows
+        (
+            {"i": [0, 1, 0, 0], "j": ["x", "x", "y", "z"]},
+            [
+                Index(int, Check.lt(1), name="i"),
+                Index(str, Check.isin(["x", "y"]), name="j"),
+            ],
+            [0, 2],
+        ),
+        # the check ignores missing values
+        (
+            {"i": [0.0, None, 1.0, 0.0], "j": ["x", "y", "z", "x"]},
+            [
+                Index(float, Check.lt(1), nullable=True, name="i"),
+                Index(str, name="j"),
+            ],
+            [0, 1, 3],
+        ),
+        (
+            {
+                "i": pd.to_datetime(["2024-01-01", "2025-01-01"] * 2),
+                "j": ["x", "x", "y", "z"],
+            },
+            [
+                Index("datetime64[ns]", Check.lt("2025-01-01"), name="i"),
+                Index(str, name="j"),
+            ],
+            [0, 2],
+        ),
+    ],
+)
+def test_drop_invalid_for_multiindex_level_checks(
+    levels, index_schema, expected_positions
+):
+    """Rows whose MultiIndex level values fail a check are dropped."""
+    index = pd.MultiIndex.from_arrays(list(levels.values()), names=levels)
+    df = pd.DataFrame({"a": range(4)}, index=index)
+    schema = DataFrameSchema(
+        {"a": Column(int)},
+        index=MultiIndex(index_schema),
+        drop_invalid_rows=True,
+    )
+
+    pd.testing.assert_frame_equal(
+        schema.validate(df, lazy=True), df.iloc[expected_positions]
+    )
+
+
+@pytest.mark.parametrize(
+    "level, parser",
+    [
+        ([0.0, 1.0, 1.0, 0.0], None),
+        # parsers can change the order and the number of the unique values
+        ([2.0, 1.0, 1.0, 0.0], Parser(lambda s: s.sort_values())),
+        ([None, 1.0, 1.0, 0.0], Parser(lambda s: s.dropna())),
+    ],
+)
+def test_multiindex_level_error_is_labelled_by_row(level, parser):
+    """The data and check output of a level error are labelled by row."""
+    index = pd.MultiIndex.from_arrays(
+        [level, ["x", "x", "y", "z"]], names=["i", "j"]
+    )
+    schema = MultiIndex(
+        [
+            Index(float, Check.ne(1), parsers=parser, nullable=True, name="i"),
+            Index(str, name="j"),
+        ]
+    )
+
+    with pytest.raises(errors.SchemaError) as exc_info:
+        schema.validate(pd.DataFrame(index=index))
+
+    error = exc_info.value
+    assert error.data[~error.check_output].index.tolist() == [
+        (1, "x"),
+        (1, "y"),
+    ]
+    assert error.data.tolist() == [i for i, _ in error.data.index]
+
+
+@pytest.mark.parametrize("labels", [[0, 0, 0], ["a", "b", "c"]])
+@pytest.mark.parametrize("lazy", [False, True])
+def test_multiindex_level_parser_changes_labels(labels, lazy):
+    """Values which a parser relabelled cannot be assigned to rows."""
+    index = pd.MultiIndex.from_arrays(
+        [[2, 1, 0], ["x", "y", "z"]], names=["i", "j"]
+    )
+    schema = MultiIndex(
+        [
+            Index(
+                int,
+                Check.ne(1),
+                parsers=Parser(lambda s: s.set_axis(labels)),
+                name="i",
+            ),
+            Index(str, name="j"),
+        ]
+    )
+
+    with pytest.raises((errors.SchemaError, errors.SchemaErrors)) as exc_info:
+        schema.validate(pd.DataFrame(index=index), lazy=lazy)
+
+    error = exc_info.value.schema_errors[0] if lazy else exc_info.value
+    assert error.check_output.tolist() == [True, False, True]
+
+
 def test_drop_invalid_for_column_within_dataframe_schema():
     """A column's own drop_invalid_rows must take effect when the column is
     validated as part of a DataFrameSchema, even if the DataFrameSchema

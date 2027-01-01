@@ -791,14 +791,34 @@ class MultiIndexBackend(PandasSchemaBackend):
         # Keep only the original columns
         expanded = expanded[failure_cases.columns]
 
+        # The data and the check output have one entry per unique value, labelled
+        # by position. Expand them to one entry per row, labelled by the full
+        # MultiIndex, which is what validating the full level returns. Values
+        # can be missing: checks ignore nulls and parsers can remove values. If a
+        # parser changed the labels, the rows are unknown.
+        unique_positions = pd.Index(pd.factorize(codes)[0])
+
+        def expand(values):
+            if (
+                not isinstance(values, pd.Series)
+                or not values.index.is_unique
+                or not values.index.isin(unique_positions).all()
+            ):
+                return values
+            positions = values.index.get_indexer(unique_positions)
+            present = positions != -1
+            return values.take(positions[present]).set_axis(
+                multiindex[present]
+            )
+
         return SchemaError(
             schema=error.schema,
-            data=error.data,
+            data=expand(error.data),
             message=error.args[0] if error.args else str(error),
             failure_cases=expanded,
             check=error.check,
             check_index=error.check_index,
-            check_output=error.check_output,
+            check_output=expand(error.check_output),
             parser=error.parser,
             parser_index=error.parser_index,
             parser_output=error.parser_output,
