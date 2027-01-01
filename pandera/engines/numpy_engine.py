@@ -106,12 +106,14 @@ class DataType(dtypes.DataType):
         try:
             return self.coerce(cast(PandasObject, data_container))
         except Exception as exc:
+            failure_cases, valid = utils.numpy_pandas_coerce_results(
+                data_container, self.type
+            )
             raise errors.ParserError(
                 f"Could not coerce {type(data_container)} data_container "
                 f"into type {self.type}",
-                failure_cases=utils.numpy_pandas_coerce_failure_cases(
-                    data_container, self.type
-                ),
+                failure_cases=failure_cases,
+                parser_output=valid,
             ) from exc
 
     def __str__(self) -> str:

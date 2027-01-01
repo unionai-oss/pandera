@@ -187,12 +187,14 @@ class DataType(dtypes.DataType):
                 type_alias = self.type
             else:
                 type_alias = str(self)
+            failure_cases, valid = utils.numpy_pandas_coerce_results(
+                data_container, self
+            )
             raise errors.ParserError(
                 f"Could not coerce {type(data_container)} data_container "
                 f"into type {type_alias}",
-                failure_cases=utils.numpy_pandas_coerce_failure_cases(
-                    data_container, self
-                ),
+                failure_cases=failure_cases,
+                parser_output=valid,
             ) from exc
 
         return coerced
@@ -1599,6 +1601,10 @@ class PydanticModel(DataType):
                 failure_cases=error_formatters.reshape_failure_cases(
                     failure_cases, ignore_na=False
                 ),
+                parser_output=pd.Series(
+                    coerced_df["failure_cases"].isna().to_numpy(),
+                    index=data_container.index,
+                ),
             )
         return coerced_df.drop(columns="failure_cases")
 
@@ -1705,6 +1711,7 @@ class PythonGenericType(DataType):
                 failure_cases=error_formatters.reshape_failure_cases(
                     failure_cases, ignore_na=False
                 ),
+                parser_output=~failed_selector,
             )
 
         return coerced_data

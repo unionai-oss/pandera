@@ -44,6 +44,13 @@ def numpy_pandas_coerce_failure_cases(
     Get the failure cases resulting from trying to coerce a pandas/numpy object
     into particular data type.
     """
+    return numpy_pandas_coerce_results(data_container, type_)[0]
+
+
+def numpy_pandas_coerce_results(
+    data_container: Union[PandasObject, np.ndarray], type_: Any
+) -> tuple[Union[PandasObject, None], PandasObject]:
+    """Return formatted failures and the original positional validity mask."""
     from pandera.api.checks import Check
     from pandera.api.pandas.types import is_field, is_index, is_table
     from pandera.backends.pandas import error_formatters
@@ -90,11 +97,9 @@ def numpy_pandas_coerce_failure_cases(
             "Must be a pandas Series, Index, or DataFrame."
         )
     if failure_cases is None:
-        return failure_cases
+        return None, check_output
 
     failure_cases = error_formatters.reshape_failure_cases(
         failure_cases, ignore_na=False
     )
-    if failure_cases.empty:
-        return None
-    return failure_cases
+    return (None if failure_cases.empty else failure_cases), check_output

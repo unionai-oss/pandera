@@ -284,6 +284,7 @@ class ArraySchemaBackend(PandasSchemaBackend):
                     f"Error while coercing '{schema.name}' to type "
                     f"{schema.dtype}: {exc}:\n{exc.failure_cases}"
                 ),
+                check_output=exc.parser_output,
                 failure_cases=exc.failure_cases,
                 check=f"coerce_dtype('{schema.dtype}')",
                 reason_code=SchemaErrorReason.DATATYPE_COERCION,
@@ -353,6 +354,7 @@ class ArraySchemaBackend(PandasSchemaBackend):
                 f"null values:\n{check_obj[isna]}"
             ),
             failure_cases=failure_cases,
+            check_output=~isna,
         )
 
     @validate_scope(scope=ValidationScope.DATA)
@@ -360,6 +362,7 @@ class ArraySchemaBackend(PandasSchemaBackend):
         passed = True
         failure_cases = None
         message = None
+        check_output = None
 
         if schema.unique:
             keep_argument = convert_uniquesettings(schema.report_duplicates)
@@ -380,6 +383,8 @@ class ArraySchemaBackend(PandasSchemaBackend):
                 if not check_obj.is_unique:
                     duplicates = check_obj.duplicated(keep=keep_argument)  # type: ignore
                     failed = check_obj[duplicates]
+                    # repeated nulls are not reported as failure cases
+                    check_output = ~duplicates | check_obj.isna()
 
             if (
                 duplicates is not None
@@ -399,6 +404,7 @@ class ArraySchemaBackend(PandasSchemaBackend):
             reason_code=SchemaErrorReason.SERIES_CONTAINS_DUPLICATES,
             message=message,
             failure_cases=failure_cases,
+            check_output=check_output,
         )
 
     @validate_scope(scope=ValidationScope.SCHEMA)
@@ -406,6 +412,7 @@ class ArraySchemaBackend(PandasSchemaBackend):
         passed = True
         failure_cases = None
         msg = None
+        check_output = None
 
         if schema.dtype is not None:
             dtype_check_results = schema.dtype.check(
@@ -420,8 +427,8 @@ class ArraySchemaBackend(PandasSchemaBackend):
                     try:
                         from pandera.engines import utils as engine_utils
 
-                        failure_cases = (
-                            engine_utils.numpy_pandas_coerce_failure_cases(
+                        failure_cases, check_output = (
+                            engine_utils.numpy_pandas_coerce_results(
                                 check_obj, schema.dtype
                             )
                         )
@@ -439,13 +446,10 @@ class ArraySchemaBackend(PandasSchemaBackend):
                                 "string",
                                 "string[pyarrow]",
                             ):
-                                non_string = check_obj[
-                                    ~check_obj.map(
-                                        lambda x: (
-                                            isinstance(x, str) or pd.isna(x)
-                                        )
-                                    )
-                                ]
+                                check_output = check_obj.map(
+                                    lambda x: isinstance(x, str) or pd.isna(x)
+                                )
+                                non_string = check_obj[~check_output]
                                 if not non_string.empty:
                                     failure_cases = reshape_failure_cases(
                                         non_string, ignore_na=False
@@ -474,8 +478,9 @@ class ArraySchemaBackend(PandasSchemaBackend):
                 # Only build failure cases and the message when the check
                 # fails: they are discarded on a pass. See GH#1533.
                 if not passed:
+                    check_output = dtype_check_results.astype(bool)
                     failure_cases = reshape_failure_cases(
-                        check_obj[~dtype_check_results.astype(bool)],
+                        check_obj[~check_output],
                         ignore_na=False,
                     )
                     msg = (
@@ -488,6 +493,7 @@ class ArraySchemaBackend(PandasSchemaBackend):
             check=f"dtype('{schema.dtype}')",
             reason_code=SchemaErrorReason.WRONG_DATATYPE,
             message=msg,
+            check_output=check_output,
             failure_cases=failure_cases,
         )
 
