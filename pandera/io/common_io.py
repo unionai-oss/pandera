@@ -9,7 +9,11 @@ from pathlib import Path
 from typing import Literal
 
 from pandera.engines import pandas_engine
-from pandera.io._minimal import COLUMN_DEFAULTS, DF_SCHEMA_DEFAULTS
+from pandera.io._minimal import (
+    COLUMN_DEFAULTS,
+    DF_SCHEMA_DEFAULTS,
+    serialized_nullable,
+)
 
 _FORMAT_SCRIPT_WARNING_MESSAGE = (
     "Schema script formatting requires 'black' to be installed. "
@@ -37,7 +41,7 @@ schema = DataFrameSchema(
     unique_column_names={unique_column_names},
     add_missing_columns={add_missing_columns},
     title={title},
-    description={description},
+    description={description},{nullable}
 )
 """
 
@@ -330,7 +334,9 @@ def _format_index(
     ).strip()
 
 
-def _format_column_minimal(column, *, qual: str = "", backend: str = "pandas"):
+def _format_column_minimal(
+    column, *, qual: str = "", backend: str = "pandas", schema=None
+):
     """Build ``Column(...)`` source with only non-default kwargs."""
     from pandera.schema_statistics.common import parse_checks
 
@@ -345,8 +351,10 @@ def _format_column_minimal(column, *, qual: str = "", backend: str = "pandas"):
             continue
         if not hasattr(column, attr):
             continue
-        val = getattr(column, attr)
-        if val == COLUMN_DEFAULTS[attr]:
+        val, default = getattr(column, attr), COLUMN_DEFAULTS[attr]
+        if attr == "nullable":
+            val, default = serialized_nullable(column, schema)
+        if val == default:
             continue
         parts.append(f"{attr}={val!r}")
     if column.metadata:
@@ -364,7 +372,9 @@ def _to_script_minimal(dataframe_schema, *, backend: str = "pandas"):
     qual = _schema_script_qual(backend)
     get_stats = _get_dataframe_schema_statistics_fn(backend)
     columns = {
-        name: _format_column_minimal(column, qual=qual, backend=backend)
+        name: _format_column_minimal(
+            column, qual=qual, backend=backend, schema=dataframe_schema
+        )
         for name, column in dataframe_schema.columns.items()
     }
     column_str = ", ".join(f"{k!r}: {v}" for k, v in columns.items())
@@ -503,6 +513,11 @@ def to_script(
         add_missing_columns=dataframe_schema.add_missing_columns,
         title=dataframe_schema.title,
         description=dataframe_schema.description,
+        nullable=(
+            ""
+            if dataframe_schema.nullable is None
+            else f"\n    nullable={dataframe_schema.nullable},"
+        ),
     ).strip()
 
     if backend != "pandas":

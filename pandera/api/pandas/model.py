@@ -128,6 +128,7 @@ class DataFrameModel(_DataFrameModel[pd.DataFrame, DataFrameSchema]):
             annotation.origin in get_index_types()
             for annotation, _ in fields.values()
         )
+        config_nullable = bool(cls.__config__ and cls.__config__.nullable)
 
         columns: dict[str, Column] = {}
         indices: list[Index] = []
@@ -180,10 +181,12 @@ class DataFrameModel(_DataFrameModel[pd.DataFrame, DataFrameSchema]):
                         f"'check_name' is not supported for {field_name}."
                     )
 
+                # Field > FieldType[T | None] > Config.nullable
+                default_nullable = annotation.nullable or config_nullable
                 nullable = (
                     field.nullable
                     if field.nullable_explicit
-                    else annotation.nullable
+                    else default_nullable
                 )
                 dtype = _get_nullable_coercion_dtype(
                     dtype,
@@ -195,7 +198,7 @@ class DataFrameModel(_DataFrameModel[pd.DataFrame, DataFrameSchema]):
                 column_kwargs = (
                     field.column_properties(
                         dtype,
-                        nullable=annotation.nullable,
+                        nullable=default_nullable,
                         required=not annotation.is_optional_field,
                         checks=field_checks,
                         parsers=field_parsers,
@@ -231,6 +234,7 @@ class DataFrameModel(_DataFrameModel[pd.DataFrame, DataFrameSchema]):
                         dtype,
                         checks=field_checks,
                         parsers=field_parsers,
+                        nullable=config_nullable,
                         name=field_name,
                     )
                     if field

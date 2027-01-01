@@ -66,6 +66,7 @@ def _component_plan_rows(
     prefix: str,
     target: str,
     comp: Any,
+    schema_nullable: bool | None = None,
 ) -> list[PlanRow]:
     rows: list[PlanRow] = []
     dt = getattr(comp, "dtype", None)
@@ -78,7 +79,8 @@ def _component_plan_rows(
                 (prefix, target, "dtype"),
             )
         )
-    if not getattr(comp, "nullable", True):
+    resolve_nullable = getattr(comp, "_resolve_nullable", None)
+    if resolve_nullable is not None and not resolve_nullable(schema_nullable):
         rows.append(
             PlanRow(
                 group_data,
@@ -185,10 +187,15 @@ def build_validation_plan(schema: Any) -> tuple[list[PlanRow], frozenset[str]]:
             )
         )
 
+    schema_nullable = getattr(schema, "nullable", None)
     index_targets: set[str] = set()
     for iname, ischema in _iter_index_schemas(schema):
         index_targets.add(iname)
-        rows.extend(_component_plan_rows(group_data, "idx", iname, ischema))
+        rows.extend(
+            _component_plan_rows(
+                group_data, "idx", iname, ischema, schema_nullable
+            )
+        )
 
     cols = getattr(schema, "columns", None) or {}
     for col_name, col_schema in cols.items():
@@ -202,7 +209,11 @@ def build_validation_plan(schema: Any) -> tuple[list[PlanRow], frozenset[str]]:
                     ("col", ckey, "presence"),
                 )
             )
-        rows.extend(_component_plan_rows(group_data, "col", ckey, col_schema))
+        rows.extend(
+            _component_plan_rows(
+                group_data, "col", ckey, col_schema, schema_nullable
+            )
+        )
 
     return rows, frozenset(index_targets)
 

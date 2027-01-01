@@ -329,6 +329,7 @@ def deserialize_schema(serialized_schema):
         add_missing_columns=False,
         title=serialized_schema.get("title", None),
         description=serialized_schema.get("description", None),
+        nullable=serialized_schema.get("nullable", None),
     )
 
 

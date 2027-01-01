@@ -98,6 +98,40 @@ null_schema.validate(df)
 To learn more about how the nullable check interacts with data type checks,
 see [here](./dtype_validation.html#how-data-types-interact-with-nullable).
 
+### Setting a schema-wide nullable default
+
+Set `nullable=True` on the `DataFrameSchema` to make every column that doesn't
+set `nullable` accept nulls. A column's own `nullable` takes precedence:
+
+```python
+df = pd.DataFrame({"column1": [5, 1, np.nan], "column2": [1.0, np.nan, 3.0]})
+
+schema = pa.DataFrameSchema(
+    {
+        "column1": pa.Column(float),
+        "column2": pa.Column(float, nullable=False),
+    },
+    nullable=True,
+)
+
+try:
+    schema.validate(df)
+except pa.errors.SchemaError as exc:
+    print(exc)
+```
+
+The default also applies to the index: an `Index`, or a `MultiIndex` level,
+that doesn't set `nullable` inherits it. A `SeriesSchema` has no schema-wide
+default, so set `nullable` on it directly.
+
+With [class-based schemas](./dataframe_models.html), set `nullable = True`
+in the model's `Config`, and use `pa.Field(nullable=...)` to override it for a
+single column or index.
+
+Polars schemas and models support this option too. The ibis, pyspark.sql,
+pyarrow and DataFusion APIs raise a `SchemaInitError` if it's set, so set
+`nullable` on each column instead.
+
 ### Coercing Types on Columns
 
 If you specify `Column(dtype, ..., coerce=True)` as part of the

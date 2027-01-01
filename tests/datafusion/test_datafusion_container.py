@@ -8,7 +8,11 @@ from datafusion import col, lit
 import pandera.datafusion as pa
 from pandera.api.datafusion.utils import get_validation_depth
 from pandera.config import ValidationDepth, config_context
-from pandera.errors import SchemaDefinitionError, SchemaErrorReason
+from pandera.errors import (
+    SchemaDefinitionError,
+    SchemaErrorReason,
+    SchemaInitError,
+)
 
 
 @pytest.fixture
@@ -571,3 +575,12 @@ def test_schema_equality():
 
     assert build() == build()
     assert build() != build().remove_columns(["b"])
+
+
+@pytest.mark.parametrize("nullable", [True, False])
+def test_schema_nullable_not_supported(nullable):
+    """The schema-wide nullable default is rejected, not ignored."""
+    with pytest.raises(
+        SchemaInitError, match="not supported by the DataFusion backend"
+    ):
+        pa.DataFrameSchema({"a": pa.Column(float)}, nullable=nullable)

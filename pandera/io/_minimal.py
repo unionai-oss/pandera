@@ -20,6 +20,7 @@ DF_SCHEMA_DEFAULTS: dict[str, Any] = {
     "title": None,
     "description": None,
     "drop_invalid_rows": False,
+    "nullable": None,
 }
 
 # Column / shared component (pandas Column; polars/ibis/pyspark overlap)
@@ -84,6 +85,16 @@ def _prune_check_list(
             prune_serialized_check_entry(ser, checks[i])
 
 
+def serialized_nullable(column: Any, schema: Any) -> tuple[Any, Any]:
+    """A column's serialized ``nullable`` and the value that can be omitted.
+
+    Unset (``None``) stays distinct from ``False`` once the schema sets one.
+    """
+    if getattr(schema, "nullable", None) is None:
+        return column.nullable, False
+    return column._nullable, None
+
+
 def prune_component_dict(ser: dict[str, Any], component: Any) -> None:
     """Remove component keys whose values match constructor defaults."""
     if getattr(component, "dtype", None) is None:
@@ -104,6 +115,15 @@ def prune_component_dict(ser: dict[str, Any], component: Any) -> None:
             continue
         if getattr(component, key) == COLUMN_DEFAULTS[key]:
             ser.pop(key, None)
+
+
+def _prune_component_with_nullable(
+    ser: dict[str, Any], component: Any, schema: Any
+) -> None:
+    prune_component_dict(ser, component)
+    nullable, default = serialized_nullable(component, schema)
+    if nullable != default:
+        ser["nullable"] = nullable
 
 
 def _index_components(schema: Any) -> list[Any]:
@@ -160,14 +180,14 @@ def apply_minimal_dataframe_container(
                 continue
             if name not in col_objs:
                 continue
-            prune_component_dict(ser, col_objs[name])
+            _prune_component_with_nullable(ser, col_objs[name], schema)
 
     idx_ser = out.get("index")
     idx_parts = _index_components(schema)
     if isinstance(idx_ser, list) and idx_parts:
         for i, ser in enumerate(idx_ser):
             if i < len(idx_parts) and isinstance(ser, dict):
-                prune_component_dict(ser, idx_parts[i])
+                _prune_component_with_nullable(ser, idx_parts[i], schema)
 
 
 # --- xarray DataArraySchema -------------------------------------------------

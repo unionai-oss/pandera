@@ -849,3 +849,60 @@ def test_pandas_column_selector_property():
     assert pa.Column(int, name="a", regex=True).selector == "^a$"
     assert pa.Column(int, name="^a.*$", regex=True).selector == "^a.*$"
     assert pa.Column(int, name=("a", "b")).selector == ("a", "b")
+
+
+def test_schema_nullable_default():
+    """Unset columns and index levels inherit the schema's nullable."""
+    schema = pa.DataFrameSchema(
+        {"a": pa.Column(float), "b": pa.Column(float, nullable=False)},
+        index=pa.Index(float, name="idx"),
+        nullable=True,
+    )
+    df = pd.DataFrame(
+        {"a": [1.0, None], "b": [1.0, 2.0]},
+        index=pd.Index([0.0, None], name="idx"),
+    )
+    schema.validate(df)
+    with pytest.raises(SchemaError, match="non-nullable column 'b'"):
+        schema.validate(df.assign(b=[1.0, None]))
+
+    strict_index = schema.update_index("idx", nullable=False)
+    with pytest.raises(SchemaError, match="non-nullable"):
+        strict_index.validate(df)
+
+
+def test_schema_nullable_default_multiindex():
+    schema = pa.DataFrameSchema(
+        {"a": pa.Column(float)},
+        index=pa.MultiIndex(
+            [
+                pa.Index(float, name="i"),
+                pa.Index(float, name="j", nullable=False),
+            ]
+        ),
+        nullable=True,
+    )
+    mi = pd.MultiIndex.from_arrays([[0.0, None], [0.0, 1.0]], names=["i", "j"])
+    schema.validate(pd.DataFrame({"a": [1.0, 2.0]}, index=mi))
+
+    mi_bad = pd.MultiIndex.from_arrays(
+        [[0.0, 1.0], [0.0, None]], names=["i", "j"]
+    )
+    with pytest.raises((SchemaError, SchemaErrors), match="non-nullable"):
+        schema.validate(pd.DataFrame({"a": [1.0, 2.0]}, index=mi_bad))
+
+
+def test_schema_nullable_default_add_missing_columns():
+    schema = pa.DataFrameSchema(
+        {"a": pa.Column(int), "b": pa.Column(float)},
+        add_missing_columns=True,
+        nullable=True,
+    )
+    out = schema.validate(pd.DataFrame({"a": [1, 2]}))
+    assert out["b"].isna().all()
+
+    schema = schema.update_column("b", nullable=False)
+    with pytest.raises(
+        (SchemaError, SchemaErrors), match="requires a default value"
+    ):
+        schema.validate(pd.DataFrame({"a": [1, 2]}))

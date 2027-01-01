@@ -224,6 +224,7 @@ class _SchemaDescriptor:
                     "add_missing_columns": cls.__config__.add_missing_columns,
                     "on_missing_columns": cls.__config__.on_missing_columns,
                     "drop_invalid_rows": cls.__config__.drop_invalid_rows,
+                    "nullable": cls.__config__.nullable,
                 }
             else:
                 kwargs = {}

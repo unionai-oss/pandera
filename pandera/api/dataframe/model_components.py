@@ -247,6 +247,7 @@ def Field(
     :param str_startswith: Check that the column/index starts with a substring.
         See :func:`~pandera.api.checks.Check.str_startswith` for more information.
     :param nullable: Whether or not the column/index can contain null values.
+        Overrides ``Config.nullable``.
     :param required: Whether or not the column is allowed to be missing.
     :param unique: Whether column values should be unique.
     :param coerce: coerces the data type if ``True``.

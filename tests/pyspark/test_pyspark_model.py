@@ -18,6 +18,7 @@ from pandera.errors import (
     SchemaDefinitionError,
     SchemaError,
     SchemaErrors,
+    SchemaInitError,
 )
 from pandera.pyspark import DataFrameModel, DataFrameSchema, Field
 from pandera.typing import FieldType
@@ -937,3 +938,16 @@ def test_inherited_schema_to_structtype(
             ),  # `array` has the overloaded `IntegerType`
         ]
     )
+
+
+def test_config_nullable_not_supported(spark_session):
+    class Model(DataFrameModel):
+        a: T.DoubleType()
+
+        class Config:
+            nullable = True
+
+    with pytest.raises(
+        SchemaInitError, match="not supported by the pyspark backend"
+    ):
+        Model.to_schema()

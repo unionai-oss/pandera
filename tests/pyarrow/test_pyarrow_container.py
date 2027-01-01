@@ -10,6 +10,7 @@ from pandera.errors import (
     SchemaDefinitionError,
     SchemaError,
     SchemaErrors,
+    SchemaInitError,
     SchemaWarning,
 )
 
@@ -324,3 +325,12 @@ def test_nested_column_drop_invalid_rows_with_schema_drop():
     validated = schema.validate(table, lazy=True)
     assert validated.column("a").to_pylist() == [3, 4]
     assert validated.column("b").to_pylist() == [3, 4]
+
+
+@pytest.mark.parametrize("nullable", [True, False])
+def test_schema_nullable_not_supported(nullable):
+    """The schema-wide nullable default is rejected, not ignored."""
+    with pytest.raises(
+        SchemaInitError, match="not supported by the pyarrow backend"
+    ):
+        pa.DataFrameSchema({"a": pa.Column(float)}, nullable=nullable)
