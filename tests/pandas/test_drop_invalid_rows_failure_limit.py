@@ -111,6 +111,31 @@ def test_failure_limit_still_caps_diagnostics(n_failure_cases):
     )
 
 
+@pytest.mark.parametrize(
+    "n_failure_cases, expected", [(0, []), (1, [-2]), (2, [-2, -3])]
+)
+@pytest.mark.parametrize("schema_type", ["column", "series"])
+def test_failure_limit_with_duplicate_index_labels(
+    n_failure_cases, expected, schema_type
+):
+    """The cap reports the failing values when index labels repeat."""
+    frame = pd.DataFrame({"x": [1, -2, -3, 4]}, index=[0, 1, 1, 2])
+    check = pa.Check.gt(0, n_failure_cases=n_failure_cases)
+    if schema_type == "column":
+        schema = pa.DataFrameSchema({"x": pa.Column(int, check)})
+        data = frame
+    else:
+        schema = pa.SeriesSchema(int, check)
+        data = frame["x"]
+
+    with pytest.raises(pa.errors.SchemaErrors) as exc_info:
+        schema.validate(data, lazy=True)
+
+    failure_cases = exc_info.value.failure_cases
+    assert failure_cases["failure_case"].tolist() == expected
+    assert failure_cases["index"].tolist() == [1] * len(expected)
+
+
 @pytest.mark.parametrize("n_failure_cases", [0, 1, None])
 def test_drop_invalid_rows_with_failure_limit_requires_lazy(n_failure_cases):
     """The reporting cap does not change the lazy-validation requirement."""
