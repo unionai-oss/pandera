@@ -388,6 +388,46 @@ def test_failure_message_without_row_labels():
     )
 
 
+@pytest.fixture
+def multiindex_column_prices() -> pd.DataFrame:
+    """Dataframe with two invalid values in ("price", "close")."""
+    return pd.DataFrame(
+        {("price", "open"): [1, 3, 5], ("price", "close"): [-2, -4, 6]}
+    )
+
+
+def test_dataframe_check_failure_cases_with_multiindex_columns(
+    multiindex_column_prices,
+):
+    """Checks with a dataframe output report the full column label."""
+    schema = DataFrameSchema(checks=Check.ge(0))
+
+    with pytest.raises(SchemaError) as exc:
+        schema.validate(multiindex_column_prices)
+
+    assert exc.value.failure_cases["failure_case"].tolist() == [
+        {("price", "close"): -2},
+        {("price", "close"): -4},
+    ]
+
+
+def test_row_wise_check_failure_cases_with_multiindex_columns(
+    multiindex_column_prices,
+):
+    """Checks with one output per row report the full column label."""
+    schema = DataFrameSchema(checks=Check(lambda df: (df >= 0).all(axis=1)))
+
+    with pytest.raises(SchemaError) as exc:
+        schema.validate(multiindex_column_prices)
+
+    failure_cases = exc.value.failure_cases
+    assert failure_cases.to_dict("list") == {
+        "column": [("price", "open")] * 2 + [("price", "close")] * 2,
+        "index": [0, 1, 0, 1],
+        "failure_case": [1, 3, -2, -4],
+    }
+
+
 @pytest.mark.parametrize(
     "validation_depth, expected_error",
     [

@@ -309,7 +309,13 @@ class PandasCheckBackend(BaseCheckBackend):
                 continue
             failure_cases_list.append(
                 cases.to_frame()
-                .assign(column=col)
+                .assign(
+                    # wrap a tuple (for MultiIndex column names) in a list, so
+                    # that it isn't read as one value per failure case.
+                    column=(
+                        [col] * len(cases) if isinstance(col, tuple) else col
+                    )
+                )
                 .rename_axis("index")
                 .reset_index()
             )
