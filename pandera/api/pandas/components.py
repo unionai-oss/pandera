@@ -438,6 +438,9 @@ class MultiIndex(DataFrameSchema):
             unique=unique,
         )
 
+    def _validate_unique_columns(self) -> None:
+        """MultiIndex ``unique`` accepts index level names and positions."""
+
     @property
     def names(self):
         """Get index names in the MultiIndex schema component."""
