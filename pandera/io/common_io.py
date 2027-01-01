@@ -444,6 +444,8 @@ def to_script(
             script = "from pandas import Timedelta\n" + script
         if "Timestamp" in script:
             script = "from pandas import Timestamp\n" + script
+        if "datetime." in script:
+            script = "import datetime\n" + script
         formatted_script = _format_script(script)
         if path_or_buf is None:
             return formatted_script
@@ -521,6 +523,8 @@ def to_script(
         script = "from pandas import Timedelta\n" + script
     if "Timestamp" in script:
         script = "from pandas import Timestamp\n" + script
+    if "datetime." in script:
+        script = "import datetime\n" + script
 
     formatted_script = _format_script(script)
 

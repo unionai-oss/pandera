@@ -2186,6 +2186,27 @@ def test_to_script_dataframe_level_checks():
         schema.validate(pd.DataFrame({"a": [-1]}))
 
 
+@pytest.mark.parametrize("minimal", [True, False])
+def test_to_script_datetime_check_values(minimal):
+    """Scripts import ``datetime`` for stdlib date and time check values."""
+    schema_to_write = pandera.DataFrameSchema(
+        {
+            "a": pandera.Column(
+                pandera.Date, pandera.Check.ge(dt.date(2020, 1, 1))
+            ),
+        }
+    )
+
+    local_dict: dict = {}
+    # pylint: disable=exec-used
+    exec(schema_to_write.to_script(minimal=minimal), {}, local_dict)
+    schema = local_dict["schema"]
+
+    schema.validate(pd.DataFrame({"a": [dt.date(2020, 1, 2)]}))
+    with pytest.raises(pandera.errors.SchemaError):
+        schema.validate(pd.DataFrame({"a": [dt.date(2019, 12, 31)]}))
+
+
 def test_to_script_lambda_check():
     """Test writing DataFrameSchema to a script with lambda check."""
     schema1 = pandera.DataFrameSchema(
