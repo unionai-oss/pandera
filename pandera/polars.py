@@ -1,7 +1,7 @@
 """A flexible and expressive polars validation library for Python."""
 
 from pandera import config, errors
-from pandera.api.checks import Check
+from pandera.api.checks import Check, CompareColumns
 from pandera.api.dataframe.model_components import (
     Field,
     ParsedField,
@@ -26,6 +26,7 @@ __all__ = [
     "check_types",
     "check",
     "Check",
+    "CompareColumns",
     "Column",
     "ParsedColumn",
     "ParsedField",

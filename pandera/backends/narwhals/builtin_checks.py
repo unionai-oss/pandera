@@ -6,6 +6,7 @@ from typing import Any, Optional, TypeVar, Union
 
 import narwhals.stable.v1 as nw
 
+from pandera.api.checks import COLUMN_COMPARISONS
 from pandera.api.extensions import register_builtin_check
 
 T = TypeVar("T")
@@ -100,6 +101,30 @@ def less_than_or_equal_to(col_expr: nw.Expr, max_value: Any) -> nw.Expr:
         to the dtype of the series to be validated.
     """
     return col_expr <= max_value
+
+
+@register_builtin_check(
+    error="compare_columns({left}, {operator}, {right})",
+)
+def compare_columns(
+    data: Union[nw.LazyFrame, nw.DataFrame],
+    left: str,
+    operator: str,
+    right: str,
+    nulls_pass: bool = True,
+) -> nw.Expr:
+    """Ensure that a comparison between two columns holds in every row.
+
+    :param data: Narwhals frame that contains both columns.
+    :param left: name of the column on the left side of the comparison.
+    :param operator: name of the comparison operator.
+    :param right: name of the column on the right side of the comparison.
+    :param nulls_pass: whether rows where either column is null pass.
+    """
+    lhs, rhs = nw.col(left), nw.col(right)
+    not_null = ~lhs.is_null() & ~rhs.is_null()
+    passed = COLUMN_COMPARISONS[operator](lhs, rhs)
+    return ~not_null | passed if nulls_pass else not_null & passed
 
 
 @register_builtin_check(

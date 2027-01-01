@@ -6,6 +6,7 @@ from typing import Any, TypeVar, Union
 
 import polars as pl
 
+from pandera.api.checks import COLUMN_COMPARISONS
 from pandera.api.extensions import register_builtin_check
 from pandera.api.polars.types import PolarsData
 
@@ -102,6 +103,32 @@ def less_than_or_equal_to(data: PolarsData, max_value: Any) -> pl.LazyFrame:
         :class:`pl.Series` to be validated.
     """
     return data.lazyframe.select(pl.col(data.key).le(max_value))
+
+
+@register_builtin_check(
+    error="compare_columns({left}, {operator}, {right})",
+)
+def compare_columns(
+    data: PolarsData,
+    left: str,
+    operator: str,
+    right: str,
+    nulls_pass: bool = True,
+) -> pl.LazyFrame:
+    """Ensure that a comparison between two columns holds in every row.
+
+    :param data: NamedTuple PolarsData that contains the dataframe.
+    :param left: name of the column on the left side of the comparison.
+    :param operator: name of the comparison operator.
+    :param right: name of the column on the right side of the comparison.
+    :param nulls_pass: whether rows where either column is null pass.
+    """
+    lhs, rhs = pl.col(left), pl.col(right)
+    not_null = lhs.is_not_null() & rhs.is_not_null()
+    passed = COLUMN_COMPARISONS[operator](lhs, rhs)
+    return data.lazyframe.select(
+        ~not_null | passed if nulls_pass else not_null & passed
+    )
 
 
 @register_builtin_check(

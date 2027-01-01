@@ -461,6 +461,21 @@ def test_geopandas_module_exports():
     assert pgeo.errors is pa.errors
 
 
+def test_compare_columns():
+    """CompareColumns works on GeoDataFrames."""
+    gdf = gpd.GeoDataFrame(
+        {"low": [1, 5], "high": [2, 3]}, geometry=[Point(0, 0), Point(1, 1)]
+    )
+    schema = pg.GeoDataFrameSchema(
+        checks=pg.CompareColumns("low").less_than("high")
+    )
+    assert isinstance(schema.validate(gdf.iloc[:1]), gpd.GeoDataFrame)
+    with pytest.raises(
+        pg.errors.SchemaError, match="failed element-wise validator"
+    ):
+        schema.validate(gdf)
+
+
 def test_geometry_check_dtype_passes_without_failure_cases():
     """A passing geometry dtype check builds no failure cases or message."""
     gdf = gpd.GeoDataFrame({"geometry": [Point(0, 0), Point(1, 1)]})

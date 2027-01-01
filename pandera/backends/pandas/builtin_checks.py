@@ -3,13 +3,14 @@
 import operator
 import re
 import sys
-from collections.abc import Iterable
+from collections.abc import Hashable, Iterable
 from typing import Any, Optional, TypeVar, Union, cast
 
 import pandas as pd
 
 import pandera.strategies.pandas_constraints as cn
 import pandera.strategies.pandas_strategies as st
+from pandera.api.checks import COLUMN_COMPARISONS
 from pandera.api.extensions import register_builtin_check
 
 MODIN_IMPORTED = "modin" in sys.modules
@@ -158,6 +159,41 @@ def less_than_or_equal_to(data: PandasData, max_value: Any) -> PandasData:
     if max_value is None:
         raise ValueError("max_value must not be None")
     return data <= max_value
+
+
+@register_builtin_check(
+    error="compare_columns({left}, {operator}, {right})",
+)
+def compare_columns(
+    data: PandasData,
+    left: Hashable,
+    operator: str,
+    right: Hashable,
+    nulls_pass: bool = True,
+) -> PandasData:
+    """Ensure that a comparison between two columns holds in every row.
+
+    :param data: DataFrame that contains both columns.
+    :param left: name of the column on the left side of the comparison.
+    :param operator: name of the comparison operator.
+    :param right: name of the column on the right side of the comparison.
+    :param nulls_pass: whether rows where either column is null pass.
+    """
+    if data.ndim == 1:
+        raise TypeError(
+            "compare_columns is a dataframe-level check, pass it to the "
+            "`checks` argument of the DataFrameSchema instead of a Column"
+        )
+    df = cast(pd.DataFrame, data)
+    lhs, rhs = df[left], df[right]
+    not_null = lhs.notna() & rhs.notna()
+    output = not_null.copy() if not nulls_pass else ~not_null
+    # Only compare non-null values, since object columns can raise a TypeError
+    # when they are compared with None.
+    output.loc[not_null] = COLUMN_COMPARISONS[operator](
+        lhs[not_null], rhs[not_null]
+    ).to_numpy(dtype=bool)
+    return output
 
 
 @register_builtin_check(

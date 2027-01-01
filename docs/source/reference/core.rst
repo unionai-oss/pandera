@@ -42,6 +42,7 @@ Checks
    :nosignatures:
 
    pandera.api.checks.Check
+   pandera.api.checks.CompareColumns
    pandera.api.hypotheses.Hypothesis
 
 Data Objects

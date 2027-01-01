@@ -8,7 +8,7 @@ specific implementations based on the data object type, e.g.
 """
 
 import re
-from collections.abc import Iterable
+from collections.abc import Hashable, Iterable
 from typing import Any, TypeVar, Union
 
 from pandera.api.checks import Check
@@ -43,6 +43,17 @@ def less_than(data: Any, max_value: Any) -> Any:
 
 @Check.register_builtin_check_fn
 def less_than_or_equal_to(data: Any, max_value: Any) -> Any:
+    raise NotImplementedError
+
+
+@Check.register_builtin_check_fn
+def compare_columns(
+    data: Any,
+    left: Hashable,
+    operator: str,
+    right: Hashable,
+    nulls_pass: bool = True,
+) -> Any:
     raise NotImplementedError
 
 

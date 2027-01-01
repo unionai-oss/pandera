@@ -241,6 +241,43 @@ key-word argument, the check function should expect a pandas `DataFrame` and
 should return a `bool`, a `Series` of booleans, or a `DataFrame` of
 boolean values.
 
+(compare-columns)=
+
+### Comparing Two Columns
+
+To compare two columns row by row, use
+{class}`~pandera.api.checks.CompareColumns` instead of writing the check
+function yourself:
+
+```{code-cell} python
+df = pd.DataFrame({
+    "low": [1.0, 2.0, None],
+    "high": [1.5, 2.0, 3.0],
+})
+
+schema = pa.DataFrameSchema(
+    columns={
+        "low": pa.Column(float, nullable=True),
+        "high": pa.Column(float),
+    },
+    checks=pa.CompareColumns("low").less_than_or_equal_to("high"),
+)
+
+schema.validate(df)
+```
+
+The available methods are `equal_to`, `not_equal_to`, `greater_than`,
+`greater_than_or_equal_to`, `less_than` and `less_than_or_equal_to`. They
+accept the same keyword arguments as {class}`~pandera.api.checks.Check`. Rows
+where either column is null are ignored by default. Pass `ignore_na=False` to
+make them fail.
+
+`CompareColumns` supports the pandas, polars and ibis backends.
+
+:::{note}
+This API is experimental and may change.
+:::
+
 ## Raise Warning Instead of Error on Check Failure
 
 In some cases, you might want to raise a warning and continue execution

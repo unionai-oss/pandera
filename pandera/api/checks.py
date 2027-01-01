@@ -1,5 +1,6 @@
 """Data validation check definition."""
 
+import operator as op
 import re
 from collections.abc import Callable, Hashable, Iterable
 from typing import (
@@ -13,6 +14,16 @@ from pandera import errors
 from pandera.api.base.checks import BaseCheck, CheckResult
 
 T = TypeVar("T")
+
+COLUMN_COMPARISONS: dict[str, Callable[[Any, Any], Any]] = {
+    "equal_to": op.eq,
+    "not_equal_to": op.ne,
+    "greater_than": op.gt,
+    "greater_than_or_equal_to": op.ge,
+    "less_than": op.lt,
+    "less_than_or_equal_to": op.le,
+}
+"""Operators supported by :meth:`Check.compare_columns`."""
 
 
 class Check(BaseCheck):
@@ -1043,6 +1054,48 @@ class Check(BaseCheck):
     # -------
 
     @classmethod
+    def compare_columns(
+        cls, left: Hashable, operator: str, right: Hashable, **kwargs
+    ) -> "Check":
+        """Ensure that a comparison between two columns holds in every row.
+
+        This is a dataframe-level check, and the serializable form of the
+        checks created with :class:`~pandera.api.checks.CompareColumns`, which
+        is the more convenient way to write it.
+
+        If ``ignore_na=True`` (default), rows where either column is null
+        pass. If ``ignore_na=False``, these rows fail for every operator.
+
+        :param left: name of the column on the left side of the comparison.
+        :param operator: one of ``"equal_to"``, ``"not_equal_to"``,
+            ``"greater_than"``, ``"greater_than_or_equal_to"``,
+            ``"less_than"`` or ``"less_than_or_equal_to"``.
+        :param right: name of the column on the right side of the comparison.
+        :param kwargs: key-word arguments passed into the `Check` initializer.
+        """
+        if operator not in COLUMN_COMPARISONS:
+            raise ValueError(
+                f"operator must be one of {list(COLUMN_COMPARISONS)}, "
+                f"got {operator!r}"
+            )
+        ignore_na = kwargs.get("ignore_na", True)
+        statistics = {"left": left, "operator": operator, "right": right}
+        if not ignore_na:
+            # The check function needs this value, so it has to be passed back
+            # to this method when the check is deserialized.
+            statistics["ignore_na"] = ignore_na
+        return cls.from_builtin_check_name(
+            "compare_columns",
+            kwargs,
+            error=f"compare_columns({left}, {operator}, {right})",
+            statistics=statistics,
+            left=left,
+            operator=operator,
+            right=right,
+            nulls_pass=ignore_na,
+        )
+
+    @classmethod
     def eq(cls, value: Any, **kwargs) -> "Check":
         """Alias of :meth:`~pandera.api.checks.Check.equal_to`"""
         return cls.equal_to(value, **kwargs)
@@ -1090,4 +1143,92 @@ class Check(BaseCheck):
             include_min,
             include_max,
             **kwargs,
+        )
+
+
+class CompareColumns:
+    """Create dataframe-level checks that compare two columns row by row.
+
+    Each method returns a :class:`~pandera.api.checks.Check` to pass to the
+    ``checks`` argument of a ``DataFrameSchema``. By default, rows where either
+    column is null are ignored. Pass ``ignore_na=False`` to make them fail.
+
+    .. warning:: This API is experimental and may change.
+
+    :example:
+
+    >>> import pandas as pd
+    >>> import pandera.pandas as pa
+    >>>
+    >>> schema = pa.DataFrameSchema(
+    ...     columns={"low": pa.Column(float), "high": pa.Column(float)},
+    ...     checks=pa.CompareColumns("low").less_than_or_equal_to("high"),
+    ... )
+    >>> schema.validate(pd.DataFrame({"low": [1.0, 2.0], "high": [1.5, 2.0]}))
+       low  high
+    0  1.0   1.5
+    1  2.0   2.0
+    """
+
+    def __init__(self, column: Hashable) -> None:
+        """Select the column on the left side of the comparison.
+
+        :param column: name of the column.
+        """
+        self.column = column
+
+    def equal_to(self, other: Hashable, **kwargs) -> Check:
+        """Ensure values are equal to ``other`` in the same row.
+
+        :param other: name of the column to compare with.
+        :param kwargs: key-word arguments passed into the `Check` initializer.
+        """
+        return Check.compare_columns(self.column, "equal_to", other, **kwargs)
+
+    def not_equal_to(self, other: Hashable, **kwargs) -> Check:
+        """Ensure values are different from ``other`` in the same row.
+
+        :param other: name of the column to compare with.
+        :param kwargs: key-word arguments passed into the `Check` initializer.
+        """
+        return Check.compare_columns(
+            self.column, "not_equal_to", other, **kwargs
+        )
+
+    def greater_than(self, other: Hashable, **kwargs) -> Check:
+        """Ensure values are strictly greater than ``other`` in the same row.
+
+        :param other: name of the column to compare with.
+        :param kwargs: key-word arguments passed into the `Check` initializer.
+        """
+        return Check.compare_columns(
+            self.column, "greater_than", other, **kwargs
+        )
+
+    def greater_than_or_equal_to(self, other: Hashable, **kwargs) -> Check:
+        """Ensure values are greater than or equal to ``other`` in the same row.
+
+        :param other: name of the column to compare with.
+        :param kwargs: key-word arguments passed into the `Check` initializer.
+        """
+        return Check.compare_columns(
+            self.column, "greater_than_or_equal_to", other, **kwargs
+        )
+
+    def less_than(self, other: Hashable, **kwargs) -> Check:
+        """Ensure values are strictly less than ``other`` in the same row.
+
+        :param other: name of the column to compare with.
+        :param kwargs: key-word arguments passed into the `Check` initializer.
+        """
+        return Check.compare_columns(self.column, "less_than", other, **kwargs)
+
+    def less_than_or_equal_to(self, other: Hashable, **kwargs) -> Check:
+        """Ensure values are less than or equal to ``other`` in the same row.
+
+        :param other: name of the column to compare with.
+        :param kwargs: key-word arguments passed into the `Check` initializer.
+        """
+        return Check.compare_columns(
+            self.column, "less_than_or_equal_to", other, **kwargs
         )
