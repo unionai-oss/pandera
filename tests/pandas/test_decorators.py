@@ -1099,6 +1099,36 @@ def test_check_types_tuple_args() -> None:
         )  # type: ignore [arg-type]
 
 
+@pytest.mark.parametrize("bad_index", [1, 2])
+def test_check_types_variadic_tuple_inputs(bad_index: int) -> None:
+    """The ellipsis repeats the schema for every frame in a batch."""
+
+    @check_types
+    def consume(frames: tuple[DataFrame[OnlyZeroesSchema], ...]) -> int:
+        return len(frames)
+
+    frames = tuple(DataFrame[OnlyZeroesSchema]({"a": [0]}) for _ in range(3))
+    assert consume(()) == 0
+    assert consume(frames) == 3
+    frames[bad_index].iloc[0, 0] = 1
+    with pytest.raises(errors.SchemaError):
+        consume(frames)
+
+
+def test_check_types_variadic_tuple_outputs() -> None:
+    """Validate later tuple elements even inside a returned collection."""
+
+    @check_types
+    def produce() -> list[tuple[DataFrame[OnlyZeroesSchema], ...]]:
+        valid = DataFrame[OnlyZeroesSchema]({"a": [0]})
+        invalid = DataFrame[OnlyZeroesSchema]({"a": [0]})
+        invalid.iloc[0, 0] = 1
+        return [(valid,), (valid, valid, invalid)]
+
+    with pytest.raises(errors.SchemaError):
+        produce()
+
+
 def test_check_types_list_args() -> None:
     """Test that the @check_types decorator works with
     list[pandera.typing.DataFrame[S]] type inputs/outputs
