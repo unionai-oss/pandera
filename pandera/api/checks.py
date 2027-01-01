@@ -1,5 +1,8 @@
 """Data validation check definition."""
 
+import datetime
+import math
+import numbers
 import re
 from collections.abc import Callable, Hashable, Iterable
 from typing import (
@@ -13,6 +16,66 @@ from pandera import errors
 from pandera.api.base.checks import BaseCheck, CheckResult
 
 T = TypeVar("T")
+
+
+def _validate_gap(gap: Any) -> Any:
+    """Reject missing, NaN, negative, or unparseable ``max_gap`` thresholds.
+
+    Returns the value to store in the check's statistics: timedeltas become
+    strings and NumPy scalars become Python scalars, so that schemas with the
+    check can be written to and read back from yaml and json.
+    """
+    if gap is None:
+        raise ValueError("gap must not be None")
+    if isinstance(gap, datetime.timedelta):
+        if gap < datetime.timedelta(0):
+            raise ValueError(f"gap must not be negative, got {gap!r}")
+        return str(gap)
+    # np.timedelta64 is a NumPy integer subclass, so test for it first
+    is_np_timedelta = type(gap).__name__ == "timedelta64"
+    is_number = (
+        isinstance(gap, numbers.Real)
+        and not isinstance(gap, bool)
+        and not is_np_timedelta
+    )
+    if is_number and isinstance(gap, numbers.Integral):
+        # compare as an exact Python int: converting to float would round
+        # large NumPy integers and overflow on very large Python integers
+        int_gap = int(gap)
+        if int_gap < 0:
+            raise ValueError(f"gap must not be negative, got {gap!r}")
+        return int_gap
+    if is_number:
+        # check the sign before converting: a tiny negative fraction such as
+        # Fraction(-1, 10**400) would otherwise round to -0.0 and pass
+        if gap < 0:
+            raise ValueError(f"gap must not be negative, got {gap!r}")
+        # other real numbers (NumPy floats, fractions) become Python floats,
+        # which yaml and json can store
+        try:
+            float_gap = float(gap)
+        except OverflowError as exc:
+            raise ValueError(f"gap is too large, got {gap!r}") from exc
+        if math.isnan(float_gap):
+            raise ValueError("gap must not be NaN")
+        if float_gap < 0:
+            raise ValueError(f"gap must not be negative, got {gap!r}")
+        return float_gap
+    try:
+        import pandas as pd
+    except ImportError:  # pragma: no cover
+        return gap
+    try:
+        parsed = pd.Timedelta(gap)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"gap must be a number or a timedelta, got {gap!r}"
+        ) from exc
+    if pd.isna(parsed):
+        raise ValueError(f"gap must not be missing, got {gap!r}")
+    if parsed < pd.Timedelta(0):
+        raise ValueError(f"gap must not be negative, got {gap!r}")
+    return gap if isinstance(gap, str) else str(parsed)
 
 
 class Check(BaseCheck):
@@ -767,6 +830,56 @@ class Check(BaseCheck):
             min_value=min_value,
             max_value=max_value,
             exact_value=exact_value,
+        )
+
+    @classmethod
+    def is_sorted(
+        cls, ascending: bool = True, strict: bool = False, **kwargs
+    ) -> "Check":
+        """Ensure values are in sorted order.
+
+        Each value is compared with the previous non-null value, so null
+        values are skipped and left to the ``nullable`` setting. Failure cases
+        are the values that break the order.
+
+        :param ascending: whether values should increase (the default) or
+            decrease.
+        :param strict: if True, consecutive values must not be equal.
+        :param kwargs: key-word arguments passed into the `Check` initializer.
+        """
+        return cls.from_builtin_check_name(
+            "is_sorted",
+            kwargs,
+            error=f"is_sorted(ascending={ascending}, strict={strict})",
+            statistics={"ascending": ascending, "strict": strict},
+            ascending=ascending,
+            strict=strict,
+        )
+
+    @classmethod
+    def max_gap(cls, gap: Any, **kwargs) -> "Check":
+        """Ensure consecutive values are no more than ``gap`` apart.
+
+        Useful for time-stamped data such as sensor readings, where a gap
+        larger than the expected reporting interval means missing data. For
+        datetime data, ``gap`` can be a timedelta or a string such as
+        ``"15min"``. Each value is compared with the previous non-null value;
+        a failure case is the first value after a gap. The check assumes the
+        data are in order; combine it with :meth:`is_sorted` to enforce that.
+
+        :param gap: the largest allowed difference between consecutive values.
+        :param kwargs: key-word arguments passed into the `Check` initializer.
+        """
+        gap_stat = _validate_gap(gap)
+        # numbers are evaluated in the normalized form that the statistics
+        # store, so a check behaves the same before and after a round trip
+        runtime_gap = gap_stat if isinstance(gap_stat, (int, float)) else gap
+        return cls.from_builtin_check_name(
+            "max_gap",
+            kwargs,
+            error=f"max_gap({gap_stat})",
+            statistics={"gap": gap_stat},
+            gap=runtime_gap,
         )
 
     @classmethod

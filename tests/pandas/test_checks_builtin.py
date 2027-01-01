@@ -1,8 +1,11 @@
 """Tests for builtin checks in pandera.api.checks.Check"""
 
+import datetime
+import fractions
 import pickle
 from collections.abc import Iterable
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -13,9 +16,9 @@ register_pandas_backends("pandera.typing.pandas.Series")
 
 from pandera.api.checks import Check
 from pandera.api.pandas.array import SeriesSchema
-from pandera.api.pandas.components import Column
+from pandera.api.pandas.components import Column, Index
 from pandera.api.pandas.container import DataFrameSchema
-from pandera.errors import SchemaError, SchemaWarning
+from pandera.errors import SchemaError, SchemaErrors, SchemaWarning
 
 
 def check_values(
@@ -429,7 +432,6 @@ class TestStrLengthArguments:
         """The guard must not catch any form that was already accepted."""
         assert Check.str_length(*args, **kwargs) is not None
 
-
     @staticmethod
     @pytest.mark.parametrize(
         "args, kwargs",
@@ -449,6 +451,7 @@ class TestStrLengthArguments:
         """
         with pytest.raises(ValueError):
             Check.str_length(*args, **kwargs)
+
     @staticmethod
     def test_matches_the_in_range_message():
         """The same mistake reports the same way in both checks."""
@@ -1199,3 +1202,258 @@ def test_check_pickling(tmp_path):
     assert loaded_check(valid_data).check_passed
     assert not check(invalid_data).check_passed
     assert not loaded_check(invalid_data).check_passed
+
+
+class TestTimeOrderedChecks:
+    """Tests for Check.is_sorted and Check.max_gap"""
+
+    readings = pd.to_datetime(
+        [
+            "2025-06-01 00:00",
+            "2025-06-01 00:05",
+            "2025-06-01 00:10",
+            "2025-06-01 00:40",
+            "2025-06-01 00:45",
+        ]
+    )
+
+    @staticmethod
+    @pytest.mark.parametrize(
+        "values, kwargs",
+        [
+            ([1, 2, 2, 3], {}),
+            ([1, 2, 3], {"strict": True}),
+            ([3, 2, 2, 1], {"ascending": False}),
+            ([1.0, None, 2.0, None, 5.0], {"strict": True}),
+            ([], {}),
+        ],
+    )
+    def test_is_sorted_passes(values, kwargs):
+        """Ordered data pass, and nulls are skipped rather than compared."""
+        SeriesSchema(checks=Check.is_sorted(**kwargs), nullable=True).validate(
+            pd.Series(values, dtype="float64")
+        )
+
+    @staticmethod
+    @pytest.mark.parametrize(
+        "values, kwargs, failure_case",
+        [
+            ([1, 3, 2, 4], {}, 2),
+            ([1, 2, 2, 3], {"strict": True}, 2),
+            ([3, 1, 2], {"ascending": False}, 2),
+            ([1.0, None, 0.5], {}, 0.5),
+        ],
+    )
+    def test_is_sorted_fails(values, kwargs, failure_case):
+        """The value that breaks the order is reported as the failure case."""
+        with pytest.raises(SchemaError) as exc:
+            SeriesSchema(
+                checks=Check.is_sorted(**kwargs), nullable=True
+            ).validate(pd.Series(values, dtype="float64"))
+        assert exc.value.failure_cases["failure_case"].tolist() == [
+            failure_case
+        ]
+
+    def test_max_gap_reports_first_reading_after_gap(self):
+        """A 30-minute dropout in 5-minute data fails at the reading after it."""
+        schema = SeriesSchema(checks=Check.max_gap("15min"))
+        with pytest.raises(SchemaError) as exc:
+            schema.validate(pd.Series(self.readings))
+        assert exc.value.failure_cases["failure_case"].tolist() == [
+            self.readings[3]
+        ]
+        SeriesSchema(checks=Check.max_gap(pd.Timedelta("1h"))).validate(
+            pd.Series(self.readings)
+        )
+
+    @staticmethod
+    def test_max_gap_numeric_and_nulls():
+        """Numeric gaps work, and nulls are skipped when measuring gaps."""
+        schema = SeriesSchema(checks=Check.max_gap(2), nullable=True)
+        schema.validate(pd.Series([1.0, None, 3.0, 4.0]))
+        with pytest.raises(SchemaError):
+            schema.validate(pd.Series([1.0, 2.0, 5.0]))
+
+    @staticmethod
+    @pytest.mark.parametrize(
+        "gap, match",
+        [
+            (None, "gap must not be None"),
+            (-1, "gap must not be negative"),
+            (pd.Timedelta("-5min"), "gap must not be negative"),
+            ("-15min", "gap must not be negative"),
+            (np.int64(-1), "gap must not be negative"),
+            (-(10**400), "gap must not be negative"),
+            (np.float64(-0.5), "gap must not be negative"),
+            (np.timedelta64(-5, "m"), "gap must not be negative"),
+            (float("nan"), "gap must not be NaN"),
+            ("NaT", "gap must not be missing"),
+            ("fifteen minutes", "gap must be a number or a timedelta"),
+        ],
+    )
+    def test_max_gap_rejects_invalid_gap(gap, match):
+        """A missing, NaN, negative, or unparseable gap is a usage error,
+        not a check that passes or fails every value."""
+        with pytest.raises(ValueError, match=match):
+            Check.max_gap(gap)
+
+    @staticmethod
+    @pytest.mark.parametrize("dtype", ["int64", "Int64"])
+    def test_is_sorted_keeps_integer_precision(dtype):
+        """Large integers are compared exactly, not as floats."""
+        data = pd.Series([2**53, 2**53 + 1], dtype=dtype)
+        assert Check.is_sorted(strict=True)(data).check_passed
+        assert not Check.is_sorted()(data.iloc[::-1]).check_passed
+
+    @staticmethod
+    @pytest.mark.parametrize(
+        "values, dtype, gap, expected",
+        [
+            # beyond float64 precision: the difference is 1, not 0
+            ([2**53, 2**53 + 1], "int64", 0, [True, False]),
+            ([2**53, 2**53 + 1], "int64", 1, [True, True]),
+            ([2**64 - 2, 2**64 - 1], "uint64", 0, [True, False]),
+            # differences that overflow fixed-width subtraction
+            ([0, 2**64 - 1], "uint64", 2**63, [True, False]),
+            ([-(2**63), 2**63 - 1], "int64", 1, [True, False]),
+            ([-(2**63), 2**63 - 1], "int64", 2**64 - 1, [True, True]),
+            ([-128, 127], "int8", 254, [True, False]),
+            ([-128, 127], "int8", 255, [True, True]),
+            # a fractional gap on integer data
+            ([1, 2, 4], "int64", 1.9, [True, True, False]),
+        ],
+    )
+    def test_max_gap_integer_arithmetic_is_exact(values, dtype, gap, expected):
+        """Integer gaps are computed without float conversion or overflow."""
+        result = Check.max_gap(gap)(pd.Series(values, dtype=dtype))
+        assert result.check_output.tolist() == expected
+
+    @staticmethod
+    @pytest.mark.parametrize("fmt", [None, "yaml", "json"])
+    @pytest.mark.parametrize(
+        "values, dtype, gap, expected",
+        [
+            # integer thresholds beyond float64 precision stay exact
+            ([0, 2**53 + 1], "int64", np.uint64(2**53 + 1), [True, True]),
+            ([0, 2**53 + 2], "int64", np.uint64(2**53 + 1), [True, False]),
+            ([0, 2**53 + 1], "int64", np.int64(2**53 + 1), [True, True]),
+            ([0, 2**64 - 2], "uint64", np.uint64(2**64 - 3), [True, False]),
+            # integer thresholds beyond the float64 range
+            ([-(2**63), 2**63 - 1], "int64", 10**400, [True, True]),
+            ([0.0, 1e308, np.inf], "float64", 10**400, [True, True, False]),
+            # other real thresholds are stored and evaluated as floats
+            (
+                [1, 2, 4],
+                "int64",
+                fractions.Fraction(3, 2),
+                [True, True, False],
+            ),
+            ([0.0, 0.5, 2.0], "float64", np.float32(0.5), [True, True, False]),
+        ],
+    )
+    def test_max_gap_large_integer_thresholds(
+        values, dtype, gap, expected, fmt
+    ):
+        """Large integer thresholds are compared exactly, with the same
+        result before and after a yaml or json round trip."""
+        schema = DataFrameSchema({"x": Column(dtype, Check.max_gap(gap))})
+        if fmt == "yaml":
+            schema = DataFrameSchema.from_yaml(schema.to_yaml())
+        elif fmt == "json":
+            schema = DataFrameSchema.from_json(schema.to_json())
+        check = schema.columns["x"].checks[0]
+        result = check(pd.Series(values, dtype=dtype))
+        assert result.check_output.tolist() == expected
+
+    @staticmethod
+    def test_max_gap_nullable_integer_overflow_and_failure_row():
+        """The value after an overflowing gap fails, and nulls are skipped."""
+        data = pd.Series([-(2**63), None, 2**63 - 1], dtype="Int64")
+        schema = SeriesSchema("Int64", checks=Check.max_gap(1), nullable=True)
+        with pytest.raises(SchemaError) as exc:
+            schema.validate(data)
+        assert exc.value.failure_cases["index"].tolist() == [2]
+
+    @staticmethod
+    def test_max_gap_rejects_threshold_beyond_float_range():
+        """A non-integer threshold too large for a float is a usage error."""
+        with pytest.raises(ValueError, match="gap is too large"):
+            Check.max_gap(fractions.Fraction(10**400, 3))
+
+    @staticmethod
+    @pytest.mark.parametrize(
+        "gap",
+        [
+            fractions.Fraction(-1, 10**400),
+            fractions.Fraction(-(10**400), 3),
+        ],
+    )
+    def test_max_gap_rejects_negative_fraction_beyond_float_range(gap):
+        """A negative fraction is rejected even when it would round to -0.0
+        or overflow as a float."""
+        with pytest.raises(ValueError, match="gap must not be negative"):
+            Check.max_gap(gap)
+
+    @staticmethod
+    def test_max_gap_infinite_threshold_on_integer_data():
+        """An infinite threshold never fails integer data."""
+        data = pd.Series([-(2**63), 2**63 - 1], dtype="int64")
+        result = Check.max_gap(float("inf"))(data)
+        assert result.check_output.tolist() == [True, True]
+
+    @staticmethod
+    def test_dataframe_level_checks_apply_per_column():
+        """A dataframe-level check is evaluated for each column."""
+        schema = DataFrameSchema(
+            {"a": Column(int), "b": Column(int)},
+            checks=[Check.is_sorted(), Check.max_gap(2)],
+        )
+        schema.validate(pd.DataFrame({"a": [1, 2, 3], "b": [0, 2, 4]}))
+        with pytest.raises(SchemaError):
+            schema.validate(pd.DataFrame({"a": [1, 2, 3], "b": [0, 5, 4]}))
+
+    def test_checks_on_datetime_index(self):
+        """Both checks can be attached to a DatetimeIndex."""
+        schema = DataFrameSchema(
+            {"do_mg_l": Column(float)},
+            index=Index(
+                "datetime64[ns]",
+                checks=[Check.is_sorted(), Check.max_gap("15min")],
+            ),
+        )
+        data = pd.DataFrame(
+            {"do_mg_l": [5.1, 5.0, 4.9, 4.8, 4.7]}, index=self.readings
+        )
+        with pytest.raises(SchemaErrors) as exc:
+            schema.validate(data, lazy=True)
+        failures = exc.value.failure_cases
+        assert failures["check"].tolist() == ["max_gap(15min)"]
+        assert failures["failure_case"].tolist() == [self.readings[3]]
+        schema.validate(data.iloc[:3])
+
+    @staticmethod
+    @pytest.mark.parametrize("fmt", ["yaml", "json"])
+    @pytest.mark.parametrize(
+        "check, passes",
+        [
+            (Check.is_sorted(strict=True), True),
+            (Check.max_gap("15min"), False),
+            (Check.max_gap(pd.Timedelta("1h")), True),
+            (Check.max_gap(datetime.timedelta(minutes=15)), False),
+            (Check.max_gap(np.timedelta64(15, "m")), False),
+        ],
+    )
+    def test_checks_survive_serialization(check, passes, fmt):
+        """Schemas using these checks can be written to yaml or json and read
+        back with the same behavior."""
+        schema = DataFrameSchema({"t": Column(checks=check)})
+        if fmt == "yaml":
+            restored = DataFrameSchema.from_yaml(schema.to_yaml())
+        else:
+            restored = DataFrameSchema.from_json(schema.to_json())
+        data = pd.DataFrame({"t": TestTimeOrderedChecks.readings})
+        if passes:
+            restored.validate(data)
+        else:
+            with pytest.raises(SchemaError):
+                restored.validate(data)
