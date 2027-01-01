@@ -184,7 +184,9 @@ def _get_array_type(x):
     # for object arrays, try to infer dtype
     if data_type is pandas_engine.Engine.dtype("object"):
         inferred_alias = pd.api.types.infer_dtype(x, skipna=False)
-        if inferred_alias != "string":
+        # "empty" (zero-length data) carries no type information, so keep
+        # the object dtype.
+        if inferred_alias not in ("string", "empty"):
             data_type = pandas_engine.Engine.dtype(inferred_alias)
     return data_type
 
