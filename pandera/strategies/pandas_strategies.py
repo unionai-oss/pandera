@@ -330,6 +330,11 @@ def numpy_time_dtypes(
 
     min_value = MIN_DT_VALUE if min_value is None else _to_unix(min_value)
     max_value = MAX_DT_VALUE if max_value is None else _to_unix(max_value)
+    if isinstance(dtype, pd.DatetimeTZDtype):
+        # _datetime_strategy reads integers in the dtype's unit: convert the
+        # nanosecond bounds, rounding inwards so that values stay within them
+        unit = pd.Timedelta(1, unit=dtype.unit).value
+        min_value, max_value = -(-min_value // unit), max_value // unit
     return _datetime_strategy(dtype, st.integers(min_value, max_value))
 
 

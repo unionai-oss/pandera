@@ -1102,6 +1102,20 @@ def test_datetime_tz_example(dtype, check_arg, data) -> None:
         column_schema(synth_data)
 
 
+@pytest.mark.parametrize("unit", ["ns", "us", "ms", "s"])
+@hypothesis.given(st.data())
+def test_datetime_tz_strategy_units(unit, data) -> None:
+    """Timezone-aware values satisfy the checks for every datetime unit."""
+    start = pd.Timestamp("2024-01-01", tz="America/New_York")
+    dtype = pd.DatetimeTZDtype(unit=unit, tz=start.tz)
+    for checks in [
+        None,
+        [pa.Check.gt(start), pa.Check.lt(start + pd.Timedelta(days=1))],
+    ]:
+        schema = pa.SeriesSchema(dtype, checks=checks, unique=True)
+        schema(data.draw(schema.strategy(size=3)))
+
+
 @pytest.mark.parametrize(
     "dtype",
     (pd.Timedelta,),
