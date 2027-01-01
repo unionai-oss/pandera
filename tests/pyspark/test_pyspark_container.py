@@ -701,3 +701,46 @@ def test_pyspark_read(
             )
         else:
             raise
+
+
+@pytest.mark.xfail(
+    condition=CONFIG.use_narwhals_backend,
+    reason="narwhals ColumnBackend has no coerce_dtype step; coerce=True is a no-op",
+    strict=True,
+)
+@pytest.mark.parametrize(
+    "columns, schema_kwargs, expected_dtypes",
+    [
+        # regex column
+        (
+            {"val_.+": Column(T.StringType(), regex=True, coerce=True)},
+            {},
+            {"val_a": "string", "val_b": "string"},
+        ),
+        # column without a dtype is left as is
+        (
+            {"val_a": Column(), "val_b": Column(T.StringType())},
+            {"coerce": True},
+            {"val_a": "bigint", "val_b": "string"},
+        ),
+        # dataframe-level dtype
+        (
+            {"val_a": Column(), "val_b": Column(T.IntegerType())},
+            {"dtype": T.StringType(), "coerce": True},
+            {"val_a": "string", "val_b": "string"},
+        ),
+    ],
+)
+def test_pyspark_coerce_columns(
+    spark_session, columns, schema_kwargs, expected_dtypes, request
+):
+    """Test coercion of regex, untyped and dataframe-level dtype columns."""
+    spark = request.getfixturevalue(spark_session)
+    df = spark.createDataFrame([(1, 2)], schema=["val_a", "val_b"])
+
+    df_out, errors = validate_collecting_errors(
+        DataFrameSchema(columns, **schema_kwargs), df
+    )
+
+    assert errors == {}
+    assert dict(df_out.dtypes) == expected_dtypes
