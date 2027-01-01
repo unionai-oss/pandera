@@ -1062,6 +1062,65 @@ def test_dataframe_validation_errors_unique_key():
         )
 
 
+@pytest.mark.xfail(
+    condition=CONFIG.use_narwhals_backend,
+    reason="Narwhals backend does not implement Check.unique_values_eq",
+    strict=True,
+)
+@pytest.mark.parametrize(
+    "data,nullable",
+    [
+        # an element-wise check and a scalar check both fail
+        ({"a": [-1, 5]}, False),
+        # the not-nullable check and a scalar check both fail
+        ({"a": [1, None]}, False),
+    ],
+)
+def test_lazy_validation_mixes_scalar_and_row_failure_cases(data, nullable):
+    """Scalar failure cases stack with row-level ones under lazy=True."""
+    schema = DataFrameSchema(
+        {
+            "a": Column(
+                pl.Int64,
+                [C.gt(0), C.unique_values_eq([1, 2])],
+                nullable=nullable,
+            )
+        }
+    )
+    with pytest.raises(pa.errors.SchemaErrors) as exc:
+        schema.validate(pl.DataFrame(data, schema={"a": pl.Int64}), lazy=True)
+
+    failure_cases = exc.value.failure_cases
+    assert failure_cases.schema["failure_case"] == pl.Utf8
+    scalar_case = failure_cases.filter(
+        pl.col("check") == "unique_values_eq([1, 2])"
+    )
+    assert scalar_case["failure_case"].to_list() == ["false"]
+    assert scalar_case["index"].to_list() == [None]
+    assert failure_cases.filter(pl.col("index").is_not_null()).height == 1
+
+
+@pytest.mark.xfail(
+    condition=CONFIG.use_narwhals_backend,
+    reason="Narwhals backend does not implement Check.unique_values_eq",
+    strict=True,
+)
+def test_lazy_validation_mixes_scalar_failure_case_dtypes():
+    """Scalar failure cases of different dtypes stack under lazy=True."""
+    schema = DataFrameSchema(
+        {
+            "a": Column(pl.Int64, C.unique_values_eq([1, 2])),
+            "b": Column(pl.Int64),
+        }
+    )
+    with pytest.raises(pa.errors.SchemaErrors) as exc:
+        schema.validate(pl.DataFrame({"a": [1, 3]}), lazy=True)
+
+    failure_cases = exc.value.failure_cases
+    assert failure_cases.schema["failure_case"] == pl.Utf8
+    assert sorted(failure_cases["failure_case"].to_list()) == ["b", "false"]
+
+
 @pytest.fixture
 def lf_with_nested_types():
     return pl.LazyFrame(

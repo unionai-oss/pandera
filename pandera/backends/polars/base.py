@@ -28,6 +28,27 @@ def is_float_dtype(check_obj: pl.LazyFrame, selector):
     )
 
 
+def _failure_case_to_utf8(failure_cases_df: pl.DataFrame) -> pl.DataFrame:
+    """Cast the ``failure_case`` column of a failure-case report to Utf8.
+
+    Nested dtypes (List, Array, Struct, and arbitrary nestings thereof)
+    cannot be cast directly to Utf8. JSON-encode them via a singleton struct
+    wrapper, then strip the wrapper so the failure-case report keeps the
+    column's own shape.
+    """
+    failure_case_dtype = failure_cases_df.schema["failure_case"]
+    if isinstance(failure_case_dtype, (pl.List, pl.Array, pl.Struct)):
+        return failure_cases_df.with_columns(
+            failure_case=(
+                pl.struct(pl.col("failure_case").alias("v"))
+                .struct.json_encode()
+                .str.slice(5)
+                .str.head(-1)
+            )
+        )
+    return failure_cases_df.with_columns(pl.col("failure_case").cast(pl.Utf8))
+
+
 class PolarsSchemaBackend(BaseSchemaBackend):
     """Backend for Polars LazyFrame schema."""
 
@@ -183,23 +204,7 @@ class PolarsSchemaBackend(BaseSchemaBackend):
                         {err.failure_cases.columns[0]: "failure_case"}
                     )
 
-                # Nested dtypes (List, Array, Struct, and arbitrary
-                # nestings thereof) cannot be cast directly to Utf8.
-                # JSON-encode via a singleton struct wrapper, then
-                # strip the wrapper so the failure-case report keeps
-                # the column's own shape.
-                failure_case_dtype = failure_cases_df.schema["failure_case"]
-                if isinstance(
-                    failure_case_dtype, (pl.List, pl.Array, pl.Struct)
-                ):
-                    failure_cases_df = failure_cases_df.with_columns(
-                        failure_case=(
-                            pl.struct(pl.col("failure_case").alias("v"))
-                            .struct.json_encode()
-                            .str.slice(5)
-                            .str.head(-1)
-                        )
-                    )
+                failure_cases_df = _failure_case_to_utf8(failure_cases_df)
 
                 failure_cases_df = failure_cases_df.with_columns(
                     schema_context=pl.lit(err.schema.__class__.__name__),
@@ -236,6 +241,17 @@ class PolarsSchemaBackend(BaseSchemaBackend):
 
             failure_case_collection.append(failure_cases_df)
 
+        # Scalar failure cases keep their own dtype (e.g. Boolean for a
+        # scalar check, List for missing columns), while row-level failure
+        # cases are cast to Utf8 above. Cast them all to Utf8 when they differ
+        # so that they can be stacked into one report.
+        if (
+            len({df.schema["failure_case"] for df in failure_case_collection})
+            > 1
+        ):
+            failure_case_collection = [
+                _failure_case_to_utf8(df) for df in failure_case_collection
+            ]
         failure_cases = pl.concat(failure_case_collection)
 
         error_handler = ErrorHandler()
