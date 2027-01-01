@@ -7,6 +7,7 @@ import warnings
 from collections.abc import Callable
 from typing import Any, TypeVar
 
+import numpy as np
 import pandas as pd
 from pydantic import BaseModel
 
@@ -853,6 +854,22 @@ class DataFrameSchemaBackend(PandasSchemaBackend):
                 )
                 return obj
 
+        def _fill_default(column, dtype, default):
+            """Fill missing values before coercing to numpy int or bool."""
+            dtype = getattr(dtype, "type", None)
+            if (
+                isinstance(dtype, np.dtype)
+                and dtype.kind in "biu"
+                and pd.notna(default)
+                and column.isna().to_numpy().any()
+            ):
+                # these dtypes can't hold missing values
+                try:
+                    return column.fillna(default)
+                except (TypeError, ValueError, OverflowError):
+                    pass
+            return column
+
         for colname, col_schema in schema.columns.items():
             if col_schema.regex:
                 try:
@@ -874,7 +891,18 @@ class DataFrameSchemaBackend(PandasSchemaBackend):
                         _col_schema = copy.deepcopy(col_schema)
                         _col_schema.coerce = True
                         obj[matched_colname] = _try_coercion(
-                            _col_schema.coerce_dtype, obj[matched_colname]
+                            _col_schema.coerce_dtype,
+                            _fill_default(
+                                obj[matched_colname],
+                                col_schema.dtype,
+                                col_schema.default,
+                            ),
+                        )
+                    elif schema.dtype is not None:
+                        obj[matched_colname] = _fill_default(
+                            obj[matched_colname],
+                            schema.dtype,
+                            col_schema.default,
                         )
             elif (
                 (col_schema.coerce or schema.coerce)
