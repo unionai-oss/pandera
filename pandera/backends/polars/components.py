@@ -80,6 +80,15 @@ class ColumnBackend(PolarsSchemaBackend):
             except SchemaErrors as exc:
                 error_handler.collect_errors(exc.schema_errors)
 
+        parser_errors = len(error_handler.schema_errors)
+        positions = None
+        checked = check_obj
+        if schema.drop_invalid_rows:
+            checked, positions = self._sample_for_drop(
+                check_obj, head, tail, sample, random_state
+            )
+            head = tail = sample = None
+
         if getattr(schema, "regex", False):
             # Validate each regex-matched column separately so errors report
             # the actual column name (e.g. "var_3") instead of the pattern
@@ -109,7 +118,7 @@ class ColumnBackend(PolarsSchemaBackend):
             _orig_name = schema.name
             _orig_regex = schema.regex
             for column_name in column_keys_to_check:
-                single_col_obj = check_obj.select(pl.col(column_name))
+                single_col_obj = checked.select(pl.col(column_name))
                 schema.name = column_name
                 schema.regex = False
                 try:
@@ -129,7 +138,7 @@ class ColumnBackend(PolarsSchemaBackend):
             error_handler = self.run_checks_and_handle_errors(
                 error_handler,
                 schema,
-                check_obj,
+                checked,
                 head=head,
                 tail=tail,
                 sample=sample,
@@ -140,7 +149,7 @@ class ColumnBackend(PolarsSchemaBackend):
             if lazy:
                 if getattr(schema, "drop_invalid_rows", False):
                     check_obj = self.drop_invalid_rows(
-                        check_obj, error_handler
+                        check_obj, error_handler, positions, parser_errors
                     )
                 else:
                     raise SchemaErrors(

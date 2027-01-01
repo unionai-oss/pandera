@@ -113,16 +113,19 @@ class DataFrameSchemaBackend(PolarsSchemaBackend):
         check_obj_parsed = _to_frame_kind(check_lf, return_type)
 
         # subsample the check object if head, tail, or sample are specified
-        sample = self.subsample(
-            check_obj_parsed,
-            head,
-            tail,
-            sample,
-            random_state,
-        )
+        parser_errors = len(error_handler.schema_errors)
+        positions = None
+        if schema.drop_invalid_rows:
+            subset, positions = self._sample_for_drop(
+                check_obj_parsed, head, tail, sample, random_state
+            )
+        else:
+            subset = self.subsample(
+                check_obj_parsed, head, tail, sample, random_state
+            )
         # all checks after subsampling are run on lazyframe
-        sample_lf = _to_lazy(sample)
-        is_subsampled = sample is not check_obj_parsed
+        sample_lf = _to_lazy(subset)
+        is_subsampled = subset is not check_obj_parsed
 
         core_checks = [
             (self.check_column_presence, (check_lf, schema, column_info)),
@@ -166,7 +169,7 @@ class DataFrameSchemaBackend(PolarsSchemaBackend):
         if error_handler.collected_errors:
             if getattr(schema, "drop_invalid_rows", False):
                 check_obj_parsed = self.drop_invalid_rows(
-                    check_obj_parsed, error_handler
+                    check_obj_parsed, error_handler, positions, parser_errors
                 )
             else:
                 raise SchemaErrors(
