@@ -3753,3 +3753,35 @@ def test_schema_column_default_handle_nans(
     df = pd.DataFrame({"column1": [input_value]})
     schema.validate(df, inplace=True)
     assert df.iloc[0]["column1"] == default
+
+
+@pytest.mark.parametrize(
+    "schema, obj",
+    [
+        (
+            DataFrameSchema(
+                {"a": Column(int, Check(lambda s: s.sum() > 100))},
+                drop_invalid_rows=True,
+            ),
+            pd.DataFrame({"a": [1, 2]}),
+        ),
+        (
+            DataFrameSchema(
+                checks=Check(lambda df: len(df) > 100), drop_invalid_rows=True
+            ),
+            pd.DataFrame({"a": [1, 2]}),
+        ),
+        (
+            SeriesSchema(
+                int,
+                Check(lambda s: s.sum() > 100),
+                drop_invalid_rows=True,
+            ),
+            pd.Series([1, 2]),
+        ),
+    ],
+)
+def test_drop_invalid_rows_with_boolean_check(schema, obj):
+    """A check which returns a single bool names no row to drop."""
+    with pytest.raises(errors.SchemaErrors):
+        schema.validate(obj, lazy=True)
