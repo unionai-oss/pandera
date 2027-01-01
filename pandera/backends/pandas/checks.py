@@ -12,6 +12,7 @@ from pandera.api.pandas.types import (
     GroupbyObject,
     is_bool,
     is_field,
+    is_multiindex,
     is_table,
     is_table_or_field,
 )
@@ -307,6 +308,10 @@ class PandasCheckBackend(BaseCheckBackend):
             cases = select_failure_cases[col].rename("failure_case").dropna()
             if len(cases) == 0:
                 continue
+            if is_multiindex(cases.index):
+                # use one label per row, formatted like the failure cases of
+                # row-wise and column checks, see reshape_failure_cases.
+                cases.index = cases.index.map(str)
             failure_cases_list.append(
                 cases.to_frame()
                 .assign(column=col)

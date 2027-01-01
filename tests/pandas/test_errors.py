@@ -30,6 +30,7 @@ from pandera.errors import (
     ReducedPickleExceptionBase,
     SchemaError,
     SchemaErrors,
+    SchemaWarning,
 )
 from pandera.pandas import (
     Category,
@@ -368,6 +369,54 @@ def test_failed_check_reports_row_labels(as_dataframe):
         exc.value
     )
     assert exc.value.failure_cases["index"].tolist() == ["r02", "r04"]
+
+
+@pytest.fixture
+def multiindex_orders() -> pd.DataFrame:
+    """Dataframe with one invalid value in each of the last two rows."""
+    return pd.DataFrame(
+        {"price": [10, -1, 7], "qty": [1, 2, -3]},
+        index=pd.MultiIndex.from_tuples(
+            [("AAPL", 1), ("AAPL", 2), ("MSFT", 1)], names=["ticker", "day"]
+        ),
+    )
+
+
+@pytest.mark.parametrize("lazy", [False, True])
+def test_dataframe_check_failure_cases_with_multiindex(
+    multiindex_orders, lazy
+):
+    """Checks with a dataframe output report the rows of a MultiIndex."""
+    schema = DataFrameSchema(checks=Check.ge(0))
+
+    with pytest.raises(SchemaErrors if lazy else SchemaError) as exc:
+        schema.validate(multiindex_orders, lazy=lazy)
+
+    failure_cases = exc.value.failure_cases
+    assert failure_cases["failure_case"].tolist() == [
+        {"price": -1},
+        {"qty": -3},
+    ]
+    assert failure_cases["index"].tolist() == ["('AAPL', 2)", "('MSFT', 1)"]
+
+
+def test_dataframe_check_raise_warning_with_multiindex(multiindex_orders):
+    """A failing check with raise_warning=True doesn't raise an error."""
+    schema = DataFrameSchema(checks=Check.ge(0, raise_warning=True))
+
+    with pytest.warns(SchemaWarning, match="AAPL"):
+        validated = schema.validate(multiindex_orders)
+
+    pd.testing.assert_frame_equal(validated, multiindex_orders)
+
+
+def test_dataframe_check_drop_invalid_rows_with_multiindex(multiindex_orders):
+    """Rows that fail a check with a dataframe output are dropped."""
+    schema = DataFrameSchema(checks=Check.ge(0), drop_invalid_rows=True)
+
+    validated = schema.validate(multiindex_orders, lazy=True)
+
+    pd.testing.assert_frame_equal(validated, multiindex_orders.iloc[[0]])
 
 
 def test_failure_message_without_row_labels():
