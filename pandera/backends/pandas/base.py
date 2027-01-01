@@ -56,22 +56,29 @@ class PandasSchemaBackend(BaseSchemaBackend):
         sample: int | None = None,
         random_state: int | None = None,
     ):
-        pandas_obj_subsample = []
-        if head is not None:
-            pandas_obj_subsample.append(check_obj.head(head))
-        if tail is not None:
-            pandas_obj_subsample.append(check_obj.tail(tail))
-        if sample is not None:
-            pandas_obj_subsample.append(
-                check_obj.sample(sample, random_state=random_state)
-            )
-        return (
-            check_obj
-            if not pandas_obj_subsample
-            else pd.concat(pandas_obj_subsample).pipe(
-                lambda x: x[~x.index.duplicated()]
-            )
+        if head is None and tail is None and sample is None:
+            return check_obj
+
+        # Select native pandas rows by position: distinct rows may share
+        # index labels, and one row may appear in more than one subset.
+        native_pandas = isinstance(check_obj, (pd.Series, pd.DataFrame))
+        source = (
+            pd.DataFrame(index=pd.RangeIndex(len(check_obj)))
+            if native_pandas
+            else check_obj
         )
+        subsets = []
+        if head is not None:
+            subsets.append(source.head(head))
+        if tail is not None:
+            subsets.append(source.tail(tail))
+        if sample is not None:
+            subsets.append(source.sample(sample, random_state=random_state))
+
+        combined = pd.concat(subsets)
+        if native_pandas:
+            return check_obj.iloc[combined.index.drop_duplicates()]
+        return combined[~combined.index.duplicated()]
 
     def run_parser(
         self,
