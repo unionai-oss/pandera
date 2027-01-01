@@ -12,6 +12,7 @@ from pandera.api.polars.types import PolarsData
 from pandera.backends.base import CoreCheckResult
 from pandera.backends.polars.base import PolarsSchemaBackend, is_float_dtype
 from pandera.backends.polars.utils import horizontal_concat
+from pandera.backends.utils import convert_uniquesettings
 from pandera.config import ValidationDepth, ValidationScope, get_config_context
 from pandera.constants import CHECK_OUTPUT_KEY
 from pandera.errors import (
@@ -315,11 +316,17 @@ class ColumnBackend(PolarsSchemaBackend):
                 )
             ]
 
+        keep = convert_uniquesettings(schema.report_duplicates)
+        if keep == "first":
+            is_duplicated = pl.col("*").is_first_distinct().not_()
+        elif keep == "last":
+            is_duplicated = pl.col("*").is_last_distinct().not_()
+        else:
+            is_duplicated = pl.col("*").is_duplicated()
+
         results = []
         duplicates = (
-            check_obj.select(schema.selector)
-            .collect()
-            .select(pl.col("*").is_duplicated())
+            check_obj.select(schema.selector).collect().select(is_duplicated)
         )
         for column in duplicates.columns:
             if duplicates.select(pl.col(column).any()).item():
