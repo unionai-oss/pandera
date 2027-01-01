@@ -4,7 +4,7 @@ import os
 import sys
 import warnings
 from pathlib import Path
-from typing import Literal, Optional, overload
+from typing import Any, Literal, Optional, overload
 
 import pandas as pd
 
@@ -227,7 +227,7 @@ class DataFrameSchema(_DataFrameSchema[pd.DataFrame]):
                 random_state=random_state,
                 lazy=lazy,
                 inplace=inplace,
-                meta=check_obj,
+                meta=self._get_dask_meta(check_obj),
             )
             return check_obj.pandera.add_schema(self)
 
@@ -240,6 +240,44 @@ class DataFrameSchema(_DataFrameSchema[pd.DataFrame]):
             lazy=lazy,
             inplace=inplace,
         )
+
+    def _get_dask_meta(self, check_obj: Any) -> pd.DataFrame:
+        """Get the dask metadata of the validated dataframe.
+
+        Dask needs to know the columns of the validated dataframe before it is
+        computed, and ``add_missing_columns`` and ``strict="filter"`` change
+        them.
+
+        :param check_obj: dask dataframe to validate.
+        :returns: empty dataframe describing the validated dask dataframe.
+        """
+        meta = check_obj._meta
+        if not (self.add_missing_columns or self.strict == "filter"):
+            return meta
+
+        from pandera.backends.pandas.container import DataFrameSchemaBackend
+
+        backend = DataFrameSchemaBackend()
+        try:
+            column_info = backend.collect_column_info(meta, self)
+            result = backend.add_missing_columns(meta, self, column_info)
+            result = backend.strict_filter_columns(result, self, column_info)
+            if self.add_missing_columns:
+                # the categories of an added column are only known if there
+                # are rows
+                added = backend._construct_missing_df(
+                    pd.DataFrame(index=[0]),
+                    {
+                        name: self.columns[name]
+                        for name in column_info.absent_column_names
+                    },
+                )
+                result = result.astype(added.dtypes)
+            return result
+        except Exception:
+            # each partition goes through the same steps, so the error is
+            # raised when the dask dataframe is computed
+            return meta
 
     def _validate(
         self,
