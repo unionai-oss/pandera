@@ -3026,6 +3026,69 @@ def test_series_default_with_incorrect_dtype_raises_error():
 
 
 @pytest.mark.parametrize(
+    "dtype,default",
+    [(str, "a default"), (bool, True), (bool, False)],
+)
+def test_default_that_does_not_fit_nan_column_dtype(dtype, default):
+    """A default that doesn't fit an all-NaN float64 column fills it without
+    relying on pandas' implicit fillna upcast, which pandas 3.1 deprecates."""
+    schema = DataFrameSchema({"column1": Column(dtype, default=default)})
+    df = pd.DataFrame({"column1": [np.nan]})
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+        validated = schema.validate(df)
+    assert validated.iloc[0]["column1"] == default
+
+
+def test_series_default_with_incorrect_dtype_no_fillna_warning():
+    """An int default on a str series still raises SchemaError, without a
+    pandas fillna deprecation warning on the way."""
+    series_schema = SeriesSchema(str, default=1)
+    series = pd.Series(["the first", None])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+        with pytest.raises(errors.SchemaError):
+            series_schema.validate(series)
+
+
+@pytest.mark.parametrize(
+    "series,default,expected_dtype",
+    [
+        (pd.Series([1.0, np.nan]), 2, "float64"),
+        (pd.Series([1.0, np.nan]), "x", "object"),
+        (pd.Series(pd.to_datetime(["2020-01-01", None])), 5, "object"),
+        (pd.Series(["a", None], dtype="string"), 1, "object"),
+    ],
+)
+def test_fillna_default_upcasts_without_warning(
+    series, default, expected_dtype
+):
+    """Defaults that fit keep the dtype; any that don't are filled on an
+    explicit object upcast instead of fillna's deprecated implicit one."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+        filled = ArraySchemaBackend._fillna_default(series, default)
+    assert filled.dtype == expected_dtype
+    assert filled.iloc[1] == default
+
+
+def test_fillna_default_falls_back_on_type_error(monkeypatch):
+    """Once pandas raises instead of upcasting, the default still gets
+    filled on an object copy of the series."""
+    fillna = pd.Series.fillna
+
+    def strict_fillna(self, value, *args, **kwargs):
+        if self.dtype != object:
+            raise TypeError("incompatible fill value")
+        return fillna(self, value, *args, **kwargs)
+
+    monkeypatch.setattr(pd.Series, "fillna", strict_fillna)
+    filled = ArraySchemaBackend._fillna_default(pd.Series([1.0, np.nan]), "x")
+    assert filled.dtype == object
+    assert filled.tolist() == [1.0, "x"]
+
+
+@pytest.mark.parametrize(
     "dataframe_schema,dataframe,expected_dataframe",
     [
         (
