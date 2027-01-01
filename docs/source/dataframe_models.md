@@ -87,6 +87,31 @@ Note that {class}`~pandera.api.dataframe.model_components.Field` s apply to both
 {class}`~pandera.api.pandas.components.Column` and {class}`~pandera.api.pandas.components.Index`
 objects, exposing the built-in {class}`Check` s via key-word arguments.
 
+### Typing namespace convention
+
+When annotating functions with dataframe types, we recommend importing the
+backend-specific typing module under the short alias `pat`:
+
+```python
+import pandera.pandas as pa
+import pandera.typing.pandas as pat
+
+@pa.check_types
+def transform(df: pat.DataFrame[InputSchema]) -> pat.DataFrame[OutputSchema]:
+    return df
+```
+
+For other backends, import the corresponding backend typing module explicitly
+(with the backend package installed), for example:
+
+- `import pandera.typing.polars as pat` (`pat.DataFrame`, `pat.LazyFrame`)
+- `import pandera.typing.ibis as pat` (`pat.Table`)
+- `import pandera.typing.pyspark as pat` / `import pandera.typing.pyspark_sql as pat` (`pat.DataFrame`)
+- `import pandera.typing.dask as pat` / `import pandera.typing.modin as pat` / `import pandera.typing.geopandas as pat`
+
+The top-level `pandera.typing` namespace re-exports pandas types for backwards
+compatibility.
+
 *(New in 0.6.2)* When you access a class attribute defined on the schema,
 it will return the name of the column used in the validated `pd.DataFrame`.
 In the example above, this will simply be the string `"year"`.
