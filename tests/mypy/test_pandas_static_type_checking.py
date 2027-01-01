@@ -300,6 +300,7 @@ def test_pandas_stubs_false_positives(
         "pandera_types",
         "pandas_series",
         "pandera_model_column_attrs",
+        "pandas_model_return_types",
     ],
 )
 def test_pandas_modules_importable(module):
@@ -313,3 +314,74 @@ def test_pandas_modules_importable(module):
             "pandas-stubs library"
         )
     importlib.import_module(f"tests.mypy.pandas_modules.{module}")
+
+
+@pytest.mark.parametrize(
+    ["config", "expected_errors"],
+    [
+        [
+            "no_plugin.ini",
+            [
+                {
+                    "msg": 'Incompatible types in assignment (expression has type "UserModel", variable has type "DataFrame[UserModel]")',
+                    "errcode": "assignment",
+                }
+            ],
+        ],
+        ["plugin_mypy_silent.ini", []],
+    ],
+)
+def test_mypy_pandas_model_return_types(
+    config: str, expected_errors: list[dict[str, str]]
+) -> None:
+    """Check that DataFrameModel(...), validate, example, and empty return DataFrame[Self]."""
+    cache_dir = str(
+        test_module_dir
+        / ".mypy_cache"
+        / f"pandas_model_return_types-{config.replace('.', '_')}"
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "mypy",
+            str(
+                test_module_dir
+                / "pandas_modules"
+                / "pandas_model_return_types.py"
+            ),
+            "--cache-dir",
+            cache_dir,
+            "--config-file",
+            str(test_module_dir / "config" / config),
+        ],
+        check=False,
+        text=True,
+        capture_output=True,
+    )
+    assert result.returncode in (0, 1), result.stdout + result.stderr
+    resulting_errors = _get_mypy_errors(
+        "pandas_model_return_types.py", result.stdout
+    )
+    assert resulting_errors == expected_errors
+
+
+def test_ty_pandas_model_return_types_no_plugin() -> None:
+    """Check pandas DataFrameModel return types with ty and no plugin."""
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "ty",
+            "check",
+            str(
+                test_module_dir
+                / "pandas_modules"
+                / "pandas_model_return_types.py"
+            ),
+        ],
+        check=False,
+        text=True,
+        capture_output=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

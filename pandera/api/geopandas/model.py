@@ -44,6 +44,11 @@ class GeoDataFrameModel(DataFrameModel):
         schema = super().build_schema_(**kwargs)
         return GeoDataFrameSchema._from_dataframe_schema(schema)
 
+    @docstring_substitution(validate_doc=BaseSchema.validate.__doc__)
+    def __new__(cls: type[Self], *args, **kwargs) -> GeoDataFrameT[Self]:  # type: ignore [misc]
+        """%(validate_doc)s"""
+        return cast("GeoDataFrameT[Self]", cls.validate(*args, **kwargs))
+
     @classmethod
     @docstring_substitution(validate_doc=BaseSchema.validate.__doc__)
     def validate(

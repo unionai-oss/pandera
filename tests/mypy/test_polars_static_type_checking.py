@@ -4,6 +4,7 @@ This module uses subprocess and pytest to capture the output
 of calling mypy on the python modules in the tests/mypy/polars_modules folder.
 """
 
+import importlib
 import os
 import subprocess
 import sys
@@ -125,3 +126,88 @@ def test_ty_polars_typing_field_type_no_plugin() -> None:
         capture_output=True,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    ["config", "expected_errors"],
+    [
+        [
+            "no_plugin.ini",
+            [
+                'Incompatible types in assignment (expression has type "UserModel", variable has type "DataFrame[UserModel]")',
+                'Incompatible types in assignment (expression has type "UserModel", variable has type "LazyFrame[UserModel]")',
+            ],
+        ],
+        ["plugin_mypy_silent.ini", []],
+    ],
+)
+def test_mypy_polars_model_return_types(
+    config: str, expected_errors: list[str]
+) -> None:
+    """Check that Polars DataFrameModel(...), validate, example, and empty return typed frames."""
+    pytest.importorskip("polars")
+
+    cache_dir = str(
+        test_module_dir
+        / ".mypy_cache"
+        / f"polars_model_return_types-{config.replace('.', '_')}"
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "mypy",
+            str(
+                test_module_dir
+                / "polars_modules"
+                / "polars_model_return_types.py"
+            ),
+            "--cache-dir",
+            cache_dir,
+            "--config-file",
+            str(test_module_dir / "config" / config),
+        ],
+        check=False,
+        text=True,
+        capture_output=True,
+    )
+    assert result.returncode in (0, 1), result.stdout + result.stderr
+    resulting_errors = _get_mypy_errors(
+        "polars_model_return_types.py", result.stdout
+    )
+    assert len(expected_errors) == len(resulting_errors), (
+        f"Expected {expected_errors}, got {resulting_errors}"
+    )
+    for expected, error in zip(expected_errors, resulting_errors):
+        assert expected in error
+
+
+def test_ty_polars_model_return_types_no_plugin() -> None:
+    """Check Polars DataFrameModel return types with ty and no plugin."""
+    pytest.importorskip("polars")
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "ty",
+            "check",
+            str(
+                test_module_dir
+                / "polars_modules"
+                / "polars_model_return_types.py"
+            ),
+        ],
+        check=False,
+        text=True,
+        capture_output=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_polars_model_return_types_runtime() -> None:
+    """Execute polars_model_return_types at runtime."""
+    pytest.importorskip("polars")
+    importlib.import_module(
+        "tests.mypy.polars_modules.polars_model_return_types"
+    )
