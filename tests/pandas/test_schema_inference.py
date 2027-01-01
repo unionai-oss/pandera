@@ -7,7 +7,7 @@ import pandas as pd
 import pytest
 
 import pandera.pandas as pa
-from pandera.errors import SchemaError
+from pandera.errors import SchemaError, SchemaInitError
 from pandera.schema_inference.pandas import (
     infer_dataframe_schema,
     infer_schema,
@@ -151,3 +151,15 @@ def test_infer_series_schema_preserves_large_integer_bounds(
         schema.validate(pd.Series([lo - 1], dtype=dtype))
     with pytest.raises(SchemaError, match="less_than_or_equal_to"):
         schema.validate(pd.Series([hi + 1], dtype=dtype))
+
+
+def test_infer_schema_duplicate_column_names() -> None:
+    """Inference raises a clear error when column names are duplicated.
+
+    A duplicated label makes ``df[col]`` return a DataFrame, so the dtype of
+    the column cannot be inferred. The failure is reported as a
+    SchemaInitError naming the duplicated labels instead of an AttributeError.
+    """
+    dataframe = pd.DataFrame([[1, 2], [3, 4]], columns=["a", "a"])
+    with pytest.raises(SchemaInitError, match="duplicate column names"):
+        infer_schema(dataframe)

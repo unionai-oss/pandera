@@ -5,7 +5,7 @@ from typing import Any, Union
 
 import pandas as pd
 
-from pandera import dtypes
+from pandera import dtypes, errors
 from pandera.engines import pandas_engine
 from pandera.schema_statistics.common import (
     parse_check_statistics,  # noqa: F401  (re-exported for compatibility)
@@ -24,6 +24,14 @@ def infer_dataframe_statistics(
         validating after a column's dtype is updated (e.g. together with a
         parser).
     """
+    if df.columns.has_duplicates:
+        duplicated = df.columns[df.columns.duplicated()].unique().tolist()
+        raise errors.SchemaInitError(
+            "Cannot infer a schema from a DataFrame with duplicate column "
+            f"names: {duplicated}. Rename or drop the duplicated columns "
+            "before inferring a schema."
+        )
+
     nullable_columns = df.isna().any()
     inferred_column_dtypes = {col: _get_array_type(df[col]) for col in df}
     column_statistics = {
