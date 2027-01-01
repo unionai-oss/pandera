@@ -732,10 +732,25 @@ def check_types(
         if data_container_type and from_format:
             arg_value = data_container_type.from_format(arg_value, config)
 
+        # A model-annotated argument has to be an instance of the
+        # corresponding data container. Returning scalars and plain
+        # containers unchanged here silently skipped validation altogether
+        # (e.g. a ``str`` accepted for a ``DataFrame[Model]`` parameter), so
+        # raise instead. ``SchemaError`` keeps unions such as
+        # ``Union[DataFrame[Model], int]`` working: the union helper falls
+        # through to the remaining members on a schema error.
         if isinstance(
             arg_value, (int, str, bool, float, dict, list, tuple, set)
         ):
-            return arg_value
+            container_name = getattr(data_container_type, "__name__", None)
+            raise errors.SchemaError(
+                schema=schema,
+                data=arg_value,
+                message=(
+                    f"expected {container_name or 'data container'}, got "
+                    f"{type(arg_value).__name__}"
+                ),
+            )
 
         arg_value = schema.validate(
             arg_value,

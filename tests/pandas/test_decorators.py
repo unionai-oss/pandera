@@ -1474,6 +1474,51 @@ def test_check_types_non_dataframes() -> None:
 
 
 @pytest.mark.parametrize(
+    "bad_value",
+    ["not_a_dataframe", 5, 1.5, True, [1, 2], {"a": 1}, (1, 2)],
+    ids=["str", "int", "float", "bool", "list", "dict", "tuple"],
+)
+def test_check_types_non_dataframe_model_input(bad_value: typing.Any) -> None:
+    """A model-annotated argument must not be silently passed through.
+
+    Passing a scalar or a plain container to a ``DataFrame[Schema]``
+    annotated parameter used to skip validation altogether.
+    """
+
+    @check_types
+    def func(df: DataFrame[OnlyZeroesSchema]) -> DataFrame[OnlyZeroesSchema]:
+        return df
+
+    with pytest.raises(errors.SchemaError):
+        func(bad_value)  # type: ignore[arg-type]
+
+
+def test_check_types_non_dataframe_model_output() -> None:
+    """The same guard applies to model-annotated return values."""
+
+    @check_types
+    def func() -> DataFrame[OnlyZeroesSchema]:
+        return "not_a_dataframe"  # type: ignore[return-value]
+
+    with pytest.raises(errors.SchemaError):
+        func()
+
+
+def test_check_types_non_dataframe_model_in_union() -> None:
+    """Other union members still validate when the dataframe does not."""
+
+    @check_types
+    def func(
+        val: typing.Union[DataFrame[OnlyZeroesSchema], int],
+    ) -> typing.Union[DataFrame[OnlyZeroesSchema], int]:
+        return val
+
+    assert func(5) == 5
+    assert func("5") == "5"  # type: ignore[arg-type]
+    assert isinstance(func(pd.DataFrame({"a": [0, 0]})), pd.DataFrame)
+
+
+@pytest.mark.parametrize(
     "test_value",
     [
         None,
