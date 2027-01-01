@@ -234,6 +234,146 @@ def notin(data: PandasData, forbidden_values: Iterable) -> PandasData:
     return ~data.isin(forbidden_values)
 
 
+_FLAG_CHARS = {
+    "a": re.A,
+    "i": re.I,
+    "L": re.L,
+    "m": re.M,
+    "s": re.S,
+    "u": re.U,
+    "x": re.X,
+}
+
+
+def _read_flags(p: str, i: int) -> tuple[int, int, int, str | None]:
+    add = remove = 0
+    j = i
+    neg = False
+    seen = False
+    while j < len(p) and p[j] in _FLAG_CHARS:
+        seen = True
+        if neg:
+            remove |= _FLAG_CHARS[p[j]]
+        else:
+            add |= _FLAG_CHARS[p[j]]
+        j += 1
+    if j < len(p) and p[j] == "-" and not neg:
+        neg = True
+        j += 1
+        while j < len(p) and p[j] in _FLAG_CHARS:
+            seen = True
+            remove |= _FLAG_CHARS[p[j]]
+            j += 1
+    if not seen or j >= len(p):
+        return 0, 0, i, None
+    if p[j] == ")":
+        return add, remove, j + 1, "global"
+    if p[j] == ":":
+        return add, remove, j + 1, "scoped"
+    return 0, 0, i, None
+
+
+def _strict_end_anchor_pattern(
+    pattern: Union[str, re.Pattern],
+) -> Union[str, re.Pattern]:
+    r"""Rewrite non-multiline ``$`` anchors to ``\Z``.
+
+    In Python's :mod:`re`, ``$`` matches at the end of the string *or* just
+    before a newline at the end of the string, so a pattern such as
+    ``^\d{3}$`` also matches ``"123\n"``. The polars backend uses a regex
+    engine where ``$`` only matches at the very end of the string. ``\Z``
+    matches only at the very end of the string, so rewriting non-multiline
+    ``$`` anchors makes the pandas backend agree with polars.
+
+    ``$`` anchors inside a MULTILINE scope keep their meaning, as do literal
+    ``$`` characters (escaped or inside a character class). If there is
+    nothing to rewrite, the pattern is returned unchanged.
+    """
+    original = pattern
+    compiled_flags = 0
+    if isinstance(pattern, re.Pattern):
+        compiled_flags = pattern.flags
+        source = pattern.pattern
+    else:
+        source = pattern
+    if "$" not in source:
+        return original
+    out = []
+    stack = []
+    flags = compiled_flags
+    i, n = 0, len(source)
+    changed = False
+    while i < n:
+        c = source[i]
+        verbose = bool(flags & re.X)
+        if c == "\\":
+            out.append(source[i : i + 2])
+            i += 2
+            continue
+        if verbose and c == "#":
+            j = source.find("\n", i)
+            j = n if j == -1 else j
+            out.append(source[i:j])
+            i = j
+            continue
+        if c == "[":
+            j = i + 1
+            if j < n and source[j] == "^":
+                j += 1
+            if j < n and source[j] == "]":
+                j += 1
+            while j < n and source[j] != "]":
+                j += 2 if source[j] == "\\" else 1
+            j = min(j + 1, n)
+            out.append(source[i:j])
+            i = j
+            continue
+        if c == "(":
+            if source.startswith("(?#", i):
+                j = source.find(")", i + 3)
+                j = n if j == -1 else j + 1
+                out.append(source[i:j])
+                i = j
+                continue
+            if source.startswith("(?", i) and not source.startswith(
+                ("(?P<", "(?P="), i
+            ):
+                add, remove, j, kind = _read_flags(source, i + 2)
+                if kind == "global":
+                    flags = (flags | add) & ~remove
+                    out.append(source[i:j])
+                    i = j
+                    continue
+                if kind == "scoped":
+                    stack.append(flags)
+                    flags = (flags | add) & ~remove
+                    out.append(source[i:j])
+                    i = j
+                    continue
+            stack.append(flags)
+            out.append(c)
+            i += 1
+            continue
+        if c == ")":
+            if stack:
+                flags = stack.pop()
+            out.append(c)
+            i += 1
+            continue
+        if c == "$" and not flags & re.M:
+            out.append(r"\Z")
+            changed = True
+        else:
+            out.append(c)
+        i += 1
+    if not changed:
+        return original
+    new = "".join(out)
+    if isinstance(original, re.Pattern):
+        return re.compile(new, compiled_flags)
+    return new
+
+
 @register_builtin_check(
     strategy=st.str_matches_strategy,
     constraint=cn.str_matches_constraint,
@@ -247,6 +387,7 @@ def str_matches(
 
     :param pattern: Regular expression pattern to use for matching.
     """
+    pattern = _strict_end_anchor_pattern(pattern)
     return data.str.match(cast(str, pattern), na=False)
 
 
@@ -263,6 +404,7 @@ def str_contains(
 
     :param pattern: Regular expression pattern to use for searching.
     """
+    pattern = _strict_end_anchor_pattern(pattern)
     return data.str.contains(cast(str, pattern), na=False)
 
 

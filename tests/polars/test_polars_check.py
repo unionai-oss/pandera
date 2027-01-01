@@ -605,3 +605,41 @@ def test_polars_notin_mixed_numeric_dtypes(
         # An ``is_in`` dtype crash must not masquerade as an expected
         # schema failure (the narwhals backend raises it on polars 2.x).
         assert "InvalidOperationError" not in str(exc_info.value)
+
+
+@pytest.mark.parametrize(
+    "check_name, pattern, values, expected_failures",
+    [
+        # GH#2824: polars already treats "$" as the very end of the string.
+        # Pin that behavior so it stays aligned with the pandas backend.
+        (
+            "str_matches",
+            r"^\d{3}$",
+            ["123", "123\n", "12", "1234"],
+            ["123\n", "12", "1234"],
+        ),
+        (
+            "str_contains",
+            "bar$",
+            ["bar", "bar\n", "xbary", "bar\nx"],
+            ["bar\n", "xbary", "bar\nx"],
+        ),
+        ("str_matches", r"^[$]$", ["$", "$\n"], ["$\n"]),
+        ("str_matches", "123", ["123", "123\n", "1234"], []),
+        ("str_matches", r"(?m)a$", ["a", "a\n", "a\nb"], []),
+    ],
+)
+def test_polars_str_regex_checks_dollar_is_strict_end_of_string(
+    check_name, pattern, values, expected_failures
+):
+    """ "$" in str_matches/str_contains rejects a trailing newline."""
+    df = pl.DataFrame({"s": values})
+    schema = pa.DataFrameSchema(
+        {"s": pa.Column(str, getattr(pa.Check, check_name)(pattern))}
+    )
+    try:
+        schema.validate(df, lazy=True)
+        failures = []
+    except pa.errors.SchemaErrors as err:
+        failures = err.failure_cases["failure_case"].to_list()
+    assert sorted(failures) == sorted(expected_failures)
