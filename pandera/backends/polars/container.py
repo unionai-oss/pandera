@@ -873,7 +873,8 @@ class DataFrameSchemaBackend(PolarsSchemaBackend):
 
                 passed = False
                 message = (
-                    f"columns '{(*subset,)}' not unique:\n{failure_cases}"
+                    f"columns '{(*subset,)}' not unique: "
+                    f"{failure_cases.head().select(subset).rows(named=True)}"
                 )
                 break
         return CoreCheckResult(
