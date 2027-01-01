@@ -2471,6 +2471,44 @@ def _roundtrip(schema, fmt, minimal):
     return local_dict["schema"]
 
 
+@pytest.mark.parametrize("minimal", [True, False])
+@pytest.mark.parametrize("multiindex", [False, True])
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"unique": True},
+        {"unique": True, "report_duplicates": "exclude_last"},
+        {"default": 7},
+        {"drop_invalid_rows": True},
+    ],
+)
+def test_to_script_preserves_index_options(options, multiindex, minimal):
+    """``to_script`` dropped index options that ``to_yaml`` keeps."""
+    index = pandera.Index(int, name="id", **options)
+    if multiindex:
+        index = pandera.MultiIndex([index, pandera.Index(int, name="other")])
+    schema = pandera.DataFrameSchema({"a": pandera.Column(int)}, index=index)
+
+    restored = _roundtrip(schema, "script", minimal)
+
+    level = restored.index.indexes[0] if multiindex else restored.index
+    for key, value in options.items():
+        assert getattr(level, key) == value, key
+    assert restored == schema
+
+
+@pytest.mark.parametrize("minimal", [True, False])
+def test_to_script_unique_index_still_enforced(minimal):
+    """A schema loaded from a script rejects a duplicated index."""
+    schema = pandera.DataFrameSchema(
+        {"a": pandera.Column(int)}, index=pandera.Index(int, unique=True)
+    )
+    frame = pd.DataFrame({"a": [1, 2]}, index=[3, 3])
+
+    with pytest.raises(pandera.errors.SchemaError):
+        _roundtrip(schema, "script", minimal).validate(frame)
+
+
 @pytest.mark.parametrize("fmt", ["yaml", "json", "script"])
 @pytest.mark.parametrize("minimal", [True, False])
 def test_io_roundtrip_preserves_multiindex_options(fmt, minimal):
