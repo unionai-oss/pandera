@@ -581,6 +581,25 @@ def test_drop_invalid_rows_nullable(
     assert validated_data.collect().equals(expected_valid_data.collect())
 
 
+@pytest.mark.xfail(
+    condition=CONFIG.use_narwhals_backend,
+    reason="Narwhals backend does not support dtype coercion",
+    strict=True,
+)
+def test_drop_invalid_rows_coerce():
+    """The rows left after dropping are coerced, and checked as such."""
+    schema = DataFrameSchema(
+        {
+            "numbers": Column(pl.Int64, C.gt(1), coerce=True),
+            "letters": Column(pl.String),
+        },
+        drop_invalid_rows=True,
+    )
+    data = pl.DataFrame({"numbers": ["1", "x", "3"], "letters": [*"abc"]})
+    expected = pl.DataFrame({"numbers": [3], "letters": ["c"]})
+    assert schema.validate(data, lazy=True).equals(expected)
+
+
 def test_drop_invalid_rows_nested_column():
     """A nested Column with drop_invalid_rows must drop the rows it fails on.
 
