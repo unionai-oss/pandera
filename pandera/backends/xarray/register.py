@@ -52,6 +52,7 @@ def register_xarray_backends(
                 Parser.register_backend(obj_type, XarrayParserBackend)
                 DatasetSchema.register_backend(obj_type, DatasetSchemaBackend)
             elif obj_type is xr.DataTree:
+                Check.register_backend(obj_type, XarrayCheckBackend)
                 DataTreeSchema.register_backend(
                     obj_type, DataTreeSchemaBackend
                 )

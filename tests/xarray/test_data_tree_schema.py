@@ -7,6 +7,7 @@ xr = pytest.importorskip("xarray")
 
 import pandera.errors  # noqa: E402
 from pandera.xarray import (  # noqa: E402
+    Check,
     Coordinate,
     DatasetSchema,
     DataTreeSchema,
@@ -253,4 +254,33 @@ class TestRootDataset:
             ),
         )
         with pytest.raises(pandera.errors.SchemaError):
+            schema.validate(simple_tree)
+
+
+# ===================================================================
+# Tree-level checks
+# ===================================================================
+
+
+class TestTreeChecks:
+    def test_passing_check(self, simple_tree):
+        schema = DataTreeSchema(checks=Check(lambda t: "surface" in t))
+        schema.validate(simple_tree)
+
+    @pytest.mark.parametrize("lazy", [True, False])
+    def test_failing_check(self, simple_tree, lazy):
+        schema = DataTreeSchema(checks=Check(lambda t: "missing" in t))
+        error = (
+            pandera.errors.SchemaErrors if lazy else pandera.errors.SchemaError
+        )
+        with pytest.raises(error):
+            schema.validate(simple_tree, lazy=lazy)
+
+    def test_failing_check_on_child_schema(self, simple_tree):
+        schema = DataTreeSchema(
+            children={
+                "surface": DataTreeSchema(checks=Check(lambda t: False)),
+            },
+        )
+        with pytest.raises(pandera.errors.SchemaError, match="surface"):
             schema.validate(simple_tree)
