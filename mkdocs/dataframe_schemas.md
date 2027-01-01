@@ -494,9 +494,9 @@ except pa.errors.SchemaError as exc:
 
 To control how unique errors are reported, the `report_duplicates` argument accepts:
 
-- `exclude_first`: (default) report all duplicates except first occurrence
+- `exclude_first`: report all duplicates except first occurrence
 - `exclude_last`: report all duplicates except last occurrence
-- `all`: report all duplicates
+- `all`: (default) report all duplicates
 
 ```python
 import pandas as pd
