@@ -908,6 +908,64 @@ def test_sample_dataframe_schema(df_basic, ldf_basic, ldf_schema_basic):
     assert validated_data.equals(df_basic)
 
 
+@pytest.mark.parametrize(
+    "subsample",
+    [
+        {"head": 3},
+        {"tail": 3},
+        {"head": 2, "tail": 2},
+        pytest.param(
+            {"sample": 3},
+            marks=pytest.mark.xfail(
+                condition=CONFIG.use_narwhals_backend,
+                reason="sample= parameter not supported in Narwhals backend",
+                raises=NotImplementedError,
+                strict=True,
+            ),
+        ),
+    ],
+)
+def test_subsample_keeps_rows_with_equal_values(subsample):
+    """Distinct rows with equal values are all validated."""
+    schema = DataFrameSchema({"col": Column(int, unique=True)})
+    with pytest.raises(pa.errors.SchemaError, match="not unique"):
+        schema.validate(pl.DataFrame({"col": [1, 1, 2]}), **subsample)
+
+
+@pytest.mark.parametrize(
+    "subsample",
+    [
+        {"head": 60, "tail": 60},
+        pytest.param(
+            {"head": 60, "sample": 60, "random_state": 0},
+            marks=pytest.mark.xfail(
+                condition=CONFIG.use_narwhals_backend,
+                reason="sample= parameter not supported in Narwhals backend",
+                raises=NotImplementedError,
+                strict=True,
+            ),
+        ),
+    ],
+)
+def test_subsample_overlapping_rows(subsample):
+    """Rows picked twice are validated once, in their original order."""
+    schema = DataFrameSchema(
+        {
+            "col": Column(
+                int,
+                C(
+                    lambda data: data.lazyframe.select(
+                        pl.col(data.key).diff().fill_null(1) > 0
+                    )
+                ),
+                unique=True,
+            )
+        }
+    )
+    df = pl.DataFrame({"col": range(100)})
+    assert schema.validate(df, **subsample).equals(df)
+
+
 @pytest.mark.parametrize("arg", ["exclude_first", "exclude_last"])
 def test_report_duplicates(arg):
     with pytest.warns(

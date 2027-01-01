@@ -21,7 +21,7 @@ from pandera.backends.narwhals.checks import (
     NarwhalsCheckBackend,
     _use_input_nullness,
 )
-from pandera.constants import CHECK_OUTPUT_KEY
+from pandera.constants import CHECK_OUTPUT_KEY, ROW_INDEX_KEY
 from pandera.errors import (
     FailureCaseMetadata,
     SchemaError,
@@ -333,21 +333,21 @@ class NarwhalsSchemaBackend(BaseSchemaBackend):
                 "forced full ordering. Use head= instead."
             )
 
-        obj_subsample = []
-        if head is not None:
-            obj_subsample.append(
-                check_obj.head(head)
-            )  # lazy — no _materialize()
-        if tail is not None:
-            obj_subsample.append(
-                check_obj.tail(tail)
-            )  # lazy — polars-only (guarded above)
+        # lazy — no _materialize()
+        if tail is None:
+            return check_obj.head(head)
+        if head is None:
+            return check_obj.tail(tail)  # polars-only (guarded above)
 
-        if _is_plugin_lazy(check_obj):
-            # Only ``head`` reaches here; ``unique()`` would change which
-            # rows DataFusion samples.
-            return obj_subsample[0]
-        return nw.concat(obj_subsample).unique()
+        # de-duplicate overlapping rows by position, since distinct rows can
+        # have equal values
+        check_obj = check_obj.with_row_index(ROW_INDEX_KEY)
+        return (
+            nw.concat([check_obj.head(head), check_obj.tail(tail)])
+            .unique(subset=[ROW_INDEX_KEY])
+            .sort(ROW_INDEX_KEY)
+            .drop(ROW_INDEX_KEY)
+        )
 
     def run_check(self, check_obj, schema, check, check_index, *args):
         """Execute a single Check object and return a CoreCheckResult.
