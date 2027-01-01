@@ -8,17 +8,25 @@ pure-hypothesis synthesis path is untouched.
 from __future__ import annotations
 
 import itertools
+import random
 import re
 
 import pytest
 
 from pandera import dtypes
+from pandera.api.checks import Check
 from pandera.api.synthesis import get_synthesis_backend
 from pandera.api.synthesis.registry import _reset_registry_for_tests
 from pandera.engines import pandas_engine
-from pandera.strategies._values import compile_constraints_to_sampler
+from pandera.strategies._values import (
+    _random_string,
+    compile_constraints_to_sampler,
+)
 from pandera.strategies.constraints import FieldConstraints
 from pandera.strategies.faker_strategies import faker_backend
+from pandera.strategies.pandas_strategies import (
+    _aggregate_constraints_for_sampler,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -89,6 +97,22 @@ class TestValuesCore:
         )
         assert vals
         assert all(4 <= len(v) <= 8 for v in vals)
+
+    def test_search_regex_generates_a_match(self):
+        # A search-only regex (str_contains/str_startswith/str_endswith)
+        # must be generated from the pattern, not by rejection sampling of
+        # random alphanumeric strings, which never contain "@" or ".".
+        constraints = FieldConstraints(regex_search=(r"@example\.com\Z",))
+        value = _random_string(constraints, random.Random(0))
+        assert value.endswith("@example.com")
+
+    @pytest.mark.parametrize("check_name", ["str_startswith", "str_endswith"])
+    def test_startswith_endswith_strings_are_literal(self, check_name):
+        check = getattr(Check, check_name)(".csv")
+        constraints = _aggregate_constraints_for_sampler([check])
+        (pattern,) = constraints.regex_search
+        assert re.search(pattern, ".csv")
+        assert not re.search(pattern, "xcsv")
 
 
 class TestFakerBackend:

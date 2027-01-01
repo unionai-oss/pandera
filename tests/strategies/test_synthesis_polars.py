@@ -68,3 +68,21 @@ def test_default_constraint_bounds():
     )
     df = schema.example(size=30, seed=1)
     assert df["a"].min() >= 1 and df["a"].max() <= 100
+
+
+@pytest.mark.parametrize(
+    "string", ["https://", "@example.com", "a+b", ".csv", "(x)", "[0-9]"]
+)
+def test_str_startswith_endswith_example(string):
+    # The prefix / suffix is a literal string, not a regex, and may contain
+    # characters other than letters and digits.
+    schema = pa.DataFrameSchema(
+        {
+            "starts": pa.Column(str, pa.Check.str_startswith(string)),
+            "ends": pa.Column(str, pa.Check.str_endswith(string)),
+        }
+    )
+    df = schema.example(size=5, seed=0)
+    assert all(v.startswith(string) for v in df["starts"])
+    assert all(v.endswith(string) for v in df["ends"])
+    schema.validate(df)

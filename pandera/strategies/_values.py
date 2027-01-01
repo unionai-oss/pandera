@@ -251,14 +251,13 @@ def _random_string(constraints: FieldConstraints, rng) -> str:
             # (itself seeded from the sampler seed), keeping the deterministic
             # ``seed=`` contract on the regex path too.
             hypothesis.seed(rng.randrange(0, 2**31))
+            fullmatch = bool(constraints.regex_fullmatch)
             pattern = (
-                constraints.regex_fullmatch[0] or constraints.regex_search[0]
+                constraints.regex_fullmatch[0]
+                if fullmatch
+                else constraints.regex_search[0]
             )
-            return str(
-                _hst.from_regex(
-                    pattern, fullmatch=bool(constraints.regex_fullmatch)
-                ).example()
-            )
+            return str(_hst.from_regex(pattern, fullmatch=fullmatch).example())
         except Exception:  # pragma: no cover - fall back to naive generation
             pass
 
