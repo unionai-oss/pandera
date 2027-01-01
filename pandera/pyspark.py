@@ -1,5 +1,9 @@
 """A flexible and expressive pyspark validation library."""
 
+from pandera.import_utils import require_optional_dependency
+
+require_optional_dependency("pyspark", "pyspark")
+
 from pandera._patch_numpy2 import _patch_numpy2
 
 _patch_numpy2()

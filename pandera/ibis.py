@@ -1,5 +1,9 @@
 """A flexible and expressive Ibis validation library."""
 
+from pandera.import_utils import require_optional_dependency
+
+require_optional_dependency("ibis", "ibis")
+
 import pandera.backends.ibis
 from pandera import config, errors
 from pandera.api.checks import Check

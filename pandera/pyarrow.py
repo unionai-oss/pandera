@@ -1,5 +1,10 @@
 """A flexible and expressive pyarrow.Table validation library."""
 
+from pandera.import_utils import require_optional_dependency
+
+require_optional_dependency("pyarrow", "pyarrow")
+require_optional_dependency("narwhals", "pyarrow")
+
 import pandera.backends.pyarrow
 from pandera import errors
 from pandera.api.checks import Check
