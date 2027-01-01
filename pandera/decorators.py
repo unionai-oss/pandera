@@ -231,15 +231,12 @@ def check_input(
             args = list(args)
             validate_args = (head, tail, sample, random_state, lazy, inplace)
 
-            sig = inspect.signature(_unwrap_fn(wrapped))
+            # ``inspect.signature`` leaves out ``self``/``cls`` when ``wrapped``
+            # is already bound, so the signature always lines up with ``args``.
+            sig = inspect.signature(wrapped)
             is_method = [*sig.parameters][0] in ("self", "cls")
-            if (
-                is_method
-                and len(args) + len(kwargs) == len(sig.parameters) - 1
-            ):
-                pos_args = sig.bind_partial(None, *args).arguments
-            else:
-                pos_args = sig.bind_partial(*args).arguments
+            bound_args = sig.bind_partial(*args)
+            pos_args = bound_args.arguments
 
             if isinstance(obj_getter, int):
                 try:
@@ -260,11 +257,11 @@ def check_input(
                         kwargs[obj_getter], *validate_args
                     )
                 else:
-                    arg_spec_args = _get_fn_argnames(wrapped)
                     pos_args[obj_getter] = schema.validate(
                         pos_args[obj_getter], *validate_args
                     )
-                    args = list(pos_args.values())
+                    # unlike ``pos_args.values()``, this unpacks ``*args``
+                    args = list(bound_args.args)
             elif obj_getter is None:
                 try:
                     _fn = _unwrap_fn(wrapped)
