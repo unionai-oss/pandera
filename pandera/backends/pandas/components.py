@@ -1,5 +1,6 @@
 """Backend implementation for pandas schema components."""
 
+import copy
 import traceback
 from collections.abc import Iterable
 from copy import deepcopy
@@ -75,12 +76,16 @@ class ColumnBackend(ArraySchemaBackend):
 
         def validate_column(check_obj, column_name, return_check_obj=False):
             try:
-                # make sure the schema component mutations are reverted after
-                # validation
-                _orig_name = schema.name
+                # A failed check must not replace the pattern on a reusable
+                # column with the name of the current match.
+                column = (
+                    copy.copy(schema).set_name(column_name)
+                    if schema.regex
+                    else schema
+                )
                 validated_check_obj = super(ColumnBackend, self).validate(
                     check_obj,
-                    schema.set_name(column_name),
+                    column,
                     head=head,
                     tail=tail,
                     sample=sample,
@@ -88,8 +93,6 @@ class ColumnBackend(ArraySchemaBackend):
                     lazy=lazy,
                     inplace=inplace,
                 )
-                # revert the schema component mutations
-                schema.name = _orig_name
 
                 if return_check_obj:
                     return validated_check_obj
