@@ -120,7 +120,10 @@ def flatten_component_checks_dict(d: MutableMapping[str, Any]) -> None:
         name, value = flatten_check_list_entry(item)
         if name is None:
             return
-        if name in flat:
+        # Flat check names share the dict with component keys such as
+        # ``title``; a collision would overwrite the metadata, so fall back
+        # to the explicit ``checks`` list (left untouched here).
+        if name in flat or name in COMPONENT_RESERVED_KEYS:
             return
         flat[name] = value
 
