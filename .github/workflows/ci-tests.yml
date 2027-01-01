@@ -55,6 +55,7 @@ jobs:
       narwhals_backend_extras:
         ${{ steps.flags.outputs.narwhals_backend_extras }}
       narwhals: ${{ steps.flags.outputs.narwhals }}
+      macos_smoke: ${{ steps.flags.outputs.macos_smoke }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -209,7 +210,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
         python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
         pydantic-version: ["2.12.3"]
     steps:
@@ -266,7 +267,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
         python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
         pandas-version: ["2.3.3", "3.0.0"]
         pydantic-version: ["1.10.11", "2.12.3"]
@@ -328,7 +329,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
         python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
         pandas-version: ["2.3.3", "3.0.0"]
         pydantic-version: ["2.12.3"]
@@ -404,7 +405,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
         python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
         pandas-version: ["2.3.3"]
         # Only the extras whose areas were changed in this PR/push (see
@@ -449,6 +450,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-java@v4
+        if: matrix.extra == 'pyspark'
         with:
           distribution: "zulu"
           java-version: "17"
@@ -498,6 +500,75 @@ jobs:
           flags: unit-tests-${{ matrix.extra }}-${{ runner.os }}-py${{ matrix.python-version }}-pandas${{ matrix.pandas-version }}-polars${{ matrix.polars-version }}
         env:
           CODECOV_TOKEN: ${{ secrets.PANDERA_CODECOV_TOKEN }}
+
+  # Single consolidated macOS smoke job for PRs (and non-main/release pushes).
+  # Running all changed non-PySpark areas sequentially on one macOS runner
+  # avoids fanning out 16-111 jobs into GitHub's congested macOS arm64 pool
+  # (5-runner concurrency cap). Full slim macOS coverage (including PySpark and
+  # older/newer version pairs) runs in `.github/workflows/ci-macos.yml` on push
+  # to main/release/* and nightly.
+  # TEMPORARILY DISABLED due to GitHub Actions hosted macOS arm64 (`macos-26-arm64`)
+  # capacity outages causing queued jobs to be cancelled before runner acquisition.
+  # Uncomment the job below to re-enable PR macOS smoke tests.
+  # unit-tests-macos:
+  #   name: Unit Tests macOS Smoke (python-3.11)
+  #   runs-on: macos-latest
+  #   timeout-minutes: 60
+  #   needs: changes
+  #   if: >-
+  #     needs.changes.outputs.macos_smoke == 'true' &&
+  #     !(github.event_name == 'push' &&
+  #       (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')))
+  #   defaults:
+  #     run:
+  #       shell: bash
+  #   env:
+  #     PYTHONUTF8: 1
+  #   steps:
+  #     - uses: actions/checkout@v4
+  #     - name: Set up Python ${{ env.DEFAULT_PYTHON }}
+  #       uses: actions/setup-python@v5
+  #       with:
+  #         python-version: ${{ env.DEFAULT_PYTHON }}
+  #     - uses: actions/cache@v4
+  #       with:
+  #         path: ~/.cache/uv
+  #         key: ${{ runner.os }}-uv-${{ env.DEFAULT_PYTHON }}-${{ hashFiles('pyproject.toml', 'requirements.txt', 'noxfile.py') }}
+  #         restore-keys: |
+  #           ${{ runner.os }}-uv-${{ env.DEFAULT_PYTHON }}-
+  #           ${{ runner.os }}-uv-
+  #     - name: Install dev deps
+  #       run: |
+  #         for attempt in 1 2 3; do
+  #           pip install 'uv<0.7.0' nox && break
+  #           if [ "$attempt" -eq 3 ]; then
+  #             exit 1
+  #           fi
+  #           sleep 10
+  #         done
+  #     - run: |
+  #         pip list
+  #         printenv | sort
+  #     - name: Unit Tests - macOS smoke (changed areas)
+  #       env:
+  #         PYTHON_VERSION: ${{ env.DEFAULT_PYTHON }}
+  #         PANDAS_VERSION: "3.0.0"
+  #         PYDANTIC_VERSION: "2.12.3"
+  #         POLARS_VERSION: "1.42.1"
+  #         DATAFRAME_PANDAS: "2.3.3"
+  #         RUN_BASE: ${{ needs.changes.outputs.base }}
+  #         RUN_PANDAS: ${{ needs.changes.outputs.pandas }}
+  #         SUPPLEMENTAL_EXTRAS: ${{ needs.changes.outputs.supplemental_extras }}
+  #         DATAFRAME_EXTRAS: ${{ needs.changes.outputs.dataframe_extras }}
+  #         SKIP_PYSPARK: "true"
+  #       run: bash scripts/ci/run_macos_smoke.sh
+  #     - name: Upload coverage to Codecov
+  #       uses: codecov/codecov-action@v4
+  #       with:
+  #         fail_ci_if_error: false
+  #         flags: unit-tests-macos-smoke-py${{ env.DEFAULT_PYTHON }}
+  #       env:
+  #         CODECOV_TOKEN: ${{ secrets.PANDERA_CODECOV_TOKEN }}
 
   # Run tests/polars/ and tests/ibis/ with narwhals co-installed and
   # PANDERA_USE_NARWHALS_BACKEND=True so the narwhals backend is active for those
