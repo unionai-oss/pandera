@@ -122,6 +122,33 @@ df: pl.DataFrame = lf.collect()
 schema.validate(df)
 ```
 
+### Coercing values and allowing nulls
+
+When a Polars column contains numeric strings and missing values, use
+`coerce=True` to convert the strings and `nullable=True` to allow null
+entries. These options control different parts of validation. The column
+itself is still required.
+
+```{code-cell} python
+scores = pl.DataFrame({"score": ["80", None, "95"]})
+score_schema = pa.DataFrameSchema(
+    {"score": pa.Column(pl.Int64, coerce=True, nullable=True)}
+)
+validated = score_schema.validate(scores)
+assert validated.schema["score"] == pl.Int64
+assert validated["score"].to_list() == [80, None, 95]
+validated
+```
+
+To express the same constraints in a model, set both options on the field.
+
+```{code-cell} python
+class Scores(pa.DataFrameModel):
+    score: pl.Int64 = pa.Field(coerce=True, nullable=True)
+
+assert Scores.validate(scores).equals(validated)
+```
+
 ## Synthesizing data for testing
 
 `DataFrameSchema.strategy()` and `DataFrameSchema.example()` are supported for
