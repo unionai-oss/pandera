@@ -299,6 +299,11 @@ class PandasCheckBackend(BaseCheckBackend):
         if check_obj.index.equals(check_output.index) and self.check.ignore_na:
             check_output = check_output | check_obj.isna()
 
+        # A check on a nullable dtype (e.g. Int64) returns NA for missing
+        # values. Count them as failed, like False for NaN in float64 columns.
+        if check_output.isna().any(axis=None):
+            check_output = check_output.fillna(False)
+
         # collect failure cases across all columns. False values in check_output
         # are nulls.
         select_failure_cases = check_obj[~check_output]
