@@ -1014,10 +1014,21 @@ class DataFrameSchemaBackend(PandasSchemaBackend):
             else schema.unique
         )
         for lst in temp_unique:
-            subset = [x for x in lst if x in check_obj]
+            # names that aren't columns can refer to index levels
+            levels = [
+                x
+                for x in lst
+                if x not in check_obj and x in check_obj.index.names
+            ]
+            frame = check_obj
+            if levels:
+                frame = check_obj.reset_index(level=levels).set_axis(
+                    check_obj.index
+                )
+            subset = [x for x in lst if x in frame]
             if not subset:
                 continue
-            duplicates = check_obj.duplicated(  # type: ignore
+            duplicates = frame.duplicated(  # type: ignore
                 subset=subset,
                 keep=keep_setting,  # type: ignore
             )
@@ -1030,9 +1041,9 @@ class DataFrameSchemaBackend(PandasSchemaBackend):
                     import pyspark.pandas as ps
 
                     with ps.option_context("compute.ops_on_diff_frames", True):
-                        failure_cases = check_obj.loc[duplicates, subset]
+                        failure_cases = frame.loc[duplicates, subset]
                 else:
-                    failure_cases = check_obj.loc[duplicates, subset]
+                    failure_cases = frame.loc[duplicates, subset]
 
                 passed = False
                 message = (
