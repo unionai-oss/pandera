@@ -28,7 +28,7 @@ from pandera.api.dataframe.model_components import Field, FieldInfo
 from pandera.errors import SchemaInitError
 from pandera.typing import AnnotationInfo
 from pandera.typing.common import DataFrameBase
-from pandera.typing.pyspark import DataFrame as PySparkPandasDataFrame
+from pandera.typing.pyspark import PandasOnSparkDataFrame as PySparkPandasDataFrame
 from pandera.typing.pyspark_sql import DataFrame as PySparkSQLDataFrame
 
 from .components import Column
