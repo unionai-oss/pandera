@@ -10,7 +10,10 @@ from pyspark.sql.functions import col
 from pandera.api.extensions import register_builtin_check
 from pandera.api.pyspark.types import PysparkDataframeColumnObject
 from pandera.backends.pyspark.decorators import register_input_datatypes
-from pandera.backends.pyspark.utils import convert_to_list
+from pandera.backends.pyspark.utils import (
+    convert_to_list,
+    quote_column_name,
+)
 
 T = TypeVar("T")
 ALL_NUMERIC_TYPE = [
@@ -45,7 +48,7 @@ def equal_to(data: PysparkDataframeColumnObject, value: Any) -> bool:
     :param value: Values in this PySpark data structure must be
         equal to this value.
     """
-    cond = col(data.column_name) == value
+    cond = col(quote_column_name(data.column_name)) == value
     return data.dataframe.filter(~cond).limit(1).count() == 0
 
 
@@ -65,7 +68,7 @@ def not_equal_to(data: PysparkDataframeColumnObject, value: Any) -> bool:
         to access the dataframe is "dataframe", and the key to access the column name is "column_name".
     :param value: This value must not occur in the checked data structure.
     """
-    cond = col(data.column_name) != value
+    cond = col(quote_column_name(data.column_name)) != value
     return data.dataframe.filter(~cond).limit(1).count() == 0
 
 
@@ -85,7 +88,7 @@ def greater_than(data: PysparkDataframeColumnObject, min_value: Any) -> bool:
     :param min_value: Lower bound to be exceeded. Must be a type comparable
         to the dtype of the :class:`pyspark.sql.Column` to be validated.
     """
-    cond = col(data.column_name) > min_value
+    cond = col(quote_column_name(data.column_name)) > min_value
     return data.dataframe.filter(~cond).limit(1).count() == 0
 
 
@@ -106,7 +109,7 @@ def greater_than_or_equal_to(
     :param min_value: Allowed minimum value. Must be a type comparable
         to the dtype of the :class:`pyspark.sql.Column` to be validated.
     """
-    cond = col(data.column_name) >= min_value
+    cond = col(quote_column_name(data.column_name)) >= min_value
     return data.dataframe.filter(~cond).limit(1).count() == 0
 
 
@@ -129,7 +132,7 @@ def less_than(data: PysparkDataframeColumnObject, max_value: Any) -> bool:
     # test case exists but not detected by pytest so no cover added
     if max_value is None:  # pragma: no cover
         raise ValueError("max_value must not be None")
-    cond = col(data.column_name) < max_value
+    cond = col(quote_column_name(data.column_name)) < max_value
     return data.dataframe.filter(~cond).limit(1).count() == 0
 
 
@@ -153,7 +156,7 @@ def less_than_or_equal_to(
     # test case exists but not detected by pytest so no cover added
     if max_value is None:  # pragma: no cover
         raise ValueError("max_value must not be None")
-    cond = col(data.column_name) <= max_value
+    cond = col(quote_column_name(data.column_name)) <= max_value
     return data.dataframe.filter(~cond).limit(1).count() == 0
 
 
@@ -189,14 +192,14 @@ def in_range(
         max_value.
     """
     compare_min = (
-        col(data.column_name) >= min_value
+        col(quote_column_name(data.column_name)) >= min_value
         if include_min
-        else col(data.column_name) > min_value
+        else col(quote_column_name(data.column_name)) > min_value
     )
     compare_max = (
-        col(data.column_name) <= max_value
+        col(quote_column_name(data.column_name)) <= max_value
         if include_max
-        else col(data.column_name) < max_value
+        else col(quote_column_name(data.column_name)) < max_value
     )
     return (
         data.dataframe.filter(~(compare_min & compare_max)).limit(1).count()
@@ -230,7 +233,9 @@ def isin(data: PysparkDataframeColumnObject, allowed_values: Iterable) -> bool:
     """
     return (
         data.dataframe.filter(
-            ~col(data.column_name).isin(list(allowed_values))
+            ~col(quote_column_name(data.column_name)).isin(
+                list(allowed_values)
+            )
         )
         .limit(1)
         .count()
@@ -265,7 +270,9 @@ def notin(
     """
     return (
         data.dataframe.filter(
-            col(data.column_name).isin(list(forbidden_values))
+            col(quote_column_name(data.column_name)).isin(
+                list(forbidden_values)
+            )
         )
         .limit(1)
         .count()
@@ -293,7 +300,9 @@ def str_matches(
     if not pattern.startswith("^"):
         pattern = f"^{pattern}"
     return (
-        data.dataframe.filter(~col(data.column_name).rlike(pattern))
+        data.dataframe.filter(
+            ~col(quote_column_name(data.column_name)).rlike(pattern)
+        )
         .limit(1)
         .count()
         == 0
@@ -314,7 +323,9 @@ def str_contains(data: PysparkDataframeColumnObject, pattern: str) -> bool:
     :param pattern: Regular expression pattern to use for searching.
     """
     return (
-        data.dataframe.filter(~col(data.column_name).rlike(pattern))
+        data.dataframe.filter(
+            ~col(quote_column_name(data.column_name)).rlike(pattern)
+        )
         .limit(1)
         .count()
         == 0
@@ -334,7 +345,7 @@ def str_startswith(data: PysparkDataframeColumnObject, string: str) -> bool:
         to access the dataframe is "dataframe", and the key to access the column name is "column_name".
     :param string: String all values should start with.
     """
-    cond = col(data.column_name).startswith(string)
+    cond = col(quote_column_name(data.column_name)).startswith(string)
     return data.dataframe.filter(~cond).limit(1).count() == 0
 
 
@@ -349,7 +360,7 @@ def str_endswith(data: PysparkDataframeColumnObject, string: str) -> bool:
         to access the dataframe is "dataframe", and the key to access the column name is "column_name".
     :param string: String all values should end with.
     """
-    cond = col(data.column_name).endswith(string)
+    cond = col(quote_column_name(data.column_name)).endswith(string)
     return data.dataframe.filter(~cond).limit(1).count() == 0
 
 
@@ -373,7 +384,7 @@ def str_length(
     """
     from pyspark.sql.functions import length
 
-    str_len = length(col(data.column_name))
+    str_len = length(col(quote_column_name(data.column_name)))
     if exact_value is not None:
         cond = str_len == exact_value
         return data.dataframe.filter(~cond).limit(1).count() == 0
@@ -417,6 +428,8 @@ def unique_values_eq(
     """
     unique_values = {
         row[data.column_name]
-        for row in data.dataframe.select(data.column_name).distinct().collect()
+        for row in data.dataframe.select(quote_column_name(data.column_name))
+        .distinct()
+        .collect()
     }
     return unique_values == set(values)

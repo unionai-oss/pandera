@@ -16,6 +16,7 @@ except ImportError:
     _dataframe_types = (DataFrame,)
 
 from pandera.api.pyspark.types import PysparkDefaultTypes
+from pandera.backends.pyspark.utils import quote_column_name
 from pandera.config import ValidationDepth, get_config_context
 from pandera.errors import SchemaError
 from pandera.validation_depth import ValidationScope
@@ -77,7 +78,7 @@ def register_input_datatypes(
             # only checking type not the parameters
             valid_datatypes = [i.typeName for i in acceptable_datatypes]
             current_datatype = (
-                validation_df.select(validation_column)
+                validation_df.select(quote_column_name(validation_column))
                 .schema[0]
                 .dataType.typeName
             )

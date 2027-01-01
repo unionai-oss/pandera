@@ -19,6 +19,7 @@ from pandera.backends.base import ColumnInfo, CoreCheckResult
 from pandera.backends.pyspark.base import PysparkSchemaBackend
 from pandera.backends.pyspark.decorators import cache_check_obj
 from pandera.backends.pyspark.error_formatters import scalar_failure_case
+from pandera.backends.pyspark.utils import quote_column_name
 from pandera.config import get_config_context
 from pandera.errors import (
     SchemaDefinitionError,
@@ -436,7 +437,10 @@ class DataFrameSchemaBackend(PysparkSchemaBackend):
                 schema = obj.pandera.schema
 
                 obj = obj.withColumn(
-                    colname, col(colname).cast(col_schema.dtype.type)
+                    colname,
+                    col(quote_column_name(colname)).cast(
+                        col_schema.dtype.type
+                    ),
                 )
                 obj.pandera.add_schema(schema)
                 return obj
@@ -530,9 +534,10 @@ class DataFrameSchemaBackend(PysparkSchemaBackend):
                 check="unique",
             )
 
+        quoted_columns = [quote_column_name(name) for name in unique_columns]
         duplicates_count = (
-            check_obj.select(*unique_columns)  # ignore other cols
-            .groupby(*unique_columns)
+            check_obj.select(*quoted_columns)  # ignore other cols
+            .groupby(*quoted_columns)
             .agg(count("*").alias("pandera_duplicate_counts"))
             .filter(
                 col("pandera_duplicate_counts") > 1

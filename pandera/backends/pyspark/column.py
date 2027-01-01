@@ -10,6 +10,7 @@ from pandera.api.base.error_handler import ErrorCategory, ErrorHandler
 from pandera.backends.base import CoreCheckResult
 from pandera.backends.pyspark.base import PysparkSchemaBackend
 from pandera.backends.pyspark.error_formatters import scalar_failure_case
+from pandera.backends.pyspark.utils import quote_column_name
 from pandera.engines.pyspark_engine import Engine
 from pandera.errors import (
     ParserError,
@@ -138,7 +139,9 @@ class ColumnSchemaBackend(PysparkSchemaBackend):
         # (PySpark's nullable ensures the presence of values when creating the df)
         if (not schema.nullable) and (check_obj.schema[schema.name].nullable):
             passed = (
-                check_obj.filter(col(schema.name).isNull()).limit(1).count()
+                check_obj.filter(col(quote_column_name(schema.name)).isNull())
+                .limit(1)
+                .count()
                 == 0
             )
 
