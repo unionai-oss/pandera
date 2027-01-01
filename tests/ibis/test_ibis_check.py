@@ -345,3 +345,55 @@ def test_nullable_column_check(values, expectation):
     )
     with expectation:
         assert isinstance(schema.validate(df), ibis.Table)
+
+
+def test_ignore_na_false_fails_null_rows():
+    t = ibis.memtable({"col": [1, None]}, schema={"col": "int64"})
+    check = pa.Check.ge(0, ignore_na=False)
+    schema = pa.DataFrameSchema(
+        {"col": pa.Column(checks=check, nullable=True)}
+    )
+    with pytest.raises(pa.errors.SchemaError):
+        schema.validate(t)
+
+
+@pytest.mark.parametrize(
+    "check_fn",
+    [
+        lambda data: data.table.a > data.table.b,
+        pytest.param(
+            lambda data: {"a": data.table.a > data.table.b},
+            marks=pytest.mark.xfail(
+                condition=CONFIG.use_narwhals_backend,
+                reason="Ibis-style check functions incompatible with Narwhals backend",
+                strict=True,
+            ),
+        ),
+    ],
+)
+def test_table_check_null_output(check_fn):
+    """Null rows only pass if ignore_na=True."""
+    t = ibis.memtable(
+        {"a": [1, None], "b": [0, 0]}, schema={"a": "int64", "b": "int64"}
+    )
+    pa.DataFrameSchema(checks=pa.Check(check_fn)).validate(t)
+    schema = pa.DataFrameSchema(checks=pa.Check(check_fn, ignore_na=False))
+    with pytest.raises(pa.errors.SchemaError):
+        schema.validate(t)
+
+
+@pytest.mark.parametrize("ignore_na", [True, False])
+@pytest.mark.parametrize(
+    "check, valid, invalid",
+    [
+        (pa.Check.isin, [1, 1], [1, 99]),
+        (pa.Check.notin, [2, 99], [1, 99]),
+    ],
+)
+def test_isin_notin_with_none_in_values(check, valid, invalid, ignore_na):
+    schema = pa.DataFrameSchema(
+        {"col": pa.Column(checks=check([1, None], ignore_na=ignore_na))}
+    )
+    schema.validate(ibis.memtable({"col": valid}))
+    with pytest.raises(pa.errors.SchemaError):
+        schema.validate(ibis.memtable({"col": invalid}))

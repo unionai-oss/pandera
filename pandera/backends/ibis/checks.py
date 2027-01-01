@@ -164,6 +164,10 @@ class IbisCheckBackend(BaseCheckBackend):
         if self.check.ignore_na and check_obj.key:
             isna = check_obj.table[check_obj.key].isnull()
             check_output = check_output | isna
+        elif not self.check.ignore_na:
+            # a null check output is not a pass: all() and filter(~x) both
+            # discard nulls, which makes ignore_na=False inert.
+            check_output = check_output.fill_null(False)
 
         failure_cases = check_obj.table.filter(~check_output)
         if check_obj.key is not None:
@@ -204,6 +208,14 @@ class IbisCheckBackend(BaseCheckBackend):
                     check_output = check_output.mutate(
                         {col: check_output[col] | isna}
                     )
+        else:
+            check_output = check_output.mutate(
+                {
+                    CHECK_OUTPUT_KEY: check_output[CHECK_OUTPUT_KEY].fill_null(
+                        False
+                    )
+                }
+            )
 
         passed = check_output[CHECK_OUTPUT_KEY].all()
         failure_cases = check_output.filter(~_[CHECK_OUTPUT_KEY]).drop(

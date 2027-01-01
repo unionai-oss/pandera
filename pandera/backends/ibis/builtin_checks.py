@@ -224,7 +224,10 @@ def isin(data: IbisData, allowed_values: Iterable) -> ibis.Table:
     :param allowed_values: The set of allowed values. May be any iterable.
     """
     allowed_values = [
-        _infer_interval_with_mixed_units(value) for value in allowed_values
+        _infer_interval_with_mixed_units(value)
+        for value in allowed_values
+        # a null in the list makes the SQL result null for any other value
+        if value is not None
     ]
     if allowed_values and any(
         isinstance(v, datetime.time) for v in allowed_values
@@ -254,7 +257,10 @@ def notin(data: IbisData, forbidden_values: Iterable) -> ibis.Table:
         be any iterable.
     """
     forbidden_values = [
-        _infer_interval_with_mixed_units(value) for value in forbidden_values
+        _infer_interval_with_mixed_units(value)
+        for value in forbidden_values
+        # a null in the list makes the SQL result null for any other value
+        if value is not None
     ]
     if forbidden_values and any(
         isinstance(v, datetime.time) for v in forbidden_values
