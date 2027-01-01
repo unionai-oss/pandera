@@ -20,7 +20,12 @@ import pandera.pandas as pa
 from pandera.backends.narwhals.container import (
     DataFrameSchemaBackend as NarwhalsDataFrameSchemaBackend,
 )
-from pandera.errors import SchemaError, SchemaErrors, SchemaWarning
+from pandera.errors import (
+    ParserSourceError,
+    SchemaError,
+    SchemaErrors,
+    SchemaWarning,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -531,6 +536,67 @@ def test_custom_parsers():
     # because the parser ran first.
     out = schema.validate(pd.DataFrame({"a": [-1, -2, 3]}))
     assert out["a"].tolist() == [1, 2, 3]
+
+
+def test_parser_source_target():
+    """A parser reads its source and fills its target, leaving the rest."""
+    df = pd.DataFrame({"a": [1, 2]}, index=[7, 8])
+    schema = pa.DataFrameSchema(
+        {"a": pa.Column(int), "b": pa.Column(int, pa.Check.gt(1))},
+        parsers=pa.Parser(lambda s: s * 2, source="a", target="b"),
+        strict=True,
+    )
+    out = schema.validate(df)
+    assert out.to_dict("list") == {"a": [1, 2], "b": [2, 4]}
+    assert out.index.tolist() == [7, 8]
+    assert df.columns.tolist() == ["a"]
+
+
+def test_parser_source_target_dependency_order():
+    schema = pa.DataFrameSchema(
+        {"a": pa.Column(int)},
+        parsers=[
+            pa.Parser(lambda s: s + 1, source="b", target="c"),
+            pa.Parser(lambda s: s * 2, source="a", target="b"),
+        ],
+    )
+    out = schema.validate(pd.DataFrame({"a": [1, 2]}))
+    assert out.to_dict("list") == {"a": [1, 2], "b": [2, 4], "c": [3, 5]}
+
+
+def test_parser_missing_source():
+    schema = pa.DataFrameSchema(
+        parsers=pa.Parser(lambda s: s, source="missing", target="b"),
+    )
+    with pytest.raises(ParserSourceError, match="missing"):
+        schema.validate(pd.DataFrame({"a": [1]}))
+
+
+def test_parsed_column():
+    schema = pa.DataFrameSchema(
+        {
+            "a": pa.Column(str),
+            "b": pa.ParsedColumn(
+                int,
+                checks=pa.Check.lt(3),
+                source="a",
+                parser=lambda s: s.str.len(),
+            ),
+        }
+    )
+    out = schema.validate(pd.DataFrame({"a": ["x", "yy"]}))
+    assert out["b"].tolist() == [1, 2]
+    with pytest.raises(SchemaError, match="less_than"):
+        schema.validate(pd.DataFrame({"a": ["xxx"]}))
+
+
+def test_parsed_field():
+    class Model(pa.DataFrameModel):
+        a: int
+        b: int = pa.ParsedField(source="a", parser=lambda s: s * 2)
+
+    out = Model.validate(pd.DataFrame({"a": [1, 2]}))
+    assert out["b"].tolist() == [2, 4]
 
 
 def test_custom_parsers_chained():

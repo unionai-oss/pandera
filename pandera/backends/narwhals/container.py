@@ -21,6 +21,7 @@ from pandera.api.narwhals.utils import (
     _to_native,
     _unwrap_failure_cases,
 )
+from pandera.api.parsers import compile_column_parsers
 
 if TYPE_CHECKING:
     from pandera.api.polars.container import DataFrameSchema
@@ -152,11 +153,10 @@ class DataFrameSchemaBackend(NarwhalsSchemaBackend):
         # Narwhals, because Narwhals has no parser step and rejects duplicate
         # column labels at wrap time.
 
-        # Run custom parsers (schema.parsers) on the native pandas frame
-        # (self-contained — the parser fn is applied directly here, no dispatch
-        # to the pandas schema backend). Narwhals preserves the resulting frame
-        # through wrapping.
-        if is_pandas_native and getattr(schema, "parsers", None):
+        # Run custom parsers (schema.parsers and the derivations declared by
+        # ParsedColumn) on the native pandas frame. Narwhals preserves the
+        # resulting frame through wrapping.
+        if is_pandas_native:
             check_obj = self.run_native_parsers(check_obj, schema)
 
         # Index/MultiIndex coercion is the one delegation to the native pandas
@@ -461,15 +461,21 @@ class DataFrameSchemaBackend(NarwhalsSchemaBackend):
         return _to_lazy_nw(native_obj)
 
     def run_native_parsers(self, check_obj, schema):
-        """Run custom ``schema.parsers`` on the native pandas frame.
+        """Run dataframe-level parsers on the native pandas frame.
 
         Narwhals has no parser step, and custom parsers are arbitrary user code
-        written against the native pandas frame. The parser function is applied
-        directly here (self-contained — no dispatch to the pandas schema
-        backend): dataframe-level parsers receive the whole frame, and
-        ``element_wise`` parsers are applied row-wise.
+        written against the native pandas frame. This covers ``schema.parsers``
+        and the parsers compiled from ``ParsedColumn``, in dependency order.
+
+        Parsers that declare a ``source`` and/or ``target`` are dispatched to
+        the pandas parser backend, which selects their input and assigns their
+        output. For the rest, the parser function is applied directly: it
+        receives the whole frame, or each row if it's ``element_wise``.
         """
-        for parser in schema.parsers:
+        for parser in compile_column_parsers(schema):
+            if parser.derives_columns:
+                check_obj = parser(check_obj).parser_output
+                continue
             parser_fn = functools.partial(
                 parser._parser_fn, **parser._parser_kwargs
             )
