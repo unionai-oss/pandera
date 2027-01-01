@@ -129,7 +129,11 @@ def parse_checks(checks) -> Union[list[dict[str, Any]], None]:
             )
             continue
 
-        base_stats = {} if check.statistics is None else check.statistics
+        # Copy so adding "options" below does not mutate the
+        # check's own statistics dict.
+        base_stats = (
+            {} if check.statistics is None else dict(check.statistics)
+        )
 
         check_options = {
             "check_name": registration_name,
@@ -164,9 +168,11 @@ def parse_check_statistics(check_stats: Union[dict[str, Any], None]):
         check = getattr(Check, check_name)
         try:
             if isinstance(stats, dict):
-                options = (
-                    stats.pop("options", {}) if "options" in stats else {}
-                )
+                # Copy so popping "options" does not mutate the caller's
+                # dict; parsing the same statistics twice must give the
+                # same checks both times.
+                stats = dict(stats)
+                options = stats.pop("options", {})
                 if stats:
                     check_instance = check(**stats)
                 else:

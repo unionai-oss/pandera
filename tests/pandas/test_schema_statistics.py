@@ -216,6 +216,36 @@ def test_parse_check_statistics_restores_tuple_group_keys() -> None:
     assert checks[0].groups == [("x", 1), ("y", 2)]
 
 
+def test_parse_check_statistics_does_not_mutate_input() -> None:
+    """Parsing the same statistics twice must keep check options."""
+    check_stats = {
+        "greater_than_or_equal_to": {
+            "min_value": 1,
+            "options": {"title": "at least one"},
+        }
+    }
+    first = schema_statistics.parse_check_statistics(check_stats)
+    second = schema_statistics.parse_check_statistics(check_stats)
+    assert first is not None and second is not None
+    assert first[0].title == "at least one"
+    assert second[0].title == "at least one"
+    assert check_stats == {
+        "greater_than_or_equal_to": {
+            "min_value": 1,
+            "options": {"title": "at least one"},
+        }
+    }
+
+
+def test_parse_checks_does_not_mutate_check_statistics() -> None:
+    """Serializing a check must not add "options" to its statistics."""
+    check = pa.Check.greater_than_or_equal_to(1, title="at least one")
+    first = schema_statistics.parse_checks([check])
+    second = schema_statistics.parse_checks([check])
+    assert first == second
+    assert check.statistics == {"min_value": 1}
+
+
 def _test_statistics(statistics, expectations):
     if not isinstance(statistics, list):
         statistics = [statistics]
@@ -996,3 +1026,51 @@ def test_parse_checks_unregistered_check_is_still_skipped():
 
     with pytest.warns(UserWarning, match="Only registered checks"):
         assert schema_statistics.parse_checks([check]) is None
+
+
+def test_polars_statistics_do_not_mutate_input() -> None:
+    """Polars parsing/serializing must not mutate caller or check dicts."""
+    pytest.importorskip("polars")
+    from pandera.schema_statistics import polars as polars_statistics
+
+    check_stats = {
+        "greater_than_or_equal_to": {
+            "min_value": 1,
+            "options": {"title": "at least one"},
+        }
+    }
+    first = polars_statistics.parse_check_statistics(check_stats)
+    second = polars_statistics.parse_check_statistics(check_stats)
+    assert first is not None and second is not None
+    assert first[0].title == "at least one"
+    assert second[0].title == "at least one"
+    assert check_stats["greater_than_or_equal_to"]["options"] == {
+        "title": "at least one"
+    }
+
+    check = pa.Check.greater_than_or_equal_to(1, title="at least one")
+    assert polars_statistics.parse_checks([check]) == (
+        polars_statistics.parse_checks([check])
+    )
+    assert check.statistics == {"min_value": 1}
+
+
+def test_xarray_parse_check_statistics_does_not_mutate_input() -> None:
+    """Xarray parsing must not mutate the caller's statistics dict."""
+    pytest.importorskip("xarray")
+    from pandera.schema_statistics import xarray as xarray_statistics
+
+    check_stats = {
+        "greater_than_or_equal_to": {
+            "min_value": 1,
+            "options": {"title": "at least one"},
+        }
+    }
+    first = xarray_statistics.parse_check_statistics(check_stats)
+    second = xarray_statistics.parse_check_statistics(check_stats)
+    assert first is not None and second is not None
+    assert first[0].title == "at least one"
+    assert second[0].title == "at least one"
+    assert check_stats["greater_than_or_equal_to"]["options"] == {
+        "title": "at least one"
+    }
