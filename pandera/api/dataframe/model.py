@@ -219,6 +219,7 @@ class _SchemaDescriptor:
                     "ordered": cls.__config__.ordered,
                     "unique": cls.__config__.unique,
                     "title": cls.__config__.title,
+                    "metadata": cls.__config__.metadata,
                     "description": cls.__config__.description or cls.__doc__,
                     "unique_column_names": cls.__config__.unique_column_names,
                     "add_missing_columns": cls.__config__.add_missing_columns,
