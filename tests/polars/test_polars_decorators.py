@@ -92,3 +92,30 @@ def test_polars_dataframe_check_types(data, invalid_data):
 
     with pytest.raises(pa.errors.SchemaError):
         fn_check_io_invalid(data)
+
+
+@pytest.mark.parametrize(
+    "member,value",
+    [
+        (pa_typing.Series[int], pl.Series([1])),
+        (pa_typing.Series, pl.Series([1])),
+        (pa_typing.DataFrame, pl.DataFrame({"b": [1]})),
+        (pa_typing.LazyFrame, pl.DataFrame({"b": [1]}).lazy()),
+    ],
+)
+def test_check_types_union_with_plain_member(member, value, invalid_data):
+    class Model(pa.DataFrameModel):
+        a: int
+
+    model = pa_typing.DataFrame[Model]
+    for annotation in (member | model, model | member):
+
+        def accept(arg):
+            return arg
+
+        accept.__annotations__["arg"] = annotation
+        validate = pa.check_types(accept)
+        assert validate(value) is value
+        if member in (pa_typing.Series[int], pa_typing.Series):
+            with pytest.raises(pa.errors.SchemaError):
+                validate(invalid_data)

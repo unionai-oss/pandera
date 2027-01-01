@@ -194,6 +194,15 @@ class TestCheckIO:
 class TestCheckTypesDataArray:
     """Tests for check_types with DataArray[DataArrayModel]."""
 
+    def test_union_with_bare_data_array(self):
+        data = xr.DataArray([1], dims=("z",))
+
+        @pa.check_types
+        def process(da: DataArray | DataArray[GridModel]):
+            return da
+
+        assert process(data) is data
+
     def test_basic(self, grid_da):
         @pa.check_types
         def process(

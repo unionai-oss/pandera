@@ -6,6 +6,7 @@ import sys
 import types
 from collections.abc import Callable, Iterable
 from typing import (  # noqa
+    Annotated,
     Any,
     Dict,
     List,
@@ -15,10 +16,13 @@ from typing import (  # noqa
     TypeVar,
     Union,
     cast,
+    get_args,
+    get_origin,
     get_type_hints,
     overload,
 )
 
+import typeguard
 from pydantic import validate_arguments
 
 from pandera import errors
@@ -32,6 +36,12 @@ from pandera.inspection_utils import (
     is_decorated_classmethod,
 )
 from pandera.typing import AnnotationInfo
+from pandera.typing.common import (
+    DataFrameBase,
+    IndexBase,
+    SeriesBase,
+    _xarray_annotation_base,
+)
 from pandera.validation_depth import validation_type
 
 Schemas = Any
@@ -640,6 +650,9 @@ def check_types(
             self._children = children
             self._schema_model = schema_model
             self._annotation_info = annotation_info
+            self.has_model: bool = schema_model is not None or any(
+                child.has_model for child in children or []
+            )
 
         def __repr__(self) -> str:
             return f"_AnnotationInfoWithModelTree(annotation_info={self._annotation_info}, children={self._children}, schema_model={self._schema_model})"
@@ -673,7 +686,18 @@ def check_types(
         def from_annotation(
             annotation: type,
         ) -> "_AnnotationInfoWithModelTree":
-            annotation_info = AnnotationInfo(annotation)
+            if get_origin(annotation) is Annotated:
+                annotation = get_args(annotation)[0]
+            if get_origin(annotation) in (Union, types.UnionType):
+                args = get_args(annotation)
+                members = tuple(
+                    arg for arg in args if arg is not types.NoneType
+                )
+                # The field parser unwraps optional unions to their first member.
+                annotation_info = AnnotationInfo(Union[members])  # type: ignore[valid-type]
+                annotation_info.optional = len(members) != len(args)
+            else:
+                annotation_info = AnnotationInfo(annotation)
             if annotation_info.is_generic_model:
                 return _AnnotationInfoWithModelTree(
                     annotation_info=annotation_info,
@@ -707,14 +731,16 @@ def check_types(
             ).items()
         }
 
+    no_match = object()
+
     def _check_arg_value_against_model(
         arg_value: Any,
         schema_model: BaseModel | None,
         annotation_info: AnnotationInfo,
+        *,
+        union_member: bool,
     ) -> Any:
-        if schema_model is None or (
-            annotation_info.optional and arg_value is None
-        ):
+        if schema_model is None:
             return arg_value
 
         # An unresolved type variable (e.g. ``DataFrame[T]`` where ``T`` is a
@@ -735,7 +761,7 @@ def check_types(
         if isinstance(
             arg_value, (int, str, bool, float, dict, list, tuple, set)
         ):
-            return arg_value
+            return no_match if union_member else arg_value
 
         arg_value = schema.validate(
             arg_value,
@@ -753,30 +779,87 @@ def check_types(
 
         return arg_value
 
+    def _matches_plain_member(arg_value: Any, annotation: Any) -> bool:
+        container = get_origin(annotation) or annotation
+        if isinstance(container, type):
+            # Pandera typing classes inherit the backend type after the mixin.
+            for cls in container.__mro__:
+                if len(cls.__bases__) < 2:
+                    continue
+                mixin, backend, *_ = cls.__bases__
+                if mixin in (DataFrameBase, SeriesBase, IndexBase) or (
+                    mixin is _xarray_annotation_base()
+                ):
+                    return isinstance(arg_value, backend)
+
+        if annotation in (int, float, bool) and "numpy" in sys.modules:
+            import numpy as np
+
+            scalar = {int: np.integer, float: np.floating, bool: np.bool_}
+            if isinstance(arg_value, scalar[annotation]):
+                return True
+        if "pandas" in sys.modules:
+            import pandas as pd
+
+            if annotation is pd.Timestamp and arg_value is pd.NaT:
+                return True
+
+        mismatch: type[Exception] = TypeError
+        try:
+            if hasattr(typeguard, "CollectionCheckStrategy"):
+                mismatch = typeguard.TypeCheckError
+                typeguard.check_type(
+                    arg_value,
+                    annotation,
+                    collection_check_strategy=(
+                        typeguard.CollectionCheckStrategy.ALL_ITEMS
+                    ),
+                )
+            else:
+                typeguard.check_type("arg", arg_value, annotation)  # type: ignore[call-overload]
+        except (mismatch, ValueError):
+            # Older typeguard versions can raise on array-valued comparisons.
+            return False
+        return True
+
     def _check_arg_value_against_union(
         arg_value: Any,
         union_child_nodes: list[_AnnotationInfoWithModelTree],
+        *,
+        union_member: bool,
     ) -> Any:
-        # Check if the arg value matches any of the children
-        schema_errors = []
+        schema_failures: list[errors.SchemaError | errors.SchemaErrors] = []
+        type_failure: TypeError | errors.BackendNotFoundError | None = None
         for child in union_child_nodes:
             try:
-                return _check_arg_value_against_model(
-                    arg_value, child.dataframe_model, child.annotation_info
-                )
-            except errors.SchemaError as e:
-                schema_errors.append(e)
-            except errors.SchemaErrors as e:
-                schema_errors.extend(e.schema_errors)
-        if schema_errors:
+                result = _check_arg_value(arg_value, child, union_member=True)
+                if result is not no_match:
+                    return result
+            except (errors.SchemaError, errors.SchemaErrors) as exc:
+                schema_failures.append(exc)
+            except (TypeError, errors.BackendNotFoundError) as exc:
+                if type_failure is None:
+                    type_failure = exc
+        if len(schema_failures) == 1:
+            raise schema_failures[0]
+        if schema_failures:
+            last_failure = schema_failures[-1]
             raise errors.SchemaErrors(
-                schema=child.dataframe_model.to_schema()
-                if child.dataframe_model
-                else None,
-                schema_errors=schema_errors,
-                data=arg_value,
+                schema=last_failure.schema,
+                schema_errors=[
+                    error
+                    for failure in schema_failures
+                    for error in (
+                        failure.schema_errors
+                        if isinstance(failure, errors.SchemaErrors)
+                        else [failure]
+                    )
+                ],
+                data=last_failure.data,
             )
-        return arg_value
+        if type_failure is not None:
+            raise type_failure
+        return no_match if union_member else arg_value
 
     def _check_arg_value_against_tuple(
         arg_value: Any,
@@ -839,23 +922,42 @@ def check_types(
     def _check_arg_value(
         arg_value: Any,
         annotation_model_tree: _AnnotationInfoWithModelTree,
+        *,
+        union_member: bool = False,
     ) -> Any:
-        if annotation_model_tree.annotation_info.origin == Union:
+        info = annotation_model_tree.annotation_info
+        if info.optional and arg_value is None:
+            return arg_value
+        if not annotation_model_tree.has_model:
+            if union_member and not _matches_plain_member(
+                arg_value, info.raw_annotation
+            ):
+                return no_match
+            return arg_value
+        if info.origin == Union:
             return _check_arg_value_against_union(
-                arg_value, annotation_model_tree.children or []
+                arg_value,
+                annotation_model_tree.children or [],
+                union_member=union_member,
             )
+        if (
+            union_member
+            and annotation_model_tree.dataframe_model is None
+            and (info.origin is None or not isinstance(arg_value, info.origin))
+        ):
+            return no_match
         # NOTE: We use string literals for Tuple, List, and Dict here to prevent
         #       pyupgrade from (incorrectly) converting them to tuple, list, and dict.
         #       This is important because we want to match both list and List, for example.
-        elif annotation_model_tree.annotation_info.origin in [tuple, "Tuple"]:
+        if info.origin in [tuple, "Tuple"]:
             return _check_arg_value_against_tuple(
                 arg_value, annotation_model_tree.children or []
             )
-        elif annotation_model_tree.annotation_info.origin in [list, "List"]:
+        elif info.origin in [list, "List"]:
             return _check_arg_value_against_list(
                 arg_value, annotation_model_tree.child_at_index(0)
             )
-        elif annotation_model_tree.annotation_info.origin in [dict, "Dict"]:
+        elif info.origin in [dict, "Dict"]:
             return _check_arg_value_against_dict(
                 arg_value, annotation_model_tree.child_at_index(1)
             )
@@ -863,7 +965,8 @@ def check_types(
             return _check_arg_value_against_model(
                 arg_value,
                 annotation_model_tree.dataframe_model,
-                annotation_model_tree.annotation_info,
+                info,
+                union_member=union_member,
             )
 
     def _check_arg(arg_name: str, arg_value: Any) -> Any:
