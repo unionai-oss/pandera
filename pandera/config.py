@@ -286,3 +286,11 @@ def get_config_context(
         config.validation_depth = validation_depth_default
 
     return config
+
+
+def _get_validation_depth_context() -> ValidationDepth | None:
+    """Gets the context's validation depth without copying the config.
+
+    ``None`` means no depth is set, which validates both schema and data.
+    """
+    return _CONTEXT_CONFIG.get().validation_depth

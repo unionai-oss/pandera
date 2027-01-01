@@ -4,7 +4,11 @@ import functools
 import logging
 
 from pandera.backends.base import CoreCheckResult
-from pandera.config import ValidationDepth, ValidationScope, get_config_context
+from pandera.config import (
+    ValidationDepth,
+    ValidationScope,
+    _get_validation_depth_context,
+)
 from pandera.errors import SchemaErrorReason
 
 logger = logging.getLogger(__name__)
@@ -55,10 +59,12 @@ def validate_scope(scope: ValidationScope):
     def _wrapper(func):
         @functools.wraps(func)
         def wrapper(*args, **kwargs):
-            config = get_config_context()
+            # read the depth only: copying the whole config on every
+            # scoped check is a measurable share of validate time
+            validation_depth = _get_validation_depth_context()
 
             if scope == ValidationScope.SCHEMA:
-                if config.validation_depth == ValidationDepth.DATA_ONLY:
+                if validation_depth == ValidationDepth.DATA_ONLY:
                     logger.debug(
                         f"Skipping execution of check {func.__name__} since "
                         "validation depth is set to DATA_ONLY.",
@@ -68,7 +74,7 @@ def validate_scope(scope: ValidationScope):
                 return func(*args, **kwargs)
 
             elif scope == ValidationScope.DATA:
-                if config.validation_depth == ValidationDepth.SCHEMA_ONLY:
+                if validation_depth == ValidationDepth.SCHEMA_ONLY:
                     logger.debug(
                         f"Skipping execution of check {func.__name__} since "
                         "validation depth is set to SCHEMA_ONLY",
