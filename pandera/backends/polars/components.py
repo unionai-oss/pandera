@@ -94,9 +94,8 @@ class ColumnBackend(PolarsSchemaBackend):
                         data=check_obj,
                         message=(
                             f"Column regex name='{schema.selector}' did not "
-                            "match any columns in the dataframe. Update the "
-                            "regex pattern so that it matches at least one "
-                            "column."
+                            "match any columns in the dataframe. Expected at "
+                            "least one column name to match the regex pattern."
                         ),
                         failure_cases=check_obj.collect_schema().names(),
                         check=f"no_regex_column_match('{schema.selector}')",

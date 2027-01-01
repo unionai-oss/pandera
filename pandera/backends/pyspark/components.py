@@ -92,8 +92,8 @@ class ColumnBackend(ColumnSchemaBackend):
                 data=columns,
                 message=(
                     f"Column regex name='{schema.name}' did not match any "
-                    "columns in the dataframe. Update the regex pattern so "
-                    f"that it matches at least one column:\n{columns}",
+                    "columns in the dataframe. Expected at least one column "
+                    f"name to match the regex pattern:\n{columns}"
                 ),
                 failure_cases=scalar_failure_case(str(columns)),
                 check=f"no_regex_column_match('{schema.name}')",

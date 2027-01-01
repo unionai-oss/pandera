@@ -803,6 +803,23 @@ def test_regex_optional_column_no_match():
         required_schema.validate(df)
 
 
+def test_regex_column_no_match_error_message():
+    """No-match regex column error should state expectation clearly."""
+    df = pl.DataFrame({"b_0": [1]})
+    schema = DataFrameSchema({r"^a_\d+$": Column(pl.Int64, regex=True)})
+
+    with pytest.raises(pa.errors.SchemaError) as exc_info:
+        schema.validate(df)
+
+    err = exc_info.value
+    assert isinstance(err.args[0], str)
+    assert (
+        "Column regex name='^a_\\d+$' did not match any columns in the "
+        "dataframe. Expected at least one column name to match the regex "
+        "pattern."
+    ) == str(err)
+
+
 def test_regex_column_name_in_error_message():
     """Regex column validation errors must report actual column name, not pattern."""
     dataframe = pl.DataFrame(

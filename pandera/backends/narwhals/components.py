@@ -91,9 +91,8 @@ class ColumnBackend(NarwhalsSchemaBackend):
                         data=_to_native(check_lf),
                         message=(
                             f"Column regex name='{schema.selector}' did not "
-                            "match any columns in the dataframe. Update the "
-                            "regex pattern so that it matches at least one "
-                            "column."
+                            "match any columns in the dataframe. Expected at "
+                            "least one column name to match the regex pattern."
                         ),
                         failure_cases=check_lf.collect_schema().names(),
                         check=f"no_regex_column_match('{schema.selector}')",
