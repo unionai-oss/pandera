@@ -2,6 +2,7 @@
 
 from typing import Optional, cast
 
+import numpy as np
 import pandas as pd
 
 from pandera.api.base.error_handler import ErrorHandler, get_error_category
@@ -412,8 +413,8 @@ class ArraySchemaBackend(PandasSchemaBackend):
                 Engine.dtype(check_obj.dtype),
                 check_obj,
             )
-            if isinstance(dtype_check_results, bool):
-                passed = dtype_check_results
+            if isinstance(dtype_check_results, (bool, np.bool_)):
+                passed = bool(dtype_check_results)
                 # When whole-series dtype check fails, get element-level failure
                 # cases so drop_invalid_rows and error reporting show actual values.
                 if not passed and schema.dtype is not None:
@@ -470,7 +471,7 @@ class ArraySchemaBackend(PandasSchemaBackend):
                         f"{expected_type}, got {actual_type}"
                     )
             else:
-                passed = dtype_check_results.all()
+                passed = bool(dtype_check_results.all())
                 # Only build failure cases and the message when the check
                 # fails: they are discarded on a pass. See GH#1533.
                 if not passed:
