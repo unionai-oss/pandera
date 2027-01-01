@@ -3,6 +3,7 @@
 import pickle
 from collections.abc import Iterable
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -1172,6 +1173,21 @@ def test_unique_values_eq(series_values, check_arg, passes, failure_cases):
         passes,
         failure_cases,
     )
+
+
+def test_unique_values_eq_nan() -> None:
+    """unique_values_eq treats NaN as a value when ignore_na is False.
+
+    ``Series.unique()`` returns ``numpy.float64`` NaN, whose hash differs
+    from the Python ``nan`` stored in the check's frozenset, so a plain
+    set comparison fails even when both sides contain NaN.
+    """
+    series = pd.Series([1.0, np.nan])
+    matching = Check.unique_values_eq([1.0, np.nan], ignore_na=False)
+    missing_nan = Check.unique_values_eq([1.0], ignore_na=False)
+
+    assert matching(series).check_passed
+    assert not missing_nan(series).check_passed
 
 
 @pytest.mark.parametrize("values", [1, 1.0])

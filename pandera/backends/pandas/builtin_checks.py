@@ -334,4 +334,25 @@ def unique_values_eq(data: PandasData, values: Iterable):
 
     :param values: The set of values that must be present. May be any iterable.
     """
-    return set(data.unique()) == values  # type: ignore[return-value,operator]
+    return _unique_values(data.unique()) == _unique_values(values)
+
+
+def _unique_values(values: Iterable) -> tuple[set, bool]:
+    """Return hashable unique values and whether any value is missing.
+
+    NaN values from ``Series.unique()`` are ``numpy.float64`` and do not
+    hash-compare equal to the Python ``nan`` stored on the check, so missing
+    values are tracked separately from the set of ordinary values.
+    """
+    uniques: set = set()
+    has_missing = False
+    for value in values:
+        try:
+            missing = pd.isna(value)
+        except (TypeError, ValueError):
+            missing = False
+        if missing is True:
+            has_missing = True
+        else:
+            uniques.add(value)
+    return uniques, has_missing
