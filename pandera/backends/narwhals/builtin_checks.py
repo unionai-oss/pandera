@@ -1,12 +1,14 @@
 """Built-in checks for Narwhals."""
 
 import re
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
 from typing import Any, Optional, TypeVar, Union
 
 import narwhals.stable.v1 as nw
 
 from pandera.api.extensions import register_builtin_check
+from pandera.api.narwhals.types import NarwhalsData
+from pandera.api.narwhals.utils import _materialize
 
 T = TypeVar("T")
 
@@ -257,3 +259,35 @@ def str_length(
         return n_chars >= min_value
     else:
         return n_chars.is_between(min_value, max_value, closed="both")
+
+
+@register_builtin_check(
+    error="unique_values_eq({values})",
+)
+def unique_values_eq(data: NarwhalsData, values: Iterable) -> bool:
+    """Ensure that unique values in the data object contain all values.
+
+    .. note::
+        In contrast with :func:`isin`, this check makes sure that all the items
+        in the ``values`` iterable are contained within the series.
+
+    :param data: NamedTuple NarwhalsData contains the frame and column name
+        for the check. The key to access the frame is "frame", and the key to
+        access the column name is "key".
+    :param values: The set of values that must be present. May be any iterable.
+    """
+    column = nw.col(data.key)
+    expected = list(values)
+    # Nulls are not values, so they don't count towards the unique values.
+    non_null = data.frame.select(column).filter(~column.is_null())
+    # Compare in the engine: the unique values equal ``values`` when every
+    # value is one of them and there are as many unique values as expected.
+    summary = _materialize(
+        non_null.select(
+            column.is_in(expected).all().alias("only_expected"),
+            column.n_unique().alias("n_unique"),
+        )
+    )
+    return bool(
+        summary["only_expected"][0] and summary["n_unique"][0] == len(expected)
+    )
