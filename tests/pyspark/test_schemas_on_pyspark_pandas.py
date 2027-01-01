@@ -682,16 +682,16 @@ def test_check_decorators():
 
     @pa.check_types
     def function_check_types(
-        df: pyspark_typing.DataFrame[InSchema],
-    ) -> pyspark_typing.DataFrame[OutSchema]:
+        df: pyspark_typing.PandasOnSparkDataFrame[InSchema],
+    ) -> pyspark_typing.PandasOnSparkDataFrame[OutSchema]:
         df["b"] = df["a"] + 1
-        return typing.cast(pyspark_typing.DataFrame[OutSchema], df)
+        return typing.cast(pyspark_typing.PandasOnSparkDataFrame[OutSchema], df)
 
     @pa.check_types
     def function_check_types_invalid(
-        df: pyspark_typing.DataFrame[InSchema],
-    ) -> pyspark_typing.DataFrame[OutSchema]:
-        return typing.cast(pyspark_typing.DataFrame[OutSchema], df)
+        df: pyspark_typing.PandasOnSparkDataFrame[InSchema],
+    ) -> pyspark_typing.PandasOnSparkDataFrame[OutSchema]:
+        return typing.cast(pyspark_typing.PandasOnSparkDataFrame[OutSchema], df)
 
     valid_df = ps.DataFrame({"a": [1, 2, 3]})
     invalid_df = ps.DataFrame({"b": [1, 2, 3]})
