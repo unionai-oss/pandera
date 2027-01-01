@@ -605,3 +605,75 @@ def test_polars_notin_mixed_numeric_dtypes(
         # An ``is_in`` dtype crash must not masquerade as an expected
         # schema failure (the narwhals backend raises it on polars 2.x).
         assert "InvalidOperationError" not in str(exc_info.value)
+
+
+@pytest.mark.parametrize(
+    "check",
+    [
+        pa.Check.str_length(2, 3),
+        pa.Check.str_contains("a"),
+        pa.Check.str_matches("^a"),
+        pa.Check.str_startswith("a"),
+        pa.Check.str_endswith("a"),
+    ],
+    ids=[
+        "str_length",
+        "str_contains",
+        "str_matches",
+        "str_startswith",
+        "str_endswith",
+    ],
+)
+def test_polars_string_checks_on_all_null_column(check):
+    """A column of only nulls has the ``Null`` dtype, which the string
+    namespace rejects with "invalid series dtype: expected String, got null".
+    Every value in the column is null, so a nullable column should validate,
+    as it does on the pandas and pyarrow backends."""
+    schema = pa.DataFrameSchema({"a": pa.Column(nullable=True, checks=check)})
+    df = pl.DataFrame({"a": [None]})
+
+    validated = schema.validate(df)
+    assert validated.get_column("a").to_list() == [None]
+
+
+@pytest.mark.parametrize(
+    "check",
+    [
+        pa.Check.str_length(2, 3),
+        pa.Check.str_contains("1"),
+        pa.Check.str_matches("^1"),
+        pa.Check.str_startswith("1"),
+        pa.Check.str_endswith("0"),
+    ],
+    ids=[
+        "str_length",
+        "str_contains",
+        "str_matches",
+        "str_startswith",
+        "str_endswith",
+    ],
+)
+def test_polars_string_checks_reject_non_string_column(check):
+    """An unknown-dtype column is cast to ``String`` so an all-null column can
+    be validated. A column holding values of another dtype must not be coerced
+    by that cast: every value here would satisfy the check if ``10`` were read
+    as ``"10"``, so the check has to fail on the integer dtype instead."""
+    schema = pa.DataFrameSchema({"a": pa.Column(nullable=True, checks=check)})
+    df = pl.DataFrame({"a": [10]})
+
+    with pytest.raises(pa.errors.SchemaError):
+        schema.validate(df)
+
+
+def test_polars_non_string_check_on_all_null_column():
+    """Only the string checks need the cast to ``String``. Every other check
+    has to see the column as it is: a string-cast column can no longer be
+    compared with a number, which would turn a passing comparison against
+    nulls into an error."""
+    schema = pa.DataFrameSchema(
+        {"a": pa.Column(nullable=True, checks=pa.Check.equal_to(5))}
+    )
+    df = pl.DataFrame({"a": [None]})
+
+    validated = schema.validate(df)
+    assert validated.get_column("a").to_list() == [None]
