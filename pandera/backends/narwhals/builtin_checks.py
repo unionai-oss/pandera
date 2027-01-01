@@ -133,6 +133,20 @@ def in_range(
     return col_expr.is_between(min_value, max_value, closed=closed)
 
 
+def _is_in_values(values: Collection) -> list:
+    """Return ``values`` as a list that backends accept for ``is_in``.
+
+    A list mixing ints and floats, such as ``[1, 2.5]``, makes polars raise
+    ``TypeError`` because it cannot build a single-dtype series from it, so
+    the ints are promoted to float, matching the ``Float64`` dtype polars
+    infers for such a list with ``strict=False``.
+    """
+    values = list(values)
+    if {type(v) for v in values} == {int, float}:
+        return [float(v) for v in values]
+    return values
+
+
 @register_builtin_check(
     error="isin({allowed_values})",
 )
@@ -149,7 +163,7 @@ def isin(col_expr: nw.Expr, allowed_values: Collection) -> nw.Expr:
     :param col_expr: Narwhals column expression to check.
     :param allowed_values: The set of allowed values. May be any iterable.
     """
-    return col_expr.is_in(list(allowed_values))
+    return col_expr.is_in(_is_in_values(allowed_values))
 
 
 @register_builtin_check(
@@ -167,7 +181,7 @@ def notin(col_expr: nw.Expr, forbidden_values: Collection) -> nw.Expr:
     :param forbidden_values: The set of values which should not occur. May be
         any iterable.
     """
-    return ~col_expr.is_in(list(forbidden_values))
+    return ~col_expr.is_in(_is_in_values(forbidden_values))
 
 
 @register_builtin_check(
