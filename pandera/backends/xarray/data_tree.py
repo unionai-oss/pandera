@@ -306,6 +306,7 @@ class DataTreeSchemaBackend(XarraySchemaBackend):
             results.extend(child_results)
 
         results.extend(self.check_strict_children(check_obj, schema))
+        results.extend(self.run_checks(check_obj, schema))
 
         _collect(error_handler, schema, check_obj, results)
 
