@@ -24,6 +24,14 @@ def _infer_polars_series_checks(
             "less_than_or_equal_to": series.max(),
         }
     if dtypes.is_numeric(data_type) and not dtypes.is_bool(data_type):
+        if series.dtype.is_float():
+            non_missing = series.drop_nulls().drop_nans()
+            if len(non_missing) == 0:
+                return None
+            return {
+                "greater_than_or_equal_to": float(non_missing.min()),
+                "less_than_or_equal_to": float(non_missing.max()),
+            }
         cast_bound = int if dtypes.is_int(data_type) else float
         return {
             "greater_than_or_equal_to": cast_bound(series.min()),
@@ -53,7 +61,8 @@ def infer_polars_dataframe_statistics(df: Any) -> dict[str, Any]:
     for name in df.columns:
         series = df[name]
         data_type = polars_engine.Engine.dtype(series.dtype)
-        nullable = bool(series.null_count() > 0)
+        has_nan = bool(series.dtype.is_float() and series.is_nan().any())
+        nullable = bool(series.null_count() > 0) or has_nan
         checks = _infer_polars_series_checks(series, data_type)
         column_statistics[name] = {
             "dtype": data_type,
