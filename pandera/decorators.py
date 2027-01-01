@@ -811,7 +811,9 @@ def check_types(
                 typeguard.check_type(
                     arg_value,
                     annotation,
-                    collection_check_strategy=typeguard.CollectionCheckStrategy.ALL_ITEMS,
+                    collection_check_strategy=(
+                        typeguard.CollectionCheckStrategy.ALL_ITEMS
+                    ),
                 )
             else:
                 typeguard.check_type("arg", arg_value, annotation)  # type: ignore[call-overload]
