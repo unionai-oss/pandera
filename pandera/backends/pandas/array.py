@@ -7,10 +7,7 @@ import pandas as pd
 from pandera.api.base.error_handler import ErrorHandler, get_error_category
 from pandera.api.pandas.types import is_field
 from pandera.backends.base import CoreCheckResult, CoreParserResult
-from pandera.backends.pandas.base import (
-    PandasSchemaBackend,
-    _parsed_column_values,
-)
+from pandera.backends.pandas.base import PandasSchemaBackend
 from pandera.backends.pandas.error_formatters import (
     describe_dtype_mismatch,
     reshape_failure_cases,
@@ -306,12 +303,6 @@ class ArraySchemaBackend(PandasSchemaBackend):
                 # so the full DataFrame is preserved (fixes custom parser +
                 # drop_invalid_rows returning None in parsed column).
                 check_obj[schema.name] = result.parser_output
-                # Store for drop_invalid_rows to restore if column is overwritten
-                parsed = _parsed_column_values.get()
-                if parsed is None:
-                    parsed = {}
-                    _parsed_column_values.set(parsed)
-                parsed[schema.name] = result.parser_output
             parser_results.append(result)
         return check_obj
 
