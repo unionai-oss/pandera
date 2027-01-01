@@ -125,17 +125,23 @@ class PandasCheckBackend(BaseCheckBackend):
         self,
         check_obj,
         key,
-    ) -> Union[pd.DataFrame, dict[str, pd.DataFrame]]:
+    ) -> Union[pd.Series, dict[str, pd.Series]]:
         if self.check.groupby is None:
             if self.check.ignore_na and check_obj[key].hasnans:
                 return check_obj[key].dropna()
             return check_obj[key]
-        return cast(
-            dict[str, pd.DataFrame],
+        groups = cast(
+            dict[str, pd.Series],
             self._format_groupby_input(
                 self.groupby(check_obj)[key], self.check.groups
             ),
         )
+        # Filter after grouping so even an all-null group keeps its key.
+        if self.check.ignore_na:
+            for name, series in groups.items():
+                if series.hasnans:
+                    groups[name] = series.dropna()
+        return groups
 
     def preprocess_table(
         self,
