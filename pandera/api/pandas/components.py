@@ -594,6 +594,16 @@ class ParsedColumn(Column):
         )
         self.on_error = on_error
 
+    @property
+    def properties(self) -> dict[str, Any]:
+        """Get column properties."""
+        return {
+            **super().properties,
+            "parser": self.parser,
+            "source": self.source,
+            "on_error": self.on_error,
+        }
+
     def build_parse_context(self, name: str, schema: Any) -> ParseContext:
         """Describe this column to its parser."""
         source = self.source

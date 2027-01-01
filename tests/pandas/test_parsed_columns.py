@@ -448,3 +448,32 @@ def test_schema_level_parsers_still_run_alongside_parsed_columns():
     out = schema.validate(pd.DataFrame({"body": ["  abc  "]}))
     assert out["body"].tolist() == ["abc"]
     assert out["n"].tolist() == [3]
+
+
+def test_update_column_and_update_columns_preserve_parsed_column():
+    schema = pa.DataFrameSchema(
+        {
+            "body": pa.Column(str),
+            "n_words": pa.ParsedColumn(
+                int,
+                source="body",
+                parser=lambda s: s.str.split().str.len(),
+                on_error="null",
+            ),
+        }
+    )
+    updated = schema.update_column("n_words", description="token count")
+    parsed = updated.columns["n_words"]
+    assert isinstance(parsed, pa.ParsedColumn)
+    assert parsed.source == ("body",)
+    assert parsed.on_error == "null"
+    assert parsed.description == "token count"
+
+    retyped = schema.update_columns({"body": {"nullable": True}})
+    parsed = retyped.columns["n_words"]
+    assert isinstance(parsed, pa.ParsedColumn)
+    assert parsed.source == ("body",)
+    assert parsed.on_error == "null"
+
+    out = retyped.validate(pd.DataFrame({"body": ["a b c"]}))
+    assert out["n_words"].tolist() == [3]
