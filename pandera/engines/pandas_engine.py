@@ -8,6 +8,7 @@ import dataclasses
 import datetime
 import decimal
 import enum
+import importlib.util
 import inspect
 import logging
 import sys
@@ -51,6 +52,8 @@ try:
     PYARROW_INSTALLED = True
 except ImportError:
     PYARROW_INSTALLED = False
+
+GEOPANDAS_INSTALLED = importlib.util.find_spec("geopandas") is not None
 
 try:
     from typeguard import CollectionCheckStrategy
@@ -107,6 +110,9 @@ def is_geopandas_dtype(
     pd_dtype: Union[PandasDataType, str],
 ) -> Union[bool, Iterable[bool]]:
     """Check if a value is a geopandas extension type or instance of one."""
+    if not GEOPANDAS_INSTALLED:
+        return False
+
     try:
         from geopandas.array import GeometryDtype
     except ImportError:
