@@ -1,4 +1,11 @@
-"""Pandera type annotations for Pyspark Pandas."""
+"""Pandera type annotations for PySpark.
+
+`DataFrame` is the `pyspark.sql.DataFrame` annotation: that is the frame a
+PySpark job actually holds, and it is what editors and type checkers should
+resolve. The pandas-on-Spark frame the module used to export keeps its own
+name, `PandasOnSparkDataFrame`, so code that annotates a pandas API on Spark
+frame can still say so.
+"""
 
 from typing import TYPE_CHECKING, Generic, TypeVar
 
@@ -28,12 +35,13 @@ else:
 
 if PYSPARK_INSTALLED:
 
-    class DataFrame(DataFrameBase, ps.DataFrame, Generic[T]):
+    class PandasOnSparkDataFrame(DataFrameBase, ps.DataFrame, Generic[T]):
         """
-        Representation of dask.dataframe.DataFrame, only used for type
+        Representation of pyspark.pandas.DataFrame, only used for type
         annotation.
 
-        *new in 0.8.0*
+        Renamed from `DataFrame` in 0.8.0; `DataFrame` in this module is the
+        `pyspark.sql.DataFrame` annotation.
         """
 
         def __class_getitem__(cls, item):
@@ -55,3 +63,11 @@ if PYSPARK_INSTALLED:
 
         *new in 0.8.0*
         """
+
+
+if PYSPARK_INSTALLED:
+    try:
+        # The frame a PySpark job holds: `pyspark.sql.DataFrame`.
+        from pandera.typing.pyspark_sql import DataFrame  # noqa: F401
+    except ImportError:  # pragma: no cover - pyspark.sql missing or unusable
+        DataFrame = PandasOnSparkDataFrame  # type: ignore [assignment,misc]
