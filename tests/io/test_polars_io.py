@@ -1,5 +1,7 @@
 """Tests for :mod:`pandera.io.polars_io`."""
 
+from datetime import datetime, timezone
+
 import polars as pl
 import pytest
 
@@ -190,3 +192,27 @@ def test_polars_unsortable_set_statistic_survives_serialization(fmt):
 
     (check,) = loaded.columns["a"].checks
     assert check.statistics == {"values": frozenset({1, "x"})}
+
+
+def test_polars_to_script_roundtrips_time_zone() -> None:
+    """The zone name in a dtype repr is not qualified with ``pl.``.
+
+    ``Datetime(time_unit='us', time_zone='UTC')`` used to be emitted as
+    ``time_zone="pl.UTC"``, so the rebuilt schema rejected the UTC column the
+    original schema accepted.
+    """
+    from pandera.io import polars_io
+
+    schema = pa.DataFrameSchema({"d": pa.Column(pl.Datetime("us", "UTC"))})
+    namespace: dict = {}
+    exec(polars_io.to_script(schema), namespace)  # pylint: disable=exec-used
+    rebuilt = next(
+        value
+        for value in namespace.values()
+        if isinstance(value, pa.DataFrameSchema)
+    )
+
+    assert rebuilt == schema
+    rebuilt.validate(
+        pl.DataFrame({"d": [datetime(2024, 1, 1, tzinfo=timezone.utc)]})
+    )
