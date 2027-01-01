@@ -153,6 +153,7 @@ class Column(ComponentSchema[PyArrowCheckObjects]):
             "description": self.description,
             "default": self.default,
             "metadata": self.metadata,
+            "drop_invalid_rows": self.drop_invalid_rows,
         }
 
     def strategy(self, *, size=None):
