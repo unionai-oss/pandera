@@ -34,6 +34,31 @@ class-level column-name access for generic checkers such as `ty`.
 See the {ref}`Mypy Integration <mypy-integration>` for more details.
 :::
 
+## Importing typing annotations
+
+The examples in this guide import annotation types such as `DataFrame` and
+`Series` directly from {mod}`pandera.typing`. If you prefer to keep the
+namespace explicit — for example, to avoid confusion with
+{class}`pandas.DataFrame` — a common convention is to import the module as
+`pat`:
+
+```python
+import pandera.pandas as pa
+import pandera.typing as pat
+
+
+class InputSchema(pa.DataFrameModel):
+    year: pat.Series[int] = pa.Field(gt=2000, coerce=True)
+
+
+@pa.check_types
+def transform(df: pat.DataFrame[InputSchema]) -> pat.DataFrame[InputSchema]:
+    return df
+```
+
+Both styles refer to the same types; use whichever reads better in your
+codebase.
+
 ## Basic Usage
 
 ```{code-cell} python
