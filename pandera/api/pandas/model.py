@@ -353,7 +353,7 @@ class DataFrameModel(_DataFrameModel[pd.DataFrame, DataFrameSchema]):
             index = None
 
         empty_df = pd.DataFrame(data, index=index)
-        return DataFrame[Self](empty_df)
+        return DataFrame[cls](empty_df)  # type: ignore [valid-type]
 
 
 def _build_schema_index(

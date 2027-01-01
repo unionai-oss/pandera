@@ -2611,6 +2611,18 @@ def test_empty() -> None:
     assert Schema.validate(df).empty  # type: ignore [attr-defined]
 
 
+def test_empty_attaches_schema() -> None:
+    """The empty DataFrame is tied to its model, like DataFrame[Model](...)."""
+
+    class Schema(pa.DataFrameModel):
+        idx: Index[pd.Timestamp]
+        a: Series[float]
+
+    df = Schema.empty()
+    assert df.pandera.schema == Schema.to_schema()
+    assert df.__orig_class__.__args__ == (Schema,)  # type: ignore [attr-defined]
+
+
 def test_empty_with_dtype_unconstrained_column() -> None:
     """Test to generate an empty DataFrameModel with unconstrained columns.
 
