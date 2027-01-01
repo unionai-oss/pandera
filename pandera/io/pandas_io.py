@@ -11,6 +11,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Union
 
+import numpy as np
 import pandas as pd
 
 import pandera.errors
@@ -83,8 +84,9 @@ def _serialize_check_stats(check_stats, dtype=None):
             # otherwise return original value
             return stat.strftime(DATETIME_FORMAT)
         elif pandas_engine.Engine.dtype(dtypes.Timedelta).check(dtype):
-            # try serializing stat into an int in nanoseconds if it's
-            # timedelta-like, otherwise return original value
+            # The reader expects integer nanoseconds, regardless of input unit.
+            if isinstance(stat, (datetime.timedelta, np.timedelta64)):
+                return pd.Timedelta(stat).value
             return getattr(stat, "value", stat)
 
         return stat
