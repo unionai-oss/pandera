@@ -21,6 +21,14 @@ def test_field_to_column() -> None:
             assert col.required == value
 
 
+@pytest.mark.parametrize("unique", [True, False])
+def test_field_properties_include_unique(unique: bool) -> None:
+    """Expose the same uniqueness flag on the field and its column."""
+    field = pa.Field(unique=unique)
+    column = pa.Column(**field.column_properties(int))
+    assert field.properties["unique"] == column.unique == unique
+
+
 def test_field_required_override() -> None:
     """Explicit ``required`` metadata overrides inferred presence."""
     for value in [True, False]:

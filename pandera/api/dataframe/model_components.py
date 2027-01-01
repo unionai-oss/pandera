@@ -114,6 +114,7 @@ class FieldInfo(BaseFieldInfo):
             "dtype": self.dtype_kwargs,
             "checks": self.checks,
             "parses": self.parses,
+            "unique": self.unique,
             "nullable": self.nullable,
             "coerce": self.coerce,
             "name": self.name,
