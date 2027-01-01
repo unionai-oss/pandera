@@ -19,20 +19,24 @@ from typing import (  # noqa
     overload,
 )
 
-from pydantic import validate_arguments
-
 from pandera import errors
 from pandera.api.base.error_handler import ErrorHandler, get_error_category
 from pandera.api.base.model import BaseModel
 from pandera.api.dataframe.components import ComponentSchema
 from pandera.api.dataframe.container import DataFrameSchema
 from pandera.api.dataframe.model import DataFrameModel
+from pandera.engines import PYDANTIC_V2
 from pandera.inspection_utils import (
     is_classmethod_from_meta,
     is_decorated_classmethod,
 )
 from pandera.typing import AnnotationInfo
 from pandera.validation_depth import validation_type
+
+if PYDANTIC_V2:
+    from pydantic import validate_call as _pydantic_validate
+else:
+    from pydantic import validate_arguments as _pydantic_validate
 
 Schemas = Any
 InputGetter = Union[str, int]
@@ -598,7 +602,7 @@ def check_types(
     See the :ref:`User Guide <dataframe-models>` for more.
 
     :param wrapped: the function to decorate.
-    :param with_pydantic: use ``pydantic.validate_arguments`` to validate
+    :param with_pydantic: use ``pydantic.validate_call`` to validate
         inputs. This function is still needed to validate function outputs.
     :param head: validate the first n rows. Rows overlapping with `tail` or
         `sample` are de-duplicated.
@@ -976,7 +980,7 @@ def check_types(
         @functools.wraps(wrapped)
         async def _wrapper(*args, **kwargs):
             if with_pydantic:
-                out = await validate_arguments(wrapped)(*args, **kwargs)
+                out = await _pydantic_validate(wrapped)(*args, **kwargs)
             else:
                 validated_pos, validated_kwd = validate_inputs(args, kwargs)
                 out = await wrapped(*validated_pos, **validated_kwd)
@@ -987,7 +991,7 @@ def check_types(
         @functools.wraps(wrapped)
         def _wrapper(*args, **kwargs):
             if with_pydantic:
-                out = validate_arguments(wrapped)(*args, **kwargs)
+                out = _pydantic_validate(wrapped)(*args, **kwargs)
             else:
                 validated_pos, validated_kwd = validate_inputs(args, kwargs)
                 out = wrapped(*validated_pos, **validated_kwd)
