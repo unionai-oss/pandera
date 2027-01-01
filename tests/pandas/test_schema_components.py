@@ -247,6 +247,34 @@ def test_multi_index_failure_cases_show_full_tuples() -> None:
     )
 
 
+def test_multi_index_integer_level_with_null_raises_schema_error() -> None:
+    """A missing value in an integer MultiIndex level is a schema error.
+
+    pandas stores that level as float64 once a null is present, while
+    ``MultiIndex.levels`` drops the null and stays int64. The optimized
+    level check must not cast the observed values back to the levels dtype.
+    """
+    df = pd.DataFrame(
+        {"a": [1, 2]},
+        index=pd.MultiIndex.from_arrays([[1, None], [3, 4]], names=["x", "y"]),
+    )
+    schema = DataFrameSchema(
+        {"a": Column(int)},
+        index=MultiIndex(
+            [
+                Index(int, name="x", nullable=False),
+                Index(int, name="y"),
+            ]
+        ),
+    )
+
+    with pytest.raises(errors.SchemaError):
+        schema.validate(df)
+
+    with pytest.raises(errors.SchemaErrors):
+        schema.validate(df, lazy=True)
+
+
 def test_multi_index_failure_cases_with_nulls() -> None:
     """Test that MultiIndex failure_cases include full tuples when null values fail checks."""
     # Create a MultiIndex with null values

@@ -657,10 +657,12 @@ class MultiIndexBackend(PandasSchemaBackend):
 
         # Create a Series with unique values as data, similar to full materialization.
         # This ensures error reporting is consistent between optimized and full paths.
+        # Do not cast to MultiIndex.levels.dtype: levels omit nulls, so an
+        # integer level that contains NA is float64 in the data while levels
+        # stay int64, and the cast raises IntCastingNaNError.
         unique_series = pd.Series(
             unique_values,
             name=index_schema.name,
-            dtype=multiindex.levels[level_pos].dtype,
         )
 
         # Create a Column schema from the Index schema, similar to full materialization
