@@ -740,3 +740,24 @@ def test_polars_model_field_parser_runs():
 
     out = ModelWithParser.validate(pl.DataFrame({"a": ["x", "y"]}))
     assert out["a"].to_list() == ["X", "Y"]
+
+
+def test_config_reorder_columns():
+    """Config.reorder_columns returns columns in field order."""
+
+    class Model(DataFrameModel):
+        a: int
+        b: int
+        c: int | None
+
+        class Config:
+            reorder_columns = True
+
+    assert Model.to_schema().reorder_columns is True
+    df = pl.DataFrame({"x": [0], "b": [1], "a": [2]})
+    assert Model.validate(df).columns == ["a", "b", "x"]
+    assert Model.validate(df.lazy()).collect_schema().names() == [
+        "a",
+        "b",
+        "x",
+    ]

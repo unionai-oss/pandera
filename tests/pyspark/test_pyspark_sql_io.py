@@ -51,6 +51,24 @@ def test_pyspark_rejects_polars_schema_type():
         pyspark_sql_io.deserialize_schema(bad)
 
 
+@pytest.mark.parametrize("minimal", [True, False])
+def test_pyspark_reorder_columns_roundtrip(minimal):
+    """reorder_columns survives YAML and JSON round trips."""
+    from pandera.io import pyspark_sql_io
+
+    schema = pa.DataFrameSchema({"a": pa.Column("long")}, reorder_columns=True)
+    payload = pyspark_sql_io.serialize_schema(schema, minimal=minimal)
+    assert payload["reorder_columns"] is True
+    yaml_str = pyspark_sql_io.to_yaml(schema, minimal=minimal)
+    assert pyspark_sql_io.from_yaml(yaml_str) == schema
+    json_str = pyspark_sql_io.to_json(schema, minimal=minimal)
+    assert pyspark_sql_io.from_json(json_str) == schema
+
+    default = pa.DataFrameSchema({"a": pa.Column("long")})
+    payload = pyspark_sql_io.serialize_schema(default, minimal=minimal)
+    assert "reorder_columns" not in payload
+
+
 class TestPySparkDataFrameModelIO:
     """Test to/from_yaml and to/from_json on pyspark DataFrameModel."""
 

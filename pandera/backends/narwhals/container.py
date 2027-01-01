@@ -220,12 +220,14 @@ class DataFrameSchemaBackend(NarwhalsSchemaBackend):
 
         # Core parsers, mirroring the native pandas ordering:
         # add_missing_columns → strict_filter_columns → set_defaults →
-        # coerce_dtype. All are Narwhals-native (operate on the LazyFrame).
+        # coerce_dtype → reorder_columns. All are Narwhals-native (operate on
+        # the LazyFrame).
         core_parsers: list[tuple[Callable[..., Any], tuple[Any, ...]]] = [
             (self.add_missing_columns, (schema, column_info)),
             (self.strict_filter_columns, (schema, column_info)),
             (self.set_defaults, (schema,)),
             (self.coerce_dtype, (schema,)),
+            (self.reorder_columns, (schema,)),
         ]
 
         for parser, args in core_parsers:
@@ -1105,6 +1107,25 @@ class DataFrameSchemaBackend(NarwhalsSchemaBackend):
             check_obj = check_obj.drop(filter_out_columns)
 
         return check_obj
+
+    def reorder_columns(self, check_obj, schema):
+        """Reorder columns to match the schema, keeping extra columns last."""
+        if not getattr(schema, "reorder_columns", False):
+            return check_obj
+
+        column_info = self.collect_column_info(check_obj, schema)
+        frame_columns = check_obj.collect_schema().names()
+        new_order = [
+            *column_info.sorted_column_names,
+            *(
+                col
+                for col in frame_columns
+                if col not in column_info.expanded_column_names
+            ),
+        ]
+        if new_order == frame_columns:
+            return check_obj
+        return check_obj.select(new_order)
 
     ##########
     # Checks #

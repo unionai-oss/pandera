@@ -937,3 +937,28 @@ def test_inherited_schema_to_structtype(
             ),  # `array` has the overloaded `IntegerType`
         ]
     )
+
+
+def test_config_reorder_columns(spark_session, request):
+    """Config.reorder_columns returns columns in field order."""
+    spark = request.getfixturevalue(spark_session)
+
+    class Model(DataFrameModel):
+        a: T.IntegerType() = Field()
+        b: T.IntegerType() = Field()
+
+        class Config:
+            reorder_columns = True
+
+    assert Model.to_schema().reorder_columns is True
+    df = spark.createDataFrame([(0, 1, 2)], "x int, b int, a int")
+    out_df, errors = validate_collecting_errors(Model, df)
+    assert errors == {}
+    assert out_df.columns == ["a", "b", "x"]
+
+    class OrderedModel(Model):
+        class Config:
+            ordered = True
+
+    with pytest.raises(pa.SchemaInitError, match="reorder_columns"):
+        OrderedModel.to_schema()

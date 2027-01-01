@@ -106,6 +106,7 @@ class DataFrameSchemaBackend(PandasSchemaBackend):
             (self.strict_filter_columns, (schema, column_info)),
             (self.set_defaults, (schema,)),
             (self.coerce_dtype, (schema,)),
+            (self.reorder_columns, (schema,)),
         ]
 
         for parser, args in core_parsers:
@@ -736,6 +737,24 @@ class DataFrameSchemaBackend(PandasSchemaBackend):
             check_obj = check_obj.drop(labels=filter_out_columns, axis=1)
 
         return check_obj
+
+    def reorder_columns(self, check_obj: pd.DataFrame, schema):
+        """Reorder columns to match the schema, keeping extra columns last."""
+        if not getattr(schema, "reorder_columns", False):
+            return check_obj
+
+        column_info = self.collect_column_info(check_obj, schema)
+        rank = {
+            name: i for i, name in enumerate(column_info.sorted_column_names)
+        }
+        labels = list(check_obj.columns)
+        # stable sort keeps duplicates and extras in input order
+        positions = sorted(
+            range(len(labels)), key=lambda i: rank.get(labels[i], len(rank))
+        )
+        if positions == list(range(len(labels))):
+            return check_obj
+        return check_obj.take(positions, axis=1)
 
     def set_defaults(self, check_obj: pd.DataFrame, schema):
         """Sets default values for missing values."""

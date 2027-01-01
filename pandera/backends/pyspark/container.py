@@ -75,6 +75,7 @@ class DataFrameSchemaBackend(PysparkSchemaBackend):
         core_parsers: list[tuple[Callable[..., Any], tuple[Any, ...]]] = [
             (self.strict_filter_columns, (schema, column_info)),
             (self.coerce_dtype, (schema,)),
+            (self.reorder_columns, (schema,)),
         ]
 
         for parser, args in core_parsers:
@@ -377,6 +378,28 @@ class DataFrameSchemaBackend(PysparkSchemaBackend):
             check_obj = check_obj.drop(*filter_out_columns)
             check_obj.pandera.add_schema(schema)  # type: ignore
 
+        return check_obj
+
+    def reorder_columns(self, check_obj: DataFrame, schema) -> DataFrame:
+        """Reorder columns to match the schema, keeping extra columns last."""
+        if not getattr(schema, "reorder_columns", False):
+            return check_obj
+
+        column_info = self.collect_column_info(check_obj, schema, lazy=False)
+        frame_columns = list(check_obj.columns)
+        new_order = [
+            *column_info.sorted_column_names,
+            *(
+                col
+                for col in frame_columns
+                if col not in column_info.expanded_column_names
+            ),
+        ]
+        if new_order == frame_columns:
+            return check_obj
+        pandera_schema = check_obj.pandera.schema
+        check_obj = check_obj.select(new_order)
+        check_obj.pandera.add_schema(pandera_schema)  # type: ignore
         return check_obj
 
     def coerce_dtype(

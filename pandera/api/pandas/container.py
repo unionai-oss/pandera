@@ -45,6 +45,7 @@ class DataFrameSchema(_DataFrameSchema[pd.DataFrame]):
         description=None,
         metadata=None,
         drop_invalid_rows: bool = False,
+        reorder_columns: bool = False,
     ) -> None:
         super().__init__(
             columns=columns,
@@ -66,6 +67,7 @@ class DataFrameSchema(_DataFrameSchema[pd.DataFrame]):
             description=description,
             metadata=metadata,
             drop_invalid_rows=drop_invalid_rows,
+            reorder_columns=reorder_columns,
         )
         if not self.columns and isinstance(
             self.dtype, pandas_engine.PydanticModel

@@ -58,6 +58,7 @@ class GeoDataFrameSchema(DataFrameSchema):
             description=schema.description,
             metadata=schema.metadata,
             drop_invalid_rows=schema.drop_invalid_rows,
+            reorder_columns=schema.reorder_columns,
         )
 
     def validate(

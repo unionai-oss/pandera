@@ -151,6 +151,27 @@ def test_strict_filter(t_basic, t_schema_basic):
     assert filtered_data.execute().equals(t_basic.execute())
 
 
+def test_reorder_columns():
+    """reorder_columns returns columns in schema order."""
+    schema = DataFrameSchema(
+        {"a": Column(dt.Int64), "b": Column(dt.Int64)},
+        reorder_columns=True,
+    )
+    t = ibis.memtable(pd.DataFrame({"x": [0], "b": [1], "a": [2]}))
+    assert list(schema.validate(t).columns) == ["a", "b", "x"]
+
+    t = ibis.memtable(pd.DataFrame({"a": [0], "b": [1], "x": [2]}))
+    assert list(schema.validate(t).columns) == ["a", "b", "x"]
+
+
+def test_reorder_columns_with_ordered_raises():
+    """ordered=True can't be combined with reorder_columns=True."""
+    with pytest.raises(pa.errors.SchemaInitError, match="reorder_columns"):
+        DataFrameSchema(
+            {"a": Column(dt.Int64)}, ordered=True, reorder_columns=True
+        )
+
+
 def test_required_columns():
     """Test required columns."""
     schema = DataFrameSchema(
