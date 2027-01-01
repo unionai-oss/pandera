@@ -2710,6 +2710,158 @@ def test_column_set_unique():
     assert test_schema.columns["a"].unique
 
 
+def test_rename_columns_updates_schema_unique():
+    """Renaming columns updates schema-level unique references accordingly."""
+    # Single unique column
+    schema_single = DataFrameSchema(
+        {"a": Column(int), "b": Column(int)},
+        unique="a",
+    )
+    renamed_single = schema_single.rename_columns({"a": "x"})
+    assert schema_single.unique == ["a"]
+    assert renamed_single.unique == ["x"]
+    with pytest.raises(errors.SchemaError):
+        renamed_single.validate(pd.DataFrame({"x": [1, 1], "b": [10, 20]}))
+    renamed_single.validate(pd.DataFrame({"x": [1, 2], "b": [10, 10]}))
+
+    # Composite unique constraint
+    schema_composite = DataFrameSchema(
+        {"a": Column(int), "b": Column(int)},
+        unique=["a", "b"],
+    )
+    renamed_composite = schema_composite.rename_columns({"a": "x"})
+    assert schema_composite.unique == ["a", "b"]
+    assert renamed_composite.unique == ["x", "b"]
+    renamed_composite.validate(pd.DataFrame({"x": [1, 2], "b": [10, 10]}))
+    with pytest.raises(errors.SchemaError):
+        renamed_composite.validate(pd.DataFrame({"x": [1, 1], "b": [10, 10]}))
+
+    # Circular column swap
+    schema_swap = DataFrameSchema(
+        {"a": Column(int), "b": Column(int)},
+        unique=["a"],
+    )
+    swapped = schema_swap.rename_columns({"a": "b", "b": "a"})
+    assert swapped.unique == ["b"]
+
+    # Multiple unique groups (including mixed tuple/list groups)
+    schema_groups = DataFrameSchema(
+        {"a": Column(int), "b": Column(int), "c": Column(int)},
+        unique=[["a", "b"], ["b", "c"]],
+    )
+    renamed_groups = schema_groups.rename_columns({"a": "x", "c": "z"})
+    assert renamed_groups.unique == [["x", "b"], ["b", "z"]]
+
+    schema_mixed = DataFrameSchema(
+        {"a": Column(int), "b": Column(int), "c": Column(int)},
+        unique=(("a", "b"), ["b", "c"]),
+    )
+    renamed_mixed = schema_mixed.rename_columns({"a": "x"})
+    assert renamed_mixed.unique == (("x", "b"), ["b", "c"])
+
+    # MultiIndex tuple column labels and integer column labels
+    schema_tuple_cols = DataFrameSchema(
+        {("g1", "a"): Column(int), ("g2", "b"): Column(int)},
+        unique=[("g1", "a"), ("g2", "b")],
+    )
+    renamed_tuple_cols = schema_tuple_cols.rename_columns(
+        {("g1", "a"): ("g1", "x")}
+    )
+    assert renamed_tuple_cols.unique == [("g1", "x"), ("g2", "b")]
+
+    schema_int_cols = DataFrameSchema(
+        {0: Column(int), 1: Column(int)},
+        unique=[0, 1],
+    )
+    renamed_int_cols = schema_int_cols.rename_columns({0: 10})
+    assert renamed_int_cols.unique == [10, 1]
+
+    # rename_indexes delegates through rename_columns and keeps unique synced
+    schema_idx = DataFrameSchema(
+        {"a": Column(int)},
+        index=Index(int, name="idx"),
+        unique=["idx", "a"],
+    )
+    renamed_idx = schema_idx.rename_indexes({"idx": "idx_new"})
+    assert renamed_idx.unique == ["idx_new", "a"]
+
+
+def test_remove_columns_prunes_schema_unique():
+    """Removing columns drops unique groups referencing removed columns."""
+    schema = DataFrameSchema(
+        {"a": Column(int), "b": Column(int), "c": Column(int)},
+        unique=["a", "b"],
+    )
+    # Removing an unrelated column preserves unique
+    keep_unique = schema.remove_columns(["c"])
+    assert keep_unique.unique == ["a", "b"]
+
+    # Removing part of a composite unique drops it rather than narrowing to ["b"]
+    drop_unique = schema.remove_columns(["a"])
+    assert schema.unique == ["a", "b"]
+    assert drop_unique.unique is None
+    drop_unique.validate(pd.DataFrame({"b": [10, 10], "c": [1, 2]}))
+
+    # Multiple unique groups prune only affected groups
+    schema_groups = DataFrameSchema(
+        {"a": Column(int), "b": Column(int), "c": Column(int)},
+        unique=[["a", "b"], ["b", "c"]],
+    )
+    assert schema_groups.remove_columns(["a"]).unique == [["b", "c"]]
+    assert schema_groups.remove_columns(["b"]).unique is None
+
+    # Mixed tuple/list groups remain a nested list so validation still checks the group
+    schema_mixed = DataFrameSchema(
+        {"a": Column(int), "b": Column(int), "c": Column(int)},
+        unique=(("a", "b"), ["b", "c"]),
+    )
+    pruned_mixed = schema_mixed.remove_columns(["c"])
+    assert pruned_mixed.unique == [["a", "b"]]
+    with pytest.raises(errors.SchemaError):
+        pruned_mixed.validate(pd.DataFrame({"a": [1, 1], "b": [2, 2]}))
+
+    # Regex/non-strict unique references unaffected when removing another column
+    schema_regex = DataFrameSchema(
+        {"a": Column(int), "col_.*": Column(int, regex=True)},
+        unique=["col_1", "col_2"],
+    )
+    assert schema_regex.remove_columns(["a"]).unique == ["col_1", "col_2"]
+
+    # set_index(drop=True) moves the column to index, so unique stays intact
+    schema_set_idx = DataFrameSchema(
+        {"a": Column(int), "b": Column(int)},
+        unique=["a", "b"],
+    )
+    indexed = schema_set_idx.set_index(["a"], drop=True)
+    assert indexed.unique == ["a", "b"]
+
+
+def test_select_columns_prunes_schema_unique():
+    """Selecting a column subset drops unique groups referencing unselected columns."""
+    schema = DataFrameSchema(
+        {"a": Column(int), "b": Column(int), "c": Column(int)},
+        unique=["a", "b"],
+    )
+    assert schema.select_columns(["b", "a"]).unique == ["a", "b"]
+
+    selected = schema.select_columns(["b", "c"])
+    assert schema.unique == ["a", "b"]
+    assert selected.unique is None
+    selected.validate(pd.DataFrame({"b": [10, 10], "c": [1, 2]}))
+
+    schema_groups = DataFrameSchema(
+        {"a": Column(int), "b": Column(int), "c": Column(int)},
+        unique=[["a", "b"], ["b", "c"]],
+    )
+    assert schema_groups.select_columns(["b", "c"]).unique == [["b", "c"]]
+
+    schema_tuple_cols = DataFrameSchema(
+        {("g1", "a"): Column(int), ("g2", "b"): Column(int)},
+        unique=[("g1", "a"), ("g2", "b")],
+    )
+    assert schema_tuple_cols.select_columns([("g2", "b")]).unique is None
+
+
 def test_update_index_error_cases():
     """Test error cases when updating schema index."""
 
