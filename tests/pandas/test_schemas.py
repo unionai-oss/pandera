@@ -1343,6 +1343,16 @@ def test_sample_dataframe_schema() -> None:
         assert schema.validate(df, sample=100, random_state=seed).equals(df)
 
 
+def test_sample_larger_than_dataframe() -> None:
+    """A sample larger than the data validates all rows, like head/tail."""
+    df = pd.DataFrame({"col1": range(10)})
+    schema = DataFrameSchema({"col1": Column(int, Check.lt(5))})
+
+    with pytest.raises(errors.SchemaError):
+        schema.validate(df, sample=100)
+    assert schema.validate(df.head(5), sample=100).equals(df.head(5))
+
+
 def test_dataframe_schema_str_repr() -> None:
     """Test the __str__ and __repr__ methods which are used for cleanly
     printing/logging of a DataFrameSchema."""

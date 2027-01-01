@@ -50,7 +50,11 @@ class PolarsSchemaBackend(BaseSchemaBackend):
                     "Sample is not pl.LazyFrame inputs as polars does not implement LazyFrame.sample. "
                     "Instead either pass a pl.DataFrame, or validate a subset using head/tail."
                 )
-            obj_subsample.append(check_obj.sample(sample, seed=random_state))
+            obj_subsample.append(
+                check_obj.sample(
+                    min(sample, check_obj.height), seed=random_state
+                )
+            )
         return (
             check_obj
             if not obj_subsample
