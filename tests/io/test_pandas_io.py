@@ -1,6 +1,7 @@
 """Unit tests for io module"""
 
 import datetime as dt
+import decimal
 import platform
 import tempfile
 from io import StringIO
@@ -1664,6 +1665,123 @@ def test_io_roundtrip_decimal_dtype():
     assert restored == schema
 
     assert schema.from_json(schema.to_json()) == schema
+
+
+@pytest.mark.skipif(
+    SKIP_YAML_TESTS,
+    reason="pyyaml >= 5.1.0 required",
+)
+@pytest.mark.parametrize("fmt", ["yaml", "json"])
+@pytest.mark.parametrize(
+    "dtype, bound, serialized, valid, invalid",
+    [
+        [
+            pandas_engine.Date(),
+            dt.date(2020, 1, 1),
+            "2020-01-01",
+            [dt.date(2020, 1, 1)],
+            [dt.date(2019, 12, 31)],
+        ],
+        [
+            pandas_engine.Decimal(28, 4),
+            decimal.Decimal("1.5"),
+            "1.5",
+            [decimal.Decimal("1.5")],
+            [decimal.Decimal("1.4")],
+        ],
+    ],
+)
+def test_io_roundtrip_date_and_decimal_check_statistics(
+    fmt, dtype, bound, serialized, valid, invalid
+):
+    """Date and Decimal check statistics survive yaml/json serialization."""
+    schema = pandera.DataFrameSchema(
+        {"col": pandera.Column(dtype, pandera.Check.ge(bound))}
+    )
+
+    output = schema.to_yaml() if fmt == "yaml" else schema.to_json()
+    assert serialized in output
+    loaded = (
+        DataFrameSchema.from_yaml(output)
+        if fmt == "yaml"
+        else DataFrameSchema.from_json(output)
+    )
+
+    assert loaded == schema
+    assert loaded.columns["col"].checks[0].statistics == {"min_value": bound}
+    loaded.validate(pd.DataFrame({"col": valid}))
+    with pytest.raises(SchemaError):
+        loaded.validate(pd.DataFrame({"col": invalid}))
+
+
+@pytest.mark.skipif(
+    SKIP_YAML_TESTS,
+    reason="pyyaml >= 5.1.0 required",
+)
+@pytest.mark.parametrize("fmt", ["yaml", "json"])
+@pytest.mark.parametrize(
+    "dtype, label",
+    [
+        [pandas_engine.Date(), "2020-01-01"],
+        [pandas_engine.Decimal(28, 4), "1.5"],
+    ],
+)
+def test_io_custom_check_string_statistic_on_date_and_decimal(
+    fmt, dtype, label, monkeypatch
+):
+    """String statistics of custom checks are not parsed as dates or decimals."""
+    monkeypatch.setattr(
+        pandera.Check,
+        "REGISTERED_CUSTOM_CHECKS",
+        dict(pandera.Check.REGISTERED_CUSTOM_CHECKS),
+    )
+
+    @pa_ext.register_check_method(statistics=["label"])
+    def date_or_decimal_label_check(series, *, label):
+        return isinstance(label, str)
+
+    schema = pandera.DataFrameSchema(
+        {
+            "col": pandera.Column(
+                dtype, pandera.Check.date_or_decimal_label_check(label)
+            )
+        }
+    )
+
+    output = schema.to_yaml() if fmt == "yaml" else schema.to_json()
+    loaded = (
+        DataFrameSchema.from_yaml(output)
+        if fmt == "yaml"
+        else DataFrameSchema.from_json(output)
+    )
+
+    assert loaded.columns["col"].checks[0].statistics == {"label": label}
+
+
+@pytest.mark.skipif(
+    SKIP_YAML_TESTS,
+    reason="pyyaml >= 5.1.0 required",
+)
+@pytest.mark.parametrize("fmt", ["yaml", "json"])
+def test_io_python_timedelta_check_statistic(fmt):
+    """A datetime.timedelta check statistic is stored in nanoseconds."""
+    bound = dt.timedelta(days=1, microseconds=5)
+    schema = pandera.DataFrameSchema(
+        {"col": pandera.Column("timedelta64[ns]", pandera.Check.ge(bound))}
+    )
+
+    output = schema.to_yaml() if fmt == "yaml" else schema.to_json()
+    assert "86400000005000" in output
+    loaded = (
+        DataFrameSchema.from_yaml(output)
+        if fmt == "yaml"
+        else DataFrameSchema.from_json(output)
+    )
+
+    assert loaded.columns["col"].checks[0].statistics == {"min_value": bound}
+    loaded.validate(pd.DataFrame({"col": pd.to_timedelta([bound])}))
+    with pytest.raises(SchemaError):
+        loaded.validate(pd.DataFrame({"col": pd.to_timedelta(["1D"])}))
 
 
 def test_io_json_with_multiindex_column_labels():
