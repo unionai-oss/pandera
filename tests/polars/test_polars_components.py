@@ -216,6 +216,11 @@ def test_check_unique(unique):
         assert not result.passed if unique else result.passed
 
 
+@pytest.mark.xfail(
+    condition=CONFIG.use_narwhals_backend,
+    reason="Narwhals backend reports duplicated values without row indexes",
+    strict=True,
+)
 @pytest.mark.parametrize(
     "report_duplicates, failure_rows, kept_rows",
     [
