@@ -294,11 +294,6 @@ def register_check_method(
                 "Check methods must have a unique method name."
             )
 
-        @wraps(check_fn)
-        def check_fn_wrapper(validate_obj, **kwargs):
-            """Wrapper for check_fn to validate inputs."""
-            return check_fn(validate_obj, **kwargs)
-
         def validate_check_kwargs(check_kwargs):
             msg = (
                 f"'{check_fn.__name__} has check_type={check_type}. "
@@ -361,7 +356,7 @@ def register_check_method(
                 check_kwargs["error"] = f"{check_fn.__name__}({error_stats})"
 
             return cls(
-                partial(check_fn_wrapper, **stats),
+                partial(check_fn, **stats),
                 name=check_fn.__name__,
                 **validate_check_kwargs(check_kwargs),
             )

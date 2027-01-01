@@ -1822,6 +1822,36 @@ def test_check_custom_error_yaml_serialization_roundtrip():
     assert restored_checks[0].error == "column must be greater than 10"
 
 
+@pytest.mark.parametrize("fmt", ["json", "yaml"])
+@pytest.mark.parametrize("minimal", [False, True])
+@pytest.mark.parametrize("registered", [False, True])
+@mock.patch("pandera.Check.REGISTERED_CUSTOM_CHECKS", new_callable=dict)
+def test_custom_check_serialization_equality(_, fmt, minimal, registered):
+    """Registered checks compare equal after serialization (#1282)."""
+
+    @pa_ext.register_check_method()
+    def nonnegative(values):
+        return values >= 0
+
+    check = (
+        pandera.Check.nonnegative()
+        if registered
+        else pandera.Check(nonnegative)
+    )
+    schema = pandera.DataFrameSchema({"values": pandera.Column(int, check)})
+    serialized = getattr(schema, f"to_{fmt}")(minimal=minimal)
+    restored = getattr(pandera.DataFrameSchema, f"from_{fmt}")(serialized)
+    restored_check = restored.columns["values"].checks[0]
+
+    assert check == restored_check
+    assert restored_check == check
+    assert hash(check) == hash(restored_check)
+    assert schema == restored
+    restored.validate(pd.DataFrame({"values": [0, 1]}))
+    with pytest.raises(SchemaError):
+        restored.validate(pd.DataFrame({"values": [-1]}))
+
+
 def _register_groupby_mean_gt():
     @pa_ext.register_check_method(
         statistics=["group_a", "group_b"], check_type="groupby"
