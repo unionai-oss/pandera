@@ -216,6 +216,42 @@ def test_check_unique(unique):
         assert not result.passed if unique else result.passed
 
 
+@pytest.mark.xfail(
+    condition=CONFIG.use_narwhals_backend,
+    reason="Narwhals backend reports duplicated values without row indexes",
+    strict=True,
+)
+@pytest.mark.parametrize(
+    "report_duplicates, failure_rows, kept_rows",
+    [
+        ("all", [0, 1, 2], [3]),
+        ("exclude_first", [1, 2], [0, 3]),
+        ("exclude_last", [0, 1], [2, 3]),
+    ],
+)
+def test_check_unique_report_duplicates(
+    report_duplicates, failure_rows, kept_rows
+):
+    """Column honours report_duplicates for failure cases and dropped rows."""
+    data = pl.DataFrame({"column": [1, 1, 1, 2], "row": [0, 1, 2, 3]})
+    column_schema = pa.Column(
+        int,
+        name="column",
+        unique=True,
+        report_duplicates=report_duplicates,
+    )
+    with pytest.raises(pa.errors.SchemaErrors) as exc:
+        pa.DataFrameSchema({"column": column_schema}).validate(data, lazy=True)
+    assert exc.value.failure_cases["index"].to_list() == failure_rows
+
+    schema = pa.DataFrameSchema(
+        {"column": column_schema, "row": pa.Column(int)},
+        drop_invalid_rows=True,
+    )
+    validated = schema.validate(data, lazy=True)
+    assert validated["row"].to_list() == kept_rows
+
+
 @pytest.mark.parametrize(
     "data,from_dtype",
     [
