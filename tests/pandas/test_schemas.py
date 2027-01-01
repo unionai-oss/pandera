@@ -3782,12 +3782,16 @@ def test_regex_column_default_with_coerce(dtype, default, values, expected):
     [
         ("Int64", int, 0, ["1", None], [1, 0]),
         ("boolean", bool, False, [1.0, np.nan], [True, False]),
+        # these are filled before coercion
+        (bool, bool, False, [1.0, np.nan], [True, False]),
+        (bool, None, False, [1.0, np.nan], [True, False]),
+        (int, int, 0, ["1", None], [1, 0]),
     ],
 )
 def test_regex_column_default_with_schema_dtype(
     schema_dtype, dtype, default, values, expected
 ):
-    """Test that defaults are filled after coercing to the schema's dtype."""
+    """Test that regex columns get the default with a dataframe-level dtype."""
     schema = DataFrameSchema(
         {"x_.*": Column(dtype, default=default, regex=True)},
         dtype=schema_dtype,
