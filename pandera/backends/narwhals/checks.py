@@ -39,13 +39,14 @@ def _column_expr(
     """Return ``nw.col(key)``, cast to ``String`` for the string checks when
     its dtype is unknown.
 
-    A column whose values are all null has no known dtype (Polars ``Null``,
-    Arrow ``null``), and every method in the string namespace rejects that dtype
-    with ``invalid series dtype: expected String, got null``. Such a column
-    holds no values, so casting it to ``String`` leaves the check to the null
-    handling and cannot change a value, which is how the Polars backend does it
-    for its own frames. A column of any other dtype is passed through, so a
-    string check on, say, an integer column still fails.
+    A column whose values are all null has no known dtype (Polars
+    ``Null``, Arrow ``null``), and every method in the string namespace
+    rejects that dtype with ``invalid series dtype: expected String, got
+    null``. Such a column holds no values, so casting it to ``String``
+    leaves the check to the null handling and cannot change a value,
+    which is how the Polars backend does it for its own frames. A column
+    of any other dtype is passed through, so a string check on, say, an
+    integer column still fails.
     """
     col = nw.col(key)
     if check_name not in _STRING_NAMESPACE_CHECKS:

@@ -409,3 +409,67 @@ def test_n_failure_cases_lazy(make_narwhals_frame):
             )
         else:
             pytest.fail(f"unexpected failure_cases type: {type(fc)}")
+
+
+# ---------------------------------------------------------------------------
+# string checks and unknown-dtype columns
+# ---------------------------------------------------------------------------
+
+_STRING_CHECKS = [
+    Check.str_length(2, 3),
+    Check.str_contains("1"),
+    Check.str_matches("^1"),
+    Check.str_startswith("1"),
+    Check.str_endswith("0"),
+]
+
+
+@pytest.mark.parametrize("check", _STRING_CHECKS)
+def test_string_check_rejects_integer_column(make_narwhals_frame, check):
+    """A column of an unknown dtype is cast to String for the string checks.
+    A column holding values of another dtype must not be coerced by that
+    cast: every value here would satisfy the check if 10 were read as "10",
+    so the check has to fail on the integer dtype instead."""
+    import narwhals.stable.v1 as nw
+
+    try:
+        frame = make_narwhals_frame({"x": [10]})
+    except Exception:  # pragma: no cover - backend not usable here
+        pytest.skip("backend unavailable in this environment")
+    import polars as pl
+
+    native = nw.to_native(frame)
+    if not isinstance(native, pl.DataFrame):
+        pytest.skip("eager polars only: a lazy frame defers the error")
+
+    import pandera.backends.narwhals.builtin_checks  # noqa: F401
+    from pandera.backends.narwhals.checks import NarwhalsCheckBackend
+
+    backend = NarwhalsCheckBackend(check)
+    with pytest.raises(Exception, match="expected"):
+        backend(frame, key="x")
+
+
+@pytest.mark.parametrize("check", _STRING_CHECKS)
+def test_string_check_accepts_all_null_column(make_narwhals_frame, check):
+    """An all-null column has no known dtype, which the string namespace
+    rejects with "invalid series dtype: expected String, got null". Casting
+    it to String leaves every value null, so the check runs instead of
+    erroring, as it does on the polars backend."""
+    import narwhals.stable.v1 as nw
+
+    try:
+        frame = make_narwhals_frame({"x": [None]})
+    except Exception:  # pragma: no cover - backend not usable here
+        pytest.skip("backend unavailable in this environment")
+    import polars as pl
+
+    native = nw.to_native(frame)
+    if not isinstance(native, (pl.DataFrame, pl.LazyFrame)):
+        pytest.skip("dtype behaviour under test is polars-specific")
+
+    import pandera.backends.narwhals.builtin_checks  # noqa: F401
+    from pandera.backends.narwhals.checks import NarwhalsCheckBackend
+
+    backend = NarwhalsCheckBackend(check)
+    assert backend(frame, key="x") is not None
