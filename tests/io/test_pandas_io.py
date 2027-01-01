@@ -2297,6 +2297,37 @@ def test_to_script_model_keeps_notin_and_str_affix_checks():
         restored.validate(pd.DataFrame({"code": ["tmp_x"]}))
 
 
+def _interval_data():
+    return pd.arrays.IntervalArray.from_breaks([0, 1, 2])
+
+
+def _pyarrow_list_data():
+    pyarrow = pytest.importorskip("pyarrow")
+    return pd.array(
+        [[1, 2], [3]], dtype=pd.ArrowDtype(pyarrow.list_(pyarrow.int64()))
+    )
+
+
+@pytest.mark.parametrize(
+    "make_data",
+    [_interval_data, _pyarrow_list_data],
+    ids=["interval", "pyarrow_list"],
+)
+def test_to_script_model_compound_dtypes_accept_inferred_data(make_data):
+    """Compound dtypes don't get a scalar annotation in model scripts.
+
+    The annotation was picked by keyword-matching the dtype text, so
+    ``interval[int64, right]`` and ``list<item: int64>[pyarrow]`` became
+    ``Series[int]`` and the model rejected the data it was inferred from.
+    """
+    df = pd.DataFrame({"a": make_data()})
+    script = io.to_script(pandera.infer_schema(df), script_type="model")
+    assert "a: Series[int]" not in script
+    ns: dict = {"__builtins__": __builtins__}
+    exec(script, ns)
+    ns["GeneratedModel"].validate(df)
+
+
 def test_to_yaml_lambda_check():
     """Test writing DataFrameSchema to a yaml with lambda check."""
     schema = pandera.DataFrameSchema(
