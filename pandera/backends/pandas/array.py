@@ -2,6 +2,7 @@
 
 from typing import Optional, cast
 
+import numpy as np
 import pandas as pd
 
 from pandera.api.base.error_handler import ErrorHandler, get_error_category
@@ -90,6 +91,28 @@ class ArraySchemaBackend(PandasSchemaBackend):
             return series.astype(target_dtype)
         except (ValueError, TypeError):
             return series  # Conversion failed - keep original
+
+    @staticmethod
+    def _fill_default(column, schema_dtype, default_value):
+        """Fill the missing values of a column with the default value.
+
+        A numpy-typed column without missing values is returned as is: for
+        these dtypes ``fillna`` with a scalar is a no-op copy and the dtype
+        conversion after it does not apply, so callers can skip assigning
+        the column back.
+        """
+        dtype = getattr(column, "dtype", None)
+        if (
+            isinstance(dtype, np.dtype)
+            and dtype.kind in "biufcmM"
+            and pd.api.types.is_scalar(default_value)
+            and not column.hasnans
+        ):
+            return column
+        column = column.fillna(default_value)
+        return ArraySchemaBackend._try_convert_dtype_after_fillna(
+            column, schema_dtype, default_value
+        )
 
     def preprocess(self, check_obj, inplace: bool = False):
         return check_obj if inplace else check_obj.copy()
@@ -536,12 +559,10 @@ class ArraySchemaBackend(PandasSchemaBackend):
         elif not is_field(check_obj) and not isinstance(
             check_obj[schema.name].dtype, pd.SparseDtype
         ):
-            check_obj[schema.name] = check_obj[schema.name].fillna(
-                schema.default
-            )
-            check_obj[schema.name] = self._try_convert_dtype_after_fillna(
-                check_obj[schema.name], schema.dtype, schema.default
-            )
+            column = check_obj[schema.name]
+            filled = self._fill_default(column, schema.dtype, schema.default)
+            if filled is not column:
+                check_obj[schema.name] = filled
 
         return check_obj
 

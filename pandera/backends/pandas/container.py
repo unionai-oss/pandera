@@ -749,17 +749,12 @@ class DataFrameSchemaBackend(PandasSchemaBackend):
                 or col_name not in check_obj.columns
             ):
                 continue
-            check_obj[col_name] = check_obj[col_name].fillna(
-                col_schema.default
+            column = check_obj[col_name]
+            filled = ArraySchemaBackend._fill_default(
+                column, col_schema.dtype, col_schema.default
             )
-            # In pandas >= 3.0, fillna doesn't automatically coerce the dtype
-            # when filling an all-null column. Try to convert to the schema's
-            # dtype if the column is all non-null after fillna.
-            check_obj[col_name] = (
-                ArraySchemaBackend._try_convert_dtype_after_fillna(
-                    check_obj[col_name], col_schema.dtype, col_schema.default
-                )
-            )
+            if filled is not column:
+                check_obj[col_name] = filled
 
         return check_obj
 
