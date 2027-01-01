@@ -97,6 +97,7 @@ def _serialize_component_stats(component_stats):
                 "coerce",
                 "required",
                 "regex",
+                "unique",
             ]
             if key in component_stats
         },
@@ -222,6 +223,7 @@ def _deserialize_component_stats(serialized_component_stats):
                 "coerce",
                 "required",
                 "regex",
+                "unique",
             ]
             if key in serialized_component_stats
         },

@@ -254,27 +254,39 @@ def test_pyspark_nullable(spark_session, request):
     assert errors == {}
 
 
-def test_pyspark_unique_field(spark_session, request):
+@pytest.mark.parametrize(
+    "values, is_unique",
+    [
+        (["id1", "id2"], True),
+        (["id1", "id1"], False),
+        ([None, None], False),
+        ([], True),
+    ],
+)
+def test_pyspark_unique_field(spark_session, values, is_unique, request):
     """
-    Test that field unique True raise an error.
+    Test uniqueness of a single column with Column and Field unique=True.
     """
     spark = request.getfixturevalue(spark_session)
-    with pytest.raises(pandera.errors.SchemaInitError):
-        # pylint: disable=W0223
-        class PanderaSchema(DataFrameModel):
-            id: T.StringType() = pa.Field(unique=True)
 
-        data = [
-            ("id1",),
-        ]
-        spark_schema = T.StructType(
-            [
-                T.StructField("id", T.StringType(), False),
-            ],
-        )
-        df = spark.createDataFrame(data=data, schema=spark_schema)
-        _, errors = validate_collecting_errors(PanderaSchema, df)
-        assert len(errors) == 0
+    # pylint: disable=W0223
+    class PanderaSchema(DataFrameModel):
+        id: T.StringType() = pa.Field(unique=True, nullable=True)
+
+    object_schema = DataFrameSchema(
+        {"id": Column(T.StringType(), unique=True, nullable=True)}
+    )
+    df = spark.createDataFrame(
+        data=[(value,) for value in values],
+        schema=T.StructType([T.StructField("id", T.StringType(), True)]),
+    )
+
+    for schema in (PanderaSchema, object_schema):
+        _, errors = validate_collecting_errors(schema, df)
+        if is_unique:
+            assert not errors
+        else:
+            assert "SERIES_CONTAINS_DUPLICATES" in str(dict(errors["DATA"]))
 
 
 def test_pyspark_unique_config(spark_session, request):
