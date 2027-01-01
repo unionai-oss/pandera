@@ -241,6 +241,43 @@ preprocessed_df = preprocessor(df, df)
 print(preprocessed_df)
 ```
 
+## Using `DataFrameModel` Classes
+
+{func}`~pandera.decorators.check_input`, {func}`~pandera.decorators.check_output`
+and {func}`~pandera.decorators.check_io` also accept a
+{class}`~pandera.api.pandas.model.DataFrameModel` class wherever they accept a
+schema object. The model is converted to its schema with
+{meth}`~pandera.api.pandas.model.DataFrameModel.to_schema`, so the two forms
+below are equivalent:
+
+```{code-cell} python
+import pandas as pd
+import pandera.pandas as pa
+from pandera.typing import Series
+
+
+class InputModel(pa.DataFrameModel):
+    column1: Series[int] = pa.Field(ge=0)
+
+
+class OutputModel(InputModel):
+    column2: Series[float]
+
+
+@pa.check_io(df=InputModel, out=OutputModel)
+def preprocessor(df):
+    return df.assign(column2=df["column1"] * 1.5)
+
+
+@pa.check_io(df=InputModel.to_schema(), out=OutputModel.to_schema())
+def preprocessor_with_schemas(df):
+    return df.assign(column2=df["column1"] * 1.5)
+
+
+df = pd.DataFrame({"column1": [1, 4, 0, 10, 9]})
+print(preprocessor(df))
+```
+
 ## Decorate Functions and Coroutines
 
 *All* pandera decorators work on synchronous as well as asynchronous code, on both bound and unbound
