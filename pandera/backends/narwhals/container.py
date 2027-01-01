@@ -45,19 +45,6 @@ from pandera.utils import is_regex
 from pandera.validation_depth import validate_scope
 
 
-def _native_is_pandas_like(obj) -> bool:
-    """True if a *native* (un-wrapped) frame is a pandas-like DataFrame.
-
-    Detects pandas / modin / cudf frames from the class module prefix so we
-    can decide — before wrapping into Narwhals — whether the pandas-specific
-    pre-wrap steps (custom parsers, index coercion, column-name uniqueness)
-    should run. Narwhals wrapping raises on duplicate column labels, so this
-    must not rely on wrapping the frame.
-    """
-    module = type(obj).__module__
-    return module.startswith(("pandas", "modin", "cudf"))
-
-
 def _narwhals_target_dtype(pandera_dtype):
     """Map a pandera ``DataType`` to a Narwhals dtype for ``cast``.
 
@@ -145,7 +132,7 @@ class DataFrameSchemaBackend(NarwhalsSchemaBackend):
 
         error_handler = ErrorHandler(lazy)
 
-        is_pandas_native = _native_is_pandas_like(check_obj)
+        is_pandas_native = nw.dependencies.is_pandas_like_dataframe(check_obj)
 
         # --- pandas-only pre-wrap steps ---------------------------------------
         # These operate on the *native* pandas frame before it is wrapped into
@@ -556,7 +543,7 @@ class DataFrameSchemaBackend(NarwhalsSchemaBackend):
             return []
 
         native_obj = _to_native(check_obj)
-        if not _native_is_pandas_like(native_obj):
+        if not nw.dependencies.is_pandas_like_dataframe(native_obj):
             return []
 
         results: list[CoreCheckResult] = []
@@ -679,7 +666,7 @@ class DataFrameSchemaBackend(NarwhalsSchemaBackend):
         # pandas extension dtypes (nullable Int64, Categorical, tz-aware
         # datetimes, ``string``) fall back to the pandas dtype engine so native
         # semantics are preserved. A Narwhals cast that raises also falls back.
-        if not _native_is_pandas_like(_to_native(check_obj)):
+        if not nw.dependencies.is_pandas_like_dataframe(_to_native(check_obj)):
             return check_obj
 
         lf = check_obj if was_wrapped else _to_lazy_nw(check_obj)

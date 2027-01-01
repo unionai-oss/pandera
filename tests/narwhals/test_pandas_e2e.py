@@ -10,6 +10,7 @@ the fixture below enforces it for local runs.
 """
 
 import warnings
+from contextlib import nullcontext
 
 import pandas as pd
 import pytest
@@ -21,6 +22,7 @@ from pandera.backends.narwhals.container import (
     DataFrameSchemaBackend as NarwhalsDataFrameSchemaBackend,
 )
 from pandera.errors import SchemaError, SchemaErrors, SchemaWarning
+from pandera.typing import DataFrame, Series
 
 
 @pytest.fixture(autouse=True)
@@ -760,6 +762,91 @@ def test_dataframe_model(df):
 
     with pytest.raises(SchemaError):
         FailingModel.validate(df)
+
+
+def test_typed_dataframe_coerces():
+    """``DataFrame[Model](...)`` coerces, like ``Model.validate(...)``."""
+
+    class Model(pa.DataFrameModel):
+        year: Series[int] = pa.Field(gt=2000, coerce=True)
+
+    out = DataFrame[Model]({"year": ["2001", "2002"]})
+    assert out["year"].tolist() == [2001, 2002]
+
+
+@pytest.mark.parametrize(
+    "schema, columns, expectation",
+    [
+        pytest.param(
+            pa.DataFrameSchema(
+                {"x": pa.Column(int, pa.Check.gt(0))},
+                parsers=pa.Parser(lambda df: df.abs()),
+            ),
+            ["x"],
+            nullcontext(),
+            id="parser",
+        ),
+        pytest.param(
+            pa.DataFrameSchema(
+                {"x": pa.Column(int, pa.Check(lambda s: s < 0))}
+            ),
+            ["x"],
+            nullcontext(),
+            id="custom-check",
+        ),
+        pytest.param(
+            pa.DataFrameSchema(
+                {
+                    "x": pa.Column(
+                        int, pa.Check(lambda g: g[-1].sum() < 0, groupby="y")
+                    ),
+                    "y": pa.Column(int),
+                }
+            ),
+            ["x", "y"],
+            nullcontext(),
+            id="groupby-check",
+        ),
+        pytest.param(
+            pa.DataFrameSchema(index=pa.Index(int, pa.Check.ge(100))),
+            ["x"],
+            pytest.raises(SchemaError, match="greater_than_or_equal_to"),
+            id="index",
+        ),
+    ],
+)
+def test_typed_dataframe_is_handled_as_pandas(schema, columns, expectation):
+    """``pandera.typing.DataFrame`` gets the pandas-only validation steps."""
+    df = DataFrame([[-1] * len(columns)], columns=columns)
+    with expectation:
+        schema.validate(df)
+
+
+def test_check_output_preserves_pandas_subclass():
+    """Check outputs may be subclasses defined outside of pandas."""
+
+    class CustomSeries(pd.Series):
+        @property
+        def _constructor(self):
+            return CustomSeries
+
+    class CustomDataFrame(pd.DataFrame):
+        @property
+        def _constructor(self):
+            return CustomDataFrame
+
+        @property
+        def _constructor_sliced(self):
+            return CustomSeries
+
+    positive = pa.Check(lambda obj: obj > 0)
+    schema = pa.DataFrameSchema(
+        {"x": pa.Column(int, positive)}, checks=positive
+    )
+    schema.validate(CustomDataFrame({"x": [1, 2]}))
+    with pytest.raises(SchemaErrors) as exc_info:
+        schema.validate(CustomDataFrame({"x": [1, -2]}), lazy=True)
+    assert exc_info.value.failure_cases["failure_case"].tolist() == [-2, -2]
 
 
 def test_regex_columns():
