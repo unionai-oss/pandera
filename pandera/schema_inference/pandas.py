@@ -85,7 +85,7 @@ def infer_dataframe_schema(
                 checks=parse_check_statistics(properties["checks"]),
                 nullable=properties["nullable"],
             )
-            for colname, properties in df_statistics["columns"].items()
+            for colname, properties in (df_statistics["columns"] or {}).items()
         },
         index=_create_index(df_statistics["index"]),
         coerce=True,

@@ -521,6 +521,39 @@ def test_multi_column_source_becomes_a_mapping_state():
     assert spy.states == [{"subject": "hi", "body": "there"}]
 
 
+def test_multi_column_source_keeps_integer_values():
+    class Model(pa.DataFrameModel):
+        quantity: int
+        price: float
+        urgent: bool = pa.ParsedField(
+            description="q",
+            parser=decisions.Noul(),
+            source=["quantity", "price"],
+        )
+
+    spy = _Spy()
+    with decisions.provider(spy):
+        Model.validate(pd.DataFrame({"quantity": [3, 4], "price": [2.5, 1.0]}))
+    assert spy.states == [
+        {"quantity": 3, "price": 2.5},
+        {"quantity": 4, "price": 1.0},
+    ]
+    assert [type(state["quantity"]) for state in spy.states] == [int, int]
+
+
+def test_no_source_sends_the_whole_row_with_column_types():
+    class Model(pa.DataFrameModel):
+        quantity: int
+        price: float
+        urgent: bool = pa.ParsedField(description="q", parser=decisions.Noul())
+
+    spy = _Spy()
+    with decisions.provider(spy):
+        Model.validate(pd.DataFrame({"quantity": [3], "price": [2.5]}))
+    assert spy.states == [{"quantity": 3, "price": 2.5}]
+    assert type(spy.states[0]["quantity"]) is int
+
+
 def test_single_column_source_sends_the_value_itself():
     Model = _triage_model(
         urgent=(
@@ -651,6 +684,55 @@ def test_run_sync_works_inside_a_running_loop():
         return run_sync(_inner())
 
     assert asyncio.run(_outer()) == 42
+
+
+def test_run_sync_without_threads(monkeypatch):
+    """Pyodide has no threads: run_sync runs on a private loop in place."""
+    import asyncio
+    import concurrent.futures
+
+    def _no_threads(*args, **kwargs):
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr("sys.platform", "emscripten")
+    monkeypatch.setattr(concurrent.futures, "ThreadPoolExecutor", _no_threads)
+
+    async def _fan_out():
+        lock = asyncio.Lock()
+        semaphore = asyncio.Semaphore(2)
+
+        async def _one(i):
+            async with semaphore, lock:
+                await asyncio.sleep(0.001)
+                return i * 2
+
+        return await asyncio.gather(*(_one(i) for i in range(5)))
+
+    async def _outer():
+        answers = run_sync(_fan_out())
+        # the outer loop keeps working afterwards
+        await asyncio.sleep(0)
+        return answers, asyncio.current_task() is not None
+
+    assert asyncio.run(_outer()) == ([0, 2, 4, 6, 8], True)
+
+
+def test_run_sync_without_threads_rejects_outer_io(monkeypatch):
+    """Waiting on the outer loop can't work in place: fail, don't hang."""
+    import asyncio
+
+    monkeypatch.setattr("sys.platform", "emscripten")
+
+    async def _outer():
+        future = asyncio.get_running_loop().create_future()
+
+        async def _wait():
+            return await future
+
+        return run_sync(_wait())
+
+    with pytest.raises(RuntimeError):
+        asyncio.run(_outer())
 
 
 def test_token_bucket_throttles():

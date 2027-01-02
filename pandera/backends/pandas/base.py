@@ -194,6 +194,18 @@ class PandasSchemaBackend(BaseSchemaBackend):
             error_counts=error_counts,
         )
 
+    @staticmethod
+    def has_errors_without_failure_cases(error_handler: ErrorHandler) -> bool:
+        """Whether any collected error has no failure cases.
+
+        This happens when a column can't be coerced as a whole but each of
+        its values can on its own. No row is named as failing, so there is
+        nothing for ``drop_invalid_rows`` to drop.
+        """
+        return any(
+            err.failure_cases is None for err in error_handler.schema_errors
+        )
+
     def drop_invalid_rows(self, check_obj, error_handler: ErrorHandler):
         """Remove invalid elements in a check obj according to failures caught by the error handler."""
         for err in error_handler.schema_errors:

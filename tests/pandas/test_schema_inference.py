@@ -7,6 +7,7 @@ import pandas as pd
 import pytest
 
 import pandera.pandas as pa
+from pandera.errors import SchemaError
 from pandera.schema_inference.pandas import (
     infer_dataframe_schema,
     infer_schema,
@@ -96,6 +97,16 @@ def test_infer_dataframe_schema(multi_index: bool) -> None:
     )
 
 
+def test_infer_dataframe_schema_with_index_only() -> None:
+    """Infer a schema from a DataFrame that has an index and no columns."""
+    df = pd.DataFrame(index=pd.Index([7], name="id"))
+    schema = infer_schema(df)
+    assert isinstance(schema, pa.DataFrameSchema)
+    assert schema.columns == {}
+    assert schema.index.name == "id"
+    assert schema.validate(df).equals(df)
+
+
 @pytest.mark.parametrize(
     "series",
     [
@@ -116,3 +127,27 @@ def test_infer_series_schema(series: pd.Series) -> None:
         [pa.Check(lambda x: x is not None)]
     )
     assert isinstance(schema_with_new_checks.validate(series), pd.Series)
+
+
+@pytest.mark.parametrize("dtype", ["int64", "uint64", "Int64", "UInt64"])
+def test_infer_series_schema_preserves_large_integer_bounds(
+    dtype: str,
+) -> None:
+    """Infer exact bounds for signed, unsigned, and nullable integers."""
+    lo, hi = 2**53 + 1, 2**53 + 3
+    values = [lo, hi, pd.NA] if dtype in {"Int64", "UInt64"} else [lo, hi]
+    series = pd.Series(values, dtype=dtype)
+    schema = infer_series_schema(series)
+
+    checks = {check.name: check for check in schema.checks}
+    lower = checks["greater_than_or_equal_to"].statistics["min_value"]
+    upper = checks["less_than_or_equal_to"].statistics["max_value"]
+    assert type(lower) is int
+    assert type(upper) is int
+    assert (lower, upper) == (lo, hi)
+
+    pd.testing.assert_series_equal(schema.validate(series), series)
+    with pytest.raises(SchemaError, match="greater_than_or_equal_to"):
+        schema.validate(pd.Series([lo - 1], dtype=dtype))
+    with pytest.raises(SchemaError, match="less_than_or_equal_to"):
+        schema.validate(pd.Series([hi + 1], dtype=dtype))

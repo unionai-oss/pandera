@@ -246,7 +246,9 @@ for each pull request.
 If specifying a single column DataFrame, this can be expressed as a one-liner:
 
 ```python
-DataFrameSchema({"col1": Column(...)})
+from pandera.pandas import Check, Column, DataFrameSchema
+
+DataFrameSchema({"col1": Column(int)})
 ```
 
 If specifying one column with multiple lines, or multiple columns:
@@ -257,8 +259,8 @@ DataFrameSchema(
         "col1": Column(
             int,
             checks=[
-                Check(...),
-                Check(...),
+                Check.ge(0),
+                Check.lt(100),
             ]
         ),
     }
@@ -283,10 +285,11 @@ DataFrameSchema(
             int,
             nullable=True,
             coerce=True,
-            ...
+            checks=Check.ge(0),
         ),
         "b": Column(
-            ...,
+            str,
+            checks=Check.isin(["x", "y", "z"]),
         )
     },
     strict=True)

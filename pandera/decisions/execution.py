@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import sys
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any
@@ -163,12 +164,74 @@ def run_sync(coro: Awaitable[Any]) -> Any:
     Parsers run inside ``schema.validate``, which may itself be called from
     inside a running event loop (a notebook, an async web handler). Creating a
     nested loop is not allowed, so in that case the work is handed to a worker
-    thread with its own loop.
+    thread with its own loop. Where threads aren't available (Pyodide, i.e.
+    Python in the browser, whose event loop is always running), it runs on a
+    private loop in the current thread instead; see :func:`_run_in_place`.
     """
     try:
-        asyncio.get_running_loop()
+        loop = asyncio.get_running_loop()
     except RuntimeError:
         return asyncio.run(coro)  # type: ignore[arg-type]
 
+    if sys.platform == "emscripten":
+        return _run_in_place(coro, loop)
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
         return pool.submit(asyncio.run, coro).result()  # type: ignore[arg-type]
+
+
+class _NoIOSelector:
+    """Selector for :class:`_InPlaceLoop`: waits for timers, never for I/O."""
+
+    def select(self, timeout: float | None = None) -> list:
+        if timeout is None:
+            # Nothing is scheduled, so the coroutine is waiting on something
+            # only the outer loop can deliver (e.g. a browser fetch).
+            raise RuntimeError(
+                "pandera.decisions can't wait for I/O from the outer event "
+                "loop while running synchronously. In Pyodide, use a provider "
+                "that doesn't await browser APIs, or validate outside a "
+                "running event loop."
+            )
+        if timeout > 0:
+            time.sleep(timeout)
+        return []
+
+    def close(self) -> None:
+        pass
+
+
+class _InPlaceLoop(asyncio.BaseEventLoop):
+    """An event loop that runs callbacks and timers, without any I/O."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._selector = _NoIOSelector()
+
+    def _process_events(self, event_list: list) -> None:
+        pass
+
+    def _write_to_self(self) -> None:
+        pass
+
+
+def _run_in_place(coro: Awaitable[Any], outer: asyncio.AbstractEventLoop):
+    """Run *coro* to completion on a private loop, inside *outer*'s thread.
+
+    Blocks the outer loop until done: fine for the pure-asyncio fan-out in
+    :func:`gather_decisions` (semaphores, locks, ``asyncio.sleep``).
+    The outer loop's running state and current task are set aside while the
+    private loop runs, and restored afterwards.
+    """
+    from asyncio import events, tasks
+
+    swap = getattr(tasks, "_swap_current_task", None)  # Python >= 3.12
+    loop = _InPlaceLoop()
+    outer_task = swap(outer, None) if swap else None
+    events._set_running_loop(None)
+    try:
+        return loop.run_until_complete(coro)
+    finally:
+        loop.close()
+        events._set_running_loop(outer)
+        if swap:
+            swap(outer, outer_task)

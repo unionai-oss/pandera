@@ -147,11 +147,12 @@ class DataFrameSchemaBackend(PandasSchemaBackend):
         if error_handler.collected_errors:
             if getattr(schema, "drop_invalid_rows", False):
                 # if the failure cases are a string, it means the error is
-                # a schema-level error.
+                # a schema-level error. If there are none, no row is named
+                # as failing. Neither can be fixed by dropping rows.
                 if any(
                     isinstance(err.failure_cases, str)
                     for err in error_handler.schema_errors
-                ):
+                ) or self.has_errors_without_failure_cases(error_handler):
                     raise SchemaErrors(
                         schema=schema,
                         schema_errors=error_handler.schema_errors,

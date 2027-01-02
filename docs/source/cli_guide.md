@@ -48,8 +48,8 @@ api: pandas
 columns:
   id:
     dtype: int64
-    greater_than_or_equal_to: 1.0
-    less_than_or_equal_to: 3.0
+    greater_than_or_equal_to: 1
+    less_than_or_equal_to: 3
   name:
     dtype: object
     str_length:

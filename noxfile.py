@@ -6,6 +6,7 @@
 
 # isort: skip_file
 import os
+import re
 import shutil
 import sys
 
@@ -26,6 +27,17 @@ POLARS_VERSIONS = ["1.20.0", "1.33.1", "1.42.1"]
 PACKAGE = "pandera"
 SOURCE_PATHS = PACKAGE, "tests", "noxfile.py"
 REQUIREMENT_PATH = "requirements.txt"
+
+
+def _is_polars_req(req: str) -> bool:
+    """Whether a requirement string refers to the ``polars`` package.
+
+    Matches ``polars``, ``polars >= 1.20.0``, ``polars>=1.20.0``, etc., but
+    not other packages like ``polars-lts-cpu``.
+    """
+    return re.match(r"polars\s*(?:[<>=!~;\[]|$)", req) is not None
+
+
 EXTRAS_REQUIRING_PANDAS = frozenset(
     [
         "io",
@@ -157,7 +169,8 @@ def _testing_requirements(
     # the strategies extra ships a built-in Faker synthesis backend; its tests
     # exercise it, so the strategies env must install the opt-in strategy-faker
     # dependency (kept separate in pyproject so end-user installs stay light).
-    if extra == "strategies":
+    # The pyspark env runs the PySpark data-synthesis tests, which need it too.
+    if extra in ("strategies", "pyspark"):
         _requirements += PYPROJECT["project"]["optional-dependencies"].get(
             "strategy-faker", []
         )
@@ -214,7 +227,7 @@ def _testing_requirements(
             req = "pyspark[connect] >= 3.2.0, < 4.2"
         if req == "ibis-framework" or req.startswith("ibis-framework "):
             req = "ibis-framework[duckdb] >= 11.0.0"
-        if req == "polars" or req.startswith("polars "):
+        if _is_polars_req(req):
             req = f"polars=={polars}"
 
         # for some reason uv will try to install an old version of dask,
@@ -406,7 +419,7 @@ def tests_narwhals_backend(session: Session, extra: str) -> None:
     # pin polars to its latest tested version when installing polars
     if extra == "polars":
         requirements = [
-            f"polars=={POLARS_VERSIONS[-1]}" if r == "polars" else r
+            f"polars=={POLARS_VERSIONS[-1]}" if _is_polars_req(r) else r
             for r in requirements
         ]
     if extra == "ibis":
