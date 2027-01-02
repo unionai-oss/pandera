@@ -1,10 +1,12 @@
 """Testing the Decorators that check a functions input or output."""
 
 import asyncio
+import logging
 import pickle
 import typing
 from contextlib import nullcontext
 from copy import deepcopy
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -2105,3 +2107,146 @@ def test_check_input_positional_selector_applies_inplace(obj_getter):
     before = df["column1"].dtype
     decorated(df)
     assert df["column1"].dtype != before
+
+
+def test_check_input_raise_error_false_exports_error() -> None:
+    """Invalid input is reported and passed through unchanged."""
+    schema = DataFrameSchema({"column": Column(int)})
+    bad = pd.DataFrame({"column": ["bad"]})
+    exported: list[Any] = []
+
+    @check_input(schema, raise_error=False, error_exporter=exported.append)
+    def fn(data):
+        assert data is bad
+        return "result"
+
+    assert fn(bad) == "result"
+    assert len(exported) == 1
+    assert isinstance(exported[0], errors.SchemaError)
+    assert "error in check_input decorator" in str(exported[0])
+    assert exported[0].failure_cases is not None
+
+
+def test_check_input_raise_error_false_logs_error(caplog) -> None:
+    """Without an error_exporter, the error and failure cases are logged."""
+    schema = DataFrameSchema({"column": Column(int)})
+    bad = pd.DataFrame({"column": ["bad"]})
+
+    @check_input(schema, raise_error=False)
+    def fn(data):
+        return "result"
+
+    with caplog.at_level(logging.ERROR, logger="pandera.decorators"):
+        assert fn(bad) == "result"
+    assert "error in check_input decorator" in caplog.text
+    assert "Schema failure cases" in caplog.text
+
+
+def test_check_output_raise_error_false_exports_error() -> None:
+    """Invalid output is reported and returned unchanged."""
+    schema = DataFrameSchema({"column": Column(int)})
+    bad = pd.DataFrame({"column": ["bad"]})
+    exported: list[Any] = []
+
+    @check_output(schema, raise_error=False, error_exporter=exported.append)
+    def fn():
+        return bad
+
+    out = fn()
+    assert out is bad
+    assert len(exported) == 1
+    assert isinstance(exported[0], errors.SchemaError)
+    assert "error in check_output decorator" in str(exported[0])
+
+
+def test_check_io_raise_error_false_reports_input_and_output() -> None:
+    """check_io reports invalid inputs and outputs and still returns."""
+    schema = DataFrameSchema({"column": Column(int)})
+    bad = pd.DataFrame({"column": ["bad"]})
+    exported: list[Any] = []
+
+    @check_io(
+        data=schema,
+        out=schema,
+        raise_error=False,
+        error_exporter=exported.append,
+    )
+    def fn(data):
+        return data
+
+    out = fn(bad)
+    assert out is bad
+    assert len(exported) == 2
+    assert all(isinstance(err, errors.SchemaError) for err in exported)
+    assert "check_input" in str(exported[0])
+    assert "check_output" in str(exported[1])
+
+
+def test_soft_check_reports_schema_errors_when_lazy() -> None:
+    """lazy=True reports a SchemaErrors object and continues."""
+    schema = DataFrameSchema({"column": Column(int)})
+    bad = pd.DataFrame({"column": ["bad", "worse"]})
+    exported: list[Any] = []
+
+    @check_output(
+        schema, lazy=True, raise_error=False, error_exporter=exported.append
+    )
+    def fn():
+        return bad
+
+    assert fn() is bad
+    assert len(exported) == 1
+    assert isinstance(exported[0], errors.SchemaErrors)
+
+
+def test_soft_check_does_not_report_valid_data() -> None:
+    """Valid data passes normally and does not call error_exporter."""
+    schema = DataFrameSchema({"column": Column(int)})
+    good = pd.DataFrame({"column": [1, 2]})
+    exported: list[Any] = []
+
+    @check_io(
+        data=schema,
+        out=schema,
+        raise_error=False,
+        error_exporter=exported.append,
+    )
+    def fn(data):
+        return data
+
+    pd.testing.assert_frame_equal(fn(good), good)
+    assert exported == []
+
+
+def test_soft_check_still_raises_non_schema_errors() -> None:
+    """Programming errors like a bad obj_getter are not swallowed."""
+    schema = DataFrameSchema({"column": Column(int)})
+
+    @check_input(schema, 1, raise_error=False)
+    def fn(data):
+        return data
+
+    with pytest.raises(IndexError, match="error in check_input decorator"):
+        fn(pd.DataFrame({"column": [1]}))
+
+
+def test_check_types_raise_error_false() -> None:
+    """check_types reports invalid inputs and outputs and continues."""
+
+    class InSchema(DataFrameModel):
+        column: int
+
+    class OutSchema(DataFrameModel):
+        column: int
+
+    bad = pd.DataFrame({"column": ["bad"]})
+    exported: list[Any] = []
+
+    @check_types(raise_error=False, error_exporter=exported.append)
+    def fn(data: DataFrame[InSchema]) -> DataFrame[OutSchema]:
+        return bad
+
+    assert fn(bad) is bad
+    assert len(exported) == 2
+    assert all(isinstance(err, errors.SchemaError) for err in exported)
+    assert "check_types" in str(exported[0])

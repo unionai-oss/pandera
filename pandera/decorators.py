@@ -2,6 +2,7 @@
 
 import functools
 import inspect
+import logging
 import sys
 import types
 from collections.abc import Callable, Iterable
@@ -38,6 +39,8 @@ Schemas = Any
 InputGetter = Union[str, int]
 OutputGetter = Union[str, int, Callable]
 F = TypeVar("F", bound=Callable)
+
+logger = logging.getLogger(__name__)
 
 
 def _unwrap_fn(fn: Callable) -> Callable:
@@ -129,7 +132,7 @@ def _parse_schema_error(
     data_obj: Any,
     schema_error: errors.SchemaError,
     reason_code: errors.SchemaErrorReason,
-) -> NoReturn:
+) -> errors.SchemaError:
     """Parse schema validation error with decorator context.
 
     :param fn: check the DataFrame or Series input of this function.
@@ -155,6 +158,47 @@ def _parse_schema_error(
     )
 
 
+def _report_schema_error(
+    decorator_name: str,
+    fn: Callable,
+    schema: Any,
+    data_obj: Any,
+    schema_error: errors.SchemaError | errors.SchemaErrors,
+    error_exporter: Callable | None,
+) -> None:
+    """Report a schema validation error instead of raising it.
+
+    :param decorator_name: name of the check decorator.
+    :param fn: the decorated function.
+    :param schema: dataframe/series schema object.
+    :param data_obj: the dataframe/series that failed validation.
+    :param schema_error: the validation error to report.
+    :param error_exporter: optional callback receiving the error. If not
+        given, the error is logged.
+    """
+    if isinstance(schema_error, errors.SchemaError):
+        reported: errors.SchemaError | errors.SchemaErrors = (
+            _parse_schema_error(
+                decorator_name,
+                fn,
+                schema if schema is not None else schema_error.schema,
+                data_obj,
+                schema_error,
+                schema_error.reason_code,
+            )
+        )
+    else:
+        reported = schema_error
+
+    if error_exporter is not None:
+        error_exporter(reported)
+        return
+
+    logger.error("%s", reported)
+    if reported.failure_cases is not None:
+        logger.error("Schema failure cases:\n%s", reported.failure_cases)
+
+
 def check_input(
     schema: Schemas,
     obj_getter: InputGetter | None = None,
@@ -164,6 +208,8 @@ def check_input(
     random_state: int | None = None,
     lazy: bool = False,
     inplace: bool = False,
+    raise_error: bool = True,
+    error_exporter: Callable | None = None,
 ) -> Callable[[F], F]:
     """Validate function argument when function is called.
 
@@ -190,6 +236,12 @@ def check_input(
         ``SchemaError`` as soon as one occurs.
     :param inplace: if True, applies coercion to the object of validation,
         otherwise creates a copy of the data.
+    :param raise_error: if True, raise schema validation errors. If False,
+        report them through ``error_exporter`` or the logger and continue
+        with the original input.
+    :param error_exporter: optional callback invoked with the
+        ``SchemaError`` or ``SchemaErrors`` when ``raise_error`` is False.
+        If not given, the error is logged.
     :returns: wrapped function
 
     :example:
@@ -241,12 +293,27 @@ def check_input(
             else:
                 pos_args = sig.bind_partial(*args).arguments
 
+            def _validate_or_report(data_obj):
+                """Validate data_obj, reporting instead of raising if asked."""
+                try:
+                    return schema.validate(data_obj, *validate_args)
+                except (errors.SchemaError, errors.SchemaErrors) as e:
+                    if raise_error:
+                        raise
+                    _report_schema_error(
+                        "check_input",
+                        wrapped,
+                        schema,
+                        data_obj,
+                        e,
+                        error_exporter,
+                    )
+                    return data_obj
+
             if isinstance(obj_getter, int):
                 try:
                     arg_idx = obj_getter + 1 if is_method else obj_getter
-                    args[arg_idx] = schema.validate(
-                        args[arg_idx], *validate_args
-                    )
+                    data_obj = args[arg_idx]
                 except IndexError as exc:
                     raise IndexError(
                         f"error in check_input decorator of function '{wrapped.__name__}': the "
@@ -254,15 +321,16 @@ def check_input(
                         f"function accepts '{len(_get_fn_argnames(wrapped))}' arguments, so the maximum "
                         f"index is 'max(0, len(_get_fn_argnames(fn)) - 1)'. The full error is: '{exc}'"
                     ) from exc
+                args[arg_idx] = _validate_or_report(data_obj)
             elif isinstance(obj_getter, str):
                 if obj_getter in kwargs:
-                    kwargs[obj_getter] = schema.validate(
-                        kwargs[obj_getter], *validate_args
+                    kwargs[obj_getter] = _validate_or_report(
+                        kwargs[obj_getter]
                     )
                 else:
                     arg_spec_args = _get_fn_argnames(wrapped)
-                    pos_args[obj_getter] = schema.validate(
-                        pos_args[obj_getter], *validate_args
+                    pos_args[obj_getter] = _validate_or_report(
+                        pos_args[obj_getter]
                     )
                     args = list(pos_args.values())
             elif obj_getter is None:
@@ -307,8 +375,18 @@ def check_input(
                             f"argument {obj_arg_name} not found in args or kwargs"
                         )
                 except errors.SchemaError as e:
-                    _handle_schema_error(
-                        "check_input", wrapped, schema, obj, e
+                    if raise_error:
+                        _handle_schema_error(
+                            "check_input", wrapped, schema, obj, e
+                        )
+                    _report_schema_error(
+                        "check_input", wrapped, schema, obj, e, error_exporter
+                    )
+                except errors.SchemaErrors as e:
+                    if raise_error:
+                        raise
+                    _report_schema_error(
+                        "check_input", wrapped, schema, obj, e, error_exporter
                     )
             else:
                 raise TypeError(
@@ -330,6 +408,8 @@ def check_output(
     random_state: int | None = None,
     lazy: bool = False,
     inplace: bool = False,
+    raise_error: bool = True,
+    error_exporter: Callable | None = None,
 ) -> Callable[[F], F]:
     """Validate function output.
 
@@ -356,6 +436,12 @@ def check_output(
         ``SchemaError`` as soon as one occurs.
     :param inplace: if True, applies coercion to the object of validation,
             otherwise creates a copy of the data.
+    :param raise_error: if True, raise schema validation errors. If False,
+        report them through ``error_exporter`` or the logger and return the
+        original output.
+    :param error_exporter: optional callback invoked with the
+        ``SchemaError`` or ``SchemaErrors`` when ``raise_error`` is False.
+        If not given, the error is logged.
     :returns: wrapped function
 
     :example:
@@ -416,7 +502,19 @@ def check_output(
                     obj, head, tail, sample, random_state, lazy, inplace
                 )
             except errors.SchemaError as e:
-                _handle_schema_error("check_output", fn, schema, obj, e)
+                if raise_error:
+                    _handle_schema_error("check_output", fn, schema, obj, e)
+                _report_schema_error(
+                    "check_output", fn, schema, obj, e, error_exporter
+                )
+                return obj
+            except errors.SchemaErrors as e:
+                if raise_error:
+                    raise
+                _report_schema_error(
+                    "check_output", fn, schema, obj, e, error_exporter
+                )
+                return obj
 
         if obj_getter is None:
             return _try_validate(out)
@@ -474,6 +572,8 @@ def check_io(
         list[tuple[OutputGetter, Schemas]],
         None,
     ] = None,
+    raise_error: bool = True,
+    error_exporter: Callable | None = None,
     **inputs: Schemas,
 ) -> Callable[[F], F]:
     """Check schema for multiple inputs and outputs.
@@ -499,6 +599,12 @@ def check_io(
         in the output, and the second element is the schema to validate
         against. For multiple outputs, specify a list of two-tuples following
         the above structure.
+    :param raise_error: if True, raise schema validation errors. If False,
+        report them through ``error_exporter`` or the logger and continue
+        with the original data.
+    :param error_exporter: optional callback invoked with the
+        ``SchemaError`` or ``SchemaErrors`` when ``raise_error`` is False.
+        If not given, the error is logged.
     :param inputs: kwargs keys should be the argument name in the decorated
         function and values should be the schema used to validate the pandas
         data structure referenced by the argument name.
@@ -540,12 +646,18 @@ def check_io(
                     input_schema,
                     input_getter,
                     *check_args,  # type: ignore
+                    raise_error=raise_error,
+                    error_exporter=error_exporter,
                 )(wrapped_fn)
 
             for out_getter, out_schema in out_schemas:  # type: ignore
-                wrapped_fn = check_output(out_schema, out_getter, *check_args)(
-                    wrapped_fn
-                )
+                wrapped_fn = check_output(
+                    out_schema,
+                    out_getter,
+                    *check_args,
+                    raise_error=raise_error,
+                    error_exporter=error_exporter,
+                )(wrapped_fn)
 
             return wrapped_fn(*args, **kwargs)
 
@@ -565,6 +677,8 @@ def check_types(
     random_state: int | None = None,
     lazy: bool = False,
     inplace: bool = False,
+    raise_error: bool = True,
+    error_exporter: Callable | None = None,
 ) -> F: ...  # pragma: no cover
 
 
@@ -579,6 +693,8 @@ def check_types(
     random_state: int | None = None,
     lazy: bool = False,
     inplace: bool = False,
+    raise_error: bool = True,
+    error_exporter: Callable | None = None,
 ) -> Callable[[F], F]: ...  # pragma: no cover
 
 
@@ -592,6 +708,8 @@ def check_types(
     random_state: int | None = None,
     lazy: bool = False,
     inplace: bool = False,
+    raise_error: bool = True,
+    error_exporter: Callable | None = None,
 ) -> Callable:
     """Validate function inputs and output based on type annotations.
 
@@ -612,6 +730,12 @@ def check_types(
         ``SchemaError`` as soon as one occurs.
     :param inplace: if True, applies coercion to the object of validation,
             otherwise creates a copy of the data.
+    :param raise_error: if True, raise schema validation errors. If False,
+        report them through ``error_exporter`` or the logger and continue
+        with the original data.
+    :param error_exporter: optional callback invoked with the
+        ``SchemaError`` or ``SchemaErrors`` when ``raise_error`` is False.
+        If not given, the error is logged.
     """
 
     if wrapped is None:
@@ -624,6 +748,8 @@ def check_types(
             random_state=random_state,
             lazy=lazy,
             inplace=inplace,
+            raise_error=raise_error,
+            error_exporter=error_exporter,
         )
 
     class _AnnotationInfoWithModelTree:
@@ -878,7 +1004,20 @@ def check_types(
 
         annotation_model_tree = annotated_schema_models[arg_name]
 
-        return _check_arg_value(arg_value, annotation_model_tree)
+        try:
+            return _check_arg_value(arg_value, annotation_model_tree)
+        except (errors.SchemaError, errors.SchemaErrors) as exc:
+            if raise_error:
+                raise
+            _report_schema_error(
+                "check_types",
+                wrapped,
+                None,
+                arg_value,
+                exc,
+                error_exporter,
+            )
+            return arg_value
 
     sig = inspect.signature(wrapped)
 
