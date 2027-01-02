@@ -2,7 +2,7 @@
 
 [PyTorch](https://pytorch.org/) provides `torch.Tensor` objects,
 `tensordict.TensorDict` for managing collections of tensors,
-and [tensorclass](https://docs.pytorch.org/tensordict/stable/reference/tensorclass.html) for typed tensor collections.
+and [tensorclass](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.tensorclass.html) for typed tensor collections.
 
 Pandera validates them with the same patterns as the other dataframe backends:
 schema objects, optional [`Check`](../reference/generated/pandera.api.checks.Check.html) instances, and
@@ -45,7 +45,7 @@ tensordict tensor collection:
 - `tensordict.TensorDict` and any other
   `tensordict.TensorDictBase` subclass, including lazily stacked
   tensordicts created with `TensorDict.lazy_stack`.
-- [tensorclass](https://docs.pytorch.org/tensordict/stable/reference/tensorclass.html) instances created with the
+- [tensorclass](https://docs.pytorch.org/tensordict/stable/reference/generated/tensordict.tensorclass.html) instances created with the
   `tensordict.tensorclass` decorator.
 
 ```python

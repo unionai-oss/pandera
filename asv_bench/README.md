@@ -4,7 +4,7 @@
 
 The [config](https://github.com/pandera-dev/pandera-asv-logs/tree/master/asv_bench/asv.conf.json) and [results files](https://github.com/pandera-dev/pandera-asv-logs/tree/master/results) files are tracked in the [pandera-asv-logs](https://github.com/pandera-dev/pandera-asv-logs) repo to avoid build files in the main repo.
 
-The [benchmarks](https://github.com/pandera-dev/pandera/tree/master/benchmarks/) are tracked in the main [pandera repo](https://github.com/pandera-dev/pandera).
+The [benchmarks](https://github.com/unionai-oss/pandera/tree/main/asv_bench/benchmarks) are tracked in the main [pandera repo](https://github.com/unionai-oss/pandera).
 
 ## Running `asv`
 
