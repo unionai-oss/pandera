@@ -241,6 +241,30 @@ preprocessed_df = preprocessor(df, df)
 print(preprocessed_df)
 ```
 
+## Soft Schema Checks
+
+By default, schema validation failures raise a `SchemaError` (or
+`SchemaErrors` with `lazy=True`). To log or export failures without raising,
+pass `raise_error=False` to `check_input`, `check_output`, `check_io`, or
+`check_types`. The original data is passed through unchanged and the failure
+is either sent to an `error_exporter` callback or logged by pandera.
+
+```{code-cell} python
+exported_errors = []
+
+@pa.check_io(
+    df=in_schema,
+    out=out_schema,
+    raise_error=False,
+    error_exporter=exported_errors.append,
+)
+def soft_preprocessor(df):
+    return df
+
+result = soft_preprocessor(df)
+print(len(exported_errors), type(exported_errors[0]).__name__)
+```
+
 ## Decorate Functions and Coroutines
 
 *All* pandera decorators work on synchronous as well as asynchronous code, on both bound and unbound
