@@ -6,6 +6,7 @@ import pickle
 import typing
 from contextlib import nullcontext
 from copy import deepcopy
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -2112,7 +2113,7 @@ def test_check_input_raise_error_false_exports_error() -> None:
     """Invalid input is reported and passed through unchanged."""
     schema = DataFrameSchema({"column": Column(int)})
     bad = pd.DataFrame({"column": ["bad"]})
-    exported = []
+    exported: list[Any] = []
 
     @check_input(schema, raise_error=False, error_exporter=exported.append)
     def fn(data):
@@ -2145,7 +2146,7 @@ def test_check_output_raise_error_false_exports_error() -> None:
     """Invalid output is reported and returned unchanged."""
     schema = DataFrameSchema({"column": Column(int)})
     bad = pd.DataFrame({"column": ["bad"]})
-    exported = []
+    exported: list[Any] = []
 
     @check_output(schema, raise_error=False, error_exporter=exported.append)
     def fn():
@@ -2162,7 +2163,7 @@ def test_check_io_raise_error_false_reports_input_and_output() -> None:
     """check_io reports invalid inputs and outputs and still returns."""
     schema = DataFrameSchema({"column": Column(int)})
     bad = pd.DataFrame({"column": ["bad"]})
-    exported = []
+    exported: list[Any] = []
 
     @check_io(
         data=schema,
@@ -2185,7 +2186,7 @@ def test_soft_check_reports_schema_errors_when_lazy() -> None:
     """lazy=True reports a SchemaErrors object and continues."""
     schema = DataFrameSchema({"column": Column(int)})
     bad = pd.DataFrame({"column": ["bad", "worse"]})
-    exported = []
+    exported: list[Any] = []
 
     @check_output(
         schema, lazy=True, raise_error=False, error_exporter=exported.append
@@ -2202,7 +2203,7 @@ def test_soft_check_does_not_report_valid_data() -> None:
     """Valid data passes normally and does not call error_exporter."""
     schema = DataFrameSchema({"column": Column(int)})
     good = pd.DataFrame({"column": [1, 2]})
-    exported = []
+    exported: list[Any] = []
 
     @check_io(
         data=schema,
@@ -2239,7 +2240,7 @@ def test_check_types_raise_error_false() -> None:
         column: int
 
     bad = pd.DataFrame({"column": ["bad"]})
-    exported = []
+    exported: list[Any] = []
 
     @check_types(raise_error=False, error_exporter=exported.append)
     def fn(data: DataFrame[InSchema]) -> DataFrame[OutSchema]:
