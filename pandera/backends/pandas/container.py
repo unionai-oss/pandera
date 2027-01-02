@@ -39,7 +39,6 @@ from pandera.validation_depth import validate_scope, validation_type
 T = TypeVar("T")
 
 
-
 class DataFrameSchemaBackend(PandasSchemaBackend):
     """Backend for pandas DataFrameSchema."""
 

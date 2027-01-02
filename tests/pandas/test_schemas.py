@@ -761,11 +761,13 @@ def test_non_scalar_default_fills_missing_values():
     schema = DataFrameSchema(
         {"tags": Column(object, default=[9], nullable=True)}
     )
-    frame = pd.DataFrame({"tags": [[1], None]}, dtype=object)
+    frame = pd.DataFrame({"tags": [[1], None, None]}, dtype=object)
 
     validated = schema.validate(frame)
 
-    assert validated["tags"].tolist() == [[1], [9]]
+    assert validated["tags"].tolist() == [[1], [9], [9]]
+    validated["tags"].iloc[1].append(10)
+    assert validated["tags"].iloc[2] == [9]
 
 
 def test_on_missing_columns_warns_for_absent_optional_column() -> None:

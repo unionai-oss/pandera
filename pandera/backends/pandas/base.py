@@ -66,6 +66,8 @@ def fill_missing_with_default(series: pd.Series, default) -> pd.Series:
     """
     if pd.api.types.is_scalar(default):
         return series.fillna(default)
+    if not series.isna().any():
+        return series
     return pd.Series(
         [
             copy.deepcopy(default) if is_missing else value
