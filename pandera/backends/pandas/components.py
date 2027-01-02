@@ -21,7 +21,11 @@ from pandera.backends.pandas.array import (
     ArraySchemaBackend,
     SeriesSchemaBackend,
 )
-from pandera.backends.pandas.base import PandasSchemaBackend
+from pandera.backends.pandas.base import (
+    PandasSchemaBackend,
+    fill_missing_with_default,
+    is_missing_default,
+)
 from pandera.backends.pandas.error_formatters import reshape_failure_cases
 from pandera.engines.pandas_engine import Engine
 from pandera.errors import (
@@ -115,9 +119,9 @@ class ColumnBackend(ArraySchemaBackend):
         )
 
         for column_name in column_keys_to_check:
-            if pd.notna(schema.default):
-                check_obj[column_name] = check_obj[column_name].fillna(
-                    schema.default
+            if not is_missing_default(schema.default):
+                check_obj[column_name] = fill_missing_with_default(
+                    check_obj[column_name], schema.default
                 )
                 # In pandas >= 3.0, fillna doesn't automatically coerce the dtype
                 # when filling an all-null column. Try to convert to the schema's

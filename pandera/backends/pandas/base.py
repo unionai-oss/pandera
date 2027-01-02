@@ -1,5 +1,6 @@
 """Pandas parsing, validation, and error-reporting backends."""
 
+import copy
 import warnings
 from collections import defaultdict
 from contextvars import ContextVar
@@ -43,6 +44,41 @@ T = TypeVar(
     FieldCheckObj,
     covariant=True,
 )
+
+
+def is_missing_default(default) -> bool:
+    """Whether a column default counts as "no default" (None/NaN/NA).
+
+    Non-scalar defaults such as ``[]`` or ``{}`` are real defaults for
+    object columns; ``pd.isna`` on them returns an array, whose truth
+    value is ambiguous.
+    """
+    if not pd.api.types.is_scalar(default):
+        return False
+    return bool(pd.isna(default))
+
+
+def fill_missing_with_default(series: pd.Series, default) -> pd.Series:
+    """Fill missing entries of ``series`` with ``default``.
+
+    ``Series.fillna`` only accepts scalar/dict values, so a non-scalar
+    default (e.g. ``[]``) is assigned as a fresh copy per missing entry.
+    """
+    if pd.api.types.is_scalar(default):
+        return series.fillna(default)
+    if not series.isna().any():
+        return series
+    return pd.Series(
+        [
+            copy.deepcopy(default) if is_missing else value
+            for value, is_missing in zip(
+                series.tolist(), series.isna().tolist()
+            )
+        ],
+        index=series.index,
+        name=series.name,
+        dtype=object,
+    )
 
 
 class PandasSchemaBackend(BaseSchemaBackend):

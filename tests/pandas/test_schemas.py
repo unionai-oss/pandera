@@ -741,6 +741,35 @@ def test_add_missing_columns_reports_all_in_lazy_validation():
     assert missing_columns == {"a", "c"}
 
 
+def test_add_missing_columns_with_list_default():
+    """A list default is the per-row value for an object column."""
+    schema = DataFrameSchema(
+        {"tags": Column(object, default=[])},
+        add_missing_columns=True,
+    )
+
+    validated = schema.validate(pd.DataFrame(index=[0, 1]))
+
+    assert validated["tags"].tolist() == [[], []]
+    # each row gets its own copy, not a shared list
+    validated["tags"].iloc[0].append("x")
+    assert validated["tags"].tolist() == [["x"], []]
+
+
+def test_non_scalar_default_fills_missing_values():
+    """List/dict defaults fill missing entries instead of crashing."""
+    schema = DataFrameSchema(
+        {"tags": Column(object, default=[9], nullable=True)}
+    )
+    frame = pd.DataFrame({"tags": [[1], None, None]}, dtype=object)
+
+    validated = schema.validate(frame)
+
+    assert validated["tags"].tolist() == [[1], [9], [9]]
+    validated["tags"].iloc[1].append(10)
+    assert validated["tags"].iloc[2] == [9]
+
+
 def test_on_missing_columns_warns_for_absent_optional_column() -> None:
     """A missing optional column warns when on_missing is set to 'warn'."""
     df = pd.DataFrame({"a": [1, 2]})

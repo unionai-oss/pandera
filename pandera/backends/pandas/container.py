@@ -17,6 +17,8 @@ from pandera.backends.base import ColumnInfo, CoreCheckResult, CoreParserResult
 from pandera.backends.pandas.base import (
     PandasSchemaBackend,
     _parsed_column_values,
+    fill_missing_with_default,
+    is_missing_default,
 )
 from pandera.backends.pandas.error_formatters import (
     reshape_failure_cases,
@@ -535,7 +537,7 @@ class DataFrameSchemaBackend(PandasSchemaBackend):
         absent_column_errors = []
         for col_name in column_info.absent_column_names:
             col_schema = schema.columns[col_name]
-            if pd.isna(col_schema.default) and not col_schema.nullable:
+            if is_missing_default(col_schema.default) and not col_schema.nullable:
                 error = SchemaError(
                     schema=schema,
                     data=check_obj,
@@ -645,8 +647,22 @@ class DataFrameSchemaBackend(PandasSchemaBackend):
         :param missing_cols_schema: dictionary of Column schemas
         :returns: dataframe of missing columns
         """
+        # A non-scalar default (e.g. [] for an object column) is the
+        # per-row value, not a column of values, so repeat a copy of it
+        # for every row instead of letting DataFrame interpret it as data.
         missing_obj = pd.DataFrame(
-            data={k: v.default for k, v in missing_cols_schema.items()},
+            data={
+                k: (
+                    v.default
+                    if pd.api.types.is_scalar(v.default)
+                    else pd.Series(
+                        [copy.deepcopy(v.default) for _ in range(len(obj))],
+                        index=obj.index,
+                        dtype=object,
+                    )
+                )
+                for k, v in missing_cols_schema.items()
+            },
             index=obj.index,
         )
 
@@ -745,12 +761,12 @@ class DataFrameSchemaBackend(PandasSchemaBackend):
 
         for col_name, col_schema in schema.columns.items():
             if (
-                pd.isna(col_schema.default)
+                is_missing_default(col_schema.default)
                 or col_name not in check_obj.columns
             ):
                 continue
-            check_obj[col_name] = check_obj[col_name].fillna(
-                col_schema.default
+            check_obj[col_name] = fill_missing_with_default(
+                check_obj[col_name], col_schema.default
             )
             # In pandas >= 3.0, fillna doesn't automatically coerce the dtype
             # when filling an all-null column. Try to convert to the schema's
